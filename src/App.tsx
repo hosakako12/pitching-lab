@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { ScatterChart, SlidersHorizontal } from 'lucide-react';
 import { ArmAngleControl } from './components/ArmAngleControl';
+import { GripStyleSelector } from './components/GripStyleSelector';
 import { MovementPlotModal } from './components/MovementPlotModal';
 import { PowerGripControl } from './components/PowerGripControl';
 import { ProfileSheetModal } from './components/ProfileSheetModal';
@@ -16,7 +17,7 @@ import { usePitchStore, type CameraView, type ControlTab, type ReleaseCameraAngl
 
 const RELEASE_VIEWS: Array<[ReleaseCameraAngle, string]> = [['behind', '一直線'], ['fingers', '指先'], ['side', '手首']];
 const FLIGHT_VIEWS: Array<[CameraView, string]> = [['pitcher', '投手'], ['side', '真横'], ['catcher', '捕手']];
-const TABS: Array<[ControlTab, string]> = [['wrist', '手首'], ['seam', '縫い目'], ['arm', '腕'], ['power', '力']];
+const TABS: Array<[ControlTab, string]> = [['grip', '握り'], ['seam', '縫い目'], ['wrist', '捻転'], ['arm', '腕'], ['power', '力']];
 
 const signed = (v: number) => `${v >= 0 ? '+' : '−'}${Math.abs(Math.round(v))}`;
 
@@ -34,7 +35,7 @@ export default function App() {
   const strip = useRef<HTMLDivElement>(null);
   const active = PITCH_RECIPES.find(
     ({ input: r }) =>
-      r.psi === s.input.psi && r.tau === s.input.tau && r.seam === s.input.seam &&
+      r.psi === s.input.psi && r.tau === s.input.tau && r.seam === s.input.seam && r.gripStyle === s.input.gripStyle &&
       r.grip === s.input.grip && r.effort === s.input.effort,
   )?.id;
   useEffect(() => {
@@ -168,8 +169,9 @@ export default function App() {
             ))}
           </div>
           <div className="panel">
-            {s.activeTab === 'wrist' && <WristPadControl />}
+            {s.activeTab === 'grip' && <GripStyleSelector />}
             {s.activeTab === 'seam' && <SeamGripSelector />}
+            {s.activeTab === 'wrist' && <WristPadControl />}
             {s.activeTab === 'arm' && <ArmAngleControl />}
             {s.activeTab === 'power' && <PowerGripControl />}
           </div>

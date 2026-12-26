@@ -2,7 +2,7 @@ import React, { useEffect, useRef } from 'react';
 import * as THREE from 'three';
 import { stadiumAudio } from '../audio/pitchAudio';
 import { STRIKE_ZONE, Y_DECISION, Y_PLATE, sampleAtTime, sampleAtY } from '../sim/physics';
-import type { PitchSimulationResult } from '../sim/pitchModel';
+import { resolveSeam, type PitchSimulationResult } from '../sim/pitchModel';
 import type { TrajectoryPoint, V3 } from '../sim/types';
 import { usePitchStore, type CameraView } from '../store/usePitchStore';
 import { createBaseball } from './baseballMesh';
@@ -132,7 +132,7 @@ export const TrajectoryCanvas3D: React.FC = () => {
           clip.axis.clone().applyQuaternion(clip.sample(0, clip.createPose()).ballQ.clone().invert()),
           axis,
         );
-        if (!Number.isFinite(q0.x)) q0.copy(gripOrientation(res.input.seam));
+        if (!Number.isFinite(q0.x)) q0.copy(gripOrientation(res.input.seam, res.input.gripStyle));
       }
       if (st.throwId !== seenThrow) {
         const initial = seenThrow === -1;
@@ -142,7 +142,7 @@ export const TrajectoryCanvas3D: React.FC = () => {
           if (st.soundEnabled && !initial) {
             stadiumAudio.schedulePitch({
               relDelaySec: d.relDelay, flightDurSec: d.flightDuration, kmh: res.release.kmh, rpm: res.release.rpm,
-              seamsPerRev: res.input.seam === 'two' || res.input.seam === 'split' ? 2 : 4,
+              seamsPerRev: resolveSeam(res.input.seam) === 'two' ? 2 : 4,
             });
           }
         }

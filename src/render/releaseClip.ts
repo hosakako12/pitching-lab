@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { BALL_RADIUS_M } from '../sim/physics';
-import type { PitchSimulationResult, SeamGripId } from '../sim/pitchModel';
+import {
+  resolveGripStyle, resolveSeam, type GripStyleId, type PitchSimulationResult, type SeamGripId, type SeamOrientationId,
+} from '../sim/pitchModel';
 import {
   computeReleaseFrame,
   FINGER_ORDER,
@@ -92,9 +94,12 @@ interface GripPose {
   partnerGap: number;
   /** Where the side of the folded ring finger rests on the ball (two-finger grips) */
   cradle?: [az: number, el: number];
+  /** Fingers that do not lie on their pads: 'tip' = spiked, 'edge' = curled round the side of the ball (OK ring) */
+  touch?: Partial<Record<FingerId, 'tip' | 'edge'>>;
 }
 
-export const GRIP_POSES: Record<SeamGripId, GripPose> = {
+/** The two-finger grip on each seam placement; every other grip style is derived from it. */
+export const GRIP_POSES: Record<SeamOrientationId, GripPose> = {
   four: {
     contact: { thumb: [-76, -33], index: [-22, 42], middle: [21, 48] },
     ball: [-17, 136, -62], seam: 'across', lock: 'middle', partner: 'index', partnerGap: 0, cradle: [84, -12],
@@ -112,47 +117,108 @@ export const GRIP_POSES: Record<SeamGripId, GripPose> = {
     ball: [-24, 136, -61], seam: 'along', lock: 'middle', partner: 'index', partnerGap: 26, cradle: [88, -12],
   },
   middle: {
-    contact: { thumb: [-74, -34], index: [2, 43], middle: [44, 42] },
+    contact: { thumb: [-74, -34], index: [-1, 43], middle: [44, 42] },
     ball: [-27, 135, -61], seam: 'along', lock: 'middle', partner: 'index', partnerGap: 14, cradle: [90, -12],
-  },
-  split: {
-    contact: { thumb: [-78, -33], index: [-56, 22], middle: [50, 26] },
-    ball: [-17, 138, -58], seam: 'along', lock: 'index', partner: 'middle', partnerGap: 20, cradle: [84, -24],
-  },
-  change: {
-    contact: { thumb: [-88, -28], index: [-56, 22], middle: [-14, 48], ring: [30, 45], pinky: [66, 8] },
-    ball: [0, 135, -58], seam: 'across', lock: 'ring', partner: 'middle', partnerGap: 0,
   },
 };
 
+type Placement = Pick<GripPose, 'contact' | 'ball' | 'cradle' | 'touch'>;
+/** Grips that hold the ball elsewhere: the hand is the same for every seam, only the ball is turned inside it. */
+const STYLE_PLACEMENT: Record<'split' | 'circle' | 'threeFinger', Placement & { inner: FingerId; outer: FingerId }> = {
+  split: {
+    contact: { thumb: [-78, -33], index: [-56, 22], middle: [50, 26] },
+    ball: [-17, 138, -58], cradle: [84, -24], inner: 'index', outer: 'middle',
+  },
+  circle: {
+    contact: { thumb: [-97, -34], index: [-86, 11], middle: [-14, 48], ring: [30, 45], pinky: [66, 8] },
+    ball: [0, 134, -58], inner: 'middle', outer: 'ring', touch: { index: 'edge' },
+  },
+  threeFinger: {
+    contact: { thumb: [-66, -38], index: [-40, 38], middle: [0, 47], ring: [40, 39], pinky: [76, 4] },
+    ball: [-6, 135, -60], inner: 'index', outer: 'middle',
+  },
+};
+
+const poseCache = new Map<string, GripPose>();
+/** Any grip style on any seam placement. */
+export function gripPose(seamId: SeamGripId, style: GripStyleId = resolveGripStyle({ seam: seamId })): GripPose {
+  const seam = resolveSeam(seamId);
+  const base = GRIP_POSES[seam];
+  if (style === 'standard') return base;
+  const key = `${style}/${seam}`;
+  const hit = poseCache.get(key);
+  if (hit) return hit;
+  const { index, middle } = base.contact as Record<FingerId, [number, number]>;
+  const [x, y, z] = base.ball;
+  let pose: GripPose;
+  if (style === 'shallow') {
+    pose = {
+      ...base, ball: [x, y + 5, z],
+      contact: { thumb: [-76, -40], index: [index[0], index[1] - 5], middle: [middle[0], middle[1] - 5] },
+    };
+  } else if (style === 'deep') {
+    pose = {
+      ...base, ball: [x, y - 7, z + 3], cradle: [base.cradle![0] + 4, -18],
+      // higher on the ball the meridians close in: spread the fingers a little so they stay side by side
+      contact: { ...base.contact, index: [index[0] - 5, index[1] + 4], middle: [middle[0] + 1, middle[1] + 3] },
+    };
+  } else if (style === 'spike') {
+    pose = { ...base, contact: { ...base.contact, index: [index[0] - 4, 17] }, lock: 'middle', partner: 'index', touch: { index: 'tip' } };
+  } else {
+    const { inner, outer, ...place } = STYLE_PLACEMENT[style];
+    const lockInner = base.lock === 'index';
+    pose = { ...base, cradle: undefined, ...place, lock: lockInner ? inner : outer, partner: lockInner ? outer : inner };
+  }
+  poseCache.set(key, pose);
+  return pose;
+}
+
 // ------------------------------------------------------------------ finger chains
+/**
+ * Part of the finger that touches the leather: the pulp, the thumb-ward flank of a folded finger, the very tip, or the
+ * edge of the pulp on the little-finger side.
+ */
+type Touch = 'pad' | 'flank' | 'tip' | 'edge';
 interface Chain {
   j: THREE.Vector3[];
   axis: THREE.Vector3;
   pad: THREE.Vector3;
-  padN: THREE.Vector3;
   tip: THREE.Vector3;
-  /** Thumb-ward flank of the fingertip and its outward normal: how a folded finger props the ball */
-  side: THREE.Vector3;
-  sideN: THREE.Vector3;
+  /** Centre of the rounded fingertip */
+  core: THREE.Vector3;
+  /** Skin point and outward normal of each kind of contact */
+  touch: Record<Touch, { p: THREE.Vector3; n: THREE.Vector3 }>;
   rest: number[];
   thumb: boolean;
 }
 
 const FLANK = 0.0082;
+/** Rounded end of a finger: radius (m) and how far off its axis, toward the pulp, a spiked finger touches (deg) */
+const TIP_R = 0.007;
+const TIP_LEAN = 28;
 
 const CHAINS = {} as Record<FingerId, Chain>;
 for (const id of FINGER_ORDER) {
   const f = rigJson.fingers[id];
   const axis = v3(f.axis).normalize();
+  const tip = v3(f.joints[3]);
+  const along = tip.clone().sub(v3(f.joints[2])).normalize();
+  const padN = v3(f.padNormal).normalize();
+  const core = tip.clone().addScaledVector(along, -TIP_R);
+  const tipN = along.clone().multiplyScalar(Math.cos(TIP_LEAN * RAD)).addScaledVector(padN, Math.sin(TIP_LEAN * RAD)).normalize();
+  const edgeN = padN.clone().multiplyScalar(0.6).addScaledVector(axis, 0.8).normalize();
   CHAINS[id] = {
     j: f.joints.map(v3),
     axis,
     pad: v3(f.pad),
-    padN: v3(f.padNormal).normalize(),
-    tip: v3(f.joints[3]),
-    side: v3(f.joints[2]).lerp(v3(f.joints[3]), 0.55).addScaledVector(axis, -FLANK),
-    sideN: axis.clone().negate(),
+    tip,
+    core,
+    touch: {
+      pad: { p: v3(f.pad), n: padN },
+      flank: { p: v3(f.joints[2]).lerp(tip, 0.55).addScaledVector(axis, -FLANK), n: axis.clone().negate() },
+      tip: { p: core.clone().addScaledVector(tipN, TIP_R), n: tipN },
+      edge: { p: v3(f.joints[2]).lerp(tip, 0.6).addScaledVector(edgeN, FLANK), n: edgeN },
+    },
     rest: f.restFlexDeg,
     thumb: id === 'thumb',
   };
@@ -161,8 +227,10 @@ for (const id of FINGER_ORDER) {
 /** Joint state (deg, relative to the sculpted pose): [flex1, flex2, flex3, spread, opposition] */
 export type JointState = [number, number, number, number, number];
 
-const BOUNDS: Record<'finger' | 'thumb', Array<[number, number]>> = {
+const BOUNDS: Record<'finger' | 'spiked' | 'thumb', Array<[number, number]>> = {
   finger: [[-32, 66], [-26, 78], [-28, 50], [-20, 20], [0, 0]],
+  // the knuckle rides up while the middle joint is folded: PIP 70-85 deg on top of the sculpted 30
+  spiked: [[-52, 66], [48, 55], [-14, 34], [-20, 20], [0, 0]],
   thumb: [[-34, 40], [-14, 52], [-22, 58], [-34, 40], [-45, 45]],
 };
 
@@ -193,7 +261,7 @@ function fingerPoint(
   local: THREE.Vector3,
   pos: THREE.Vector3,
   nrm?: THREE.Vector3,
-  localN = CHAINS[id].padN,
+  localN = CHAINS[id].touch.pad.n,
 ) {
   const c = CHAINS[id];
   fingerRotations(id, s, qs);
@@ -212,14 +280,27 @@ const segGap = (a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3) => {
   const u = clamp((c.dot(t1) - a.dot(t1)) / t1.lengthSq(), 0, 1);
   return t1.multiplyScalar(u).add(a).distanceTo(c) - R;
 };
-/** Distance (m) from the bones of a finger to the ball surface: [middle phalanx, distal phalanx]. */
-export function boneGaps(id: FingerId, s: JointState, centre: THREE.Vector3): [number, number] {
+/**
+ * Distance (m) from the bones of a finger to the ball surface: [middle phalanx, distal phalanx].
+ * A finger standing on its tip touches with the rounded end, so its bone stops at the centre of that rounding.
+ */
+export function boneGaps(id: FingerId, s: JointState, centre: THREE.Vector3, onTip = false): [number, number] {
   const c = CHAINS[id];
   fingerRotations(id, s, qs);
   pB.subVectors(c.j[1], c.j[0]).applyQuaternion(qs[0]).add(c.j[0]);
   pC.subVectors(c.j[2], c.j[1]).applyQuaternion(qs[1]).add(pB);
-  pD.subVectors(c.tip, c.j[2]).applyQuaternion(qs[2]).add(pC);
+  pD.subVectors(onTip ? c.core : c.tip, c.j[2]).applyQuaternion(qs[2]).add(pC);
   return [segGap(pB, pC, centre), segGap(pC, pD, centre)];
+}
+
+/** Joint positions of a finger in hand space: [MCP, PIP, DIP, tip]. */
+export function fingerJoints(id: FingerId, s: JointState): THREE.Vector3[] {
+  const c = CHAINS[id];
+  fingerRotations(id, s, qs);
+  const out = [c.j[0].clone()];
+  const ends = [c.j[1], c.j[2], c.tip];
+  for (let k = 0; k < 3; k++) out.push(ends[k].clone().sub(c.j[k]).applyQuaternion(qs[k]).add(out[k]));
+  return out;
 }
 
 /** Position of the DIP joint and fingertip (hand space), used for contact shading. */
@@ -243,13 +324,13 @@ function solveFinger(
   prefer: JointState,
   init: JointState,
   iters: number,
-  flank = false,
+  touch: Touch = 'pad',
 ): JointState {
-  const local = flank ? CHAINS[id].side : CHAINS[id].pad;
-  const localN = flank ? CHAINS[id].sideN : CHAINS[id].padN;
+  const { p: local, n: localN } = CHAINS[id].touch[touch];
   const thumb = id === 'thumb';
+  const onTip = touch === 'tip';
   const np = thumb ? 5 : 4;
-  const bounds = thumb ? BOUNDS.thumb : BOUNDS.finger;
+  const bounds = thumb ? BOUNDS.thumb : onTip ? BOUNDS.spiked : BOUNDS.finger;
   const s = init.slice() as JointState;
   const wn = thumb ? 0.011 : 0.004;                  // 1 rad of pad tilt ~ 4 mm of position error
   const residual = (q: JointState, r: number[]) => {
@@ -263,8 +344,8 @@ function solveFinger(
     for (let k = 0; k < 5; k++) r[6 + k] = (q[k] - prefer[k]) * 0.016;
     // DIP follows PIP through the shared flexor tendon
     if (!thumb) r[8] = (q[2] - prefer[2] - 0.6 * (q[1] - prefer[1])) * 0.05;
-    const g = boneGaps(id, q, centre);
-    for (let k = 0; k < 2; k++) r[11 + k] = Math.max(0, FLESH[k] - g[k] * 1000);
+    const g = boneGaps(id, q, centre, onTip);
+    for (let k = 0; k < 2; k++) r[11 + k] = Math.max(0, (onTip && k ? TIP_R * 1000 - 0.5 : FLESH[k]) - g[k] * 1000);
   };
   const r0 = new Array<number>(NRES).fill(0);
   const r1 = new Array<number>(NRES).fill(0);
@@ -326,6 +407,10 @@ const NATURAL: Record<FingerId, JointState> = {
   ring: [34, 44, 24, 0, 0],
   pinky: [30, 44, 24, 0, 0],
 };
+/** Index finger folded onto its tip: knuckle up, middle joint bent ~80 deg. */
+const SPIKED: JointState = [-44, 50, 10, 0, 0];
+/** Index finger of the OK ring: curled round the thumb side of the ball toward the thumb. */
+const RINGED: JointState = [6, 30, 22, -8, 0];
 /** Relaxed, half-open hand of the follow-through. */
 const FOLLOW: Record<FingerId, JointState> = {
   thumb: [20, 12, 14, 8, -24],
@@ -354,12 +439,12 @@ const sph = (az: number, el: number) =>
     Math.cos(el * RAD) * Math.cos(az * RAD),
   );
 
-const gripCache = new Map<SeamGripId, THREE.Quaternion>();
+const gripCache = new Map<GripPose, THREE.Quaternion>();
 /** Ball orientation in hand space that puts the seam exactly under the locked fingertip. */
-export function gripOrientation(seam: SeamGripId): THREE.Quaternion {
-  const hit = gripCache.get(seam);
+export function gripOrientation(seam: SeamGripId, style?: GripStyleId): THREE.Quaternion {
+  const g = gripPose(seam, style);
+  const hit = gripCache.get(g);
   if (hit) return hit;
-  const g = GRIP_POSES[seam];
   const n = sph(...g.contact[g.lock]!);
   const other = sph(...g.contact[g.partner]!);
   const along = Y.clone().addScaledVector(n, -n.y).normalize();
@@ -389,16 +474,14 @@ export function gripOrientation(seam: SeamGripId): THREE.Quaternion {
       }
     }
   }
-  gripCache.set(seam, best.q);
+  gripCache.set(g, best.q);
   return best.q;
 }
 
 /** Contact directions of a grip (hand space) — shared with the 2-D grip diagrams. */
-export function gripContacts(seam: SeamGripId): Array<{ id: FingerId; n: THREE.Vector3 }> {
-  return FINGER_ORDER.filter((id) => GRIP_POSES[seam].contact[id]).map((id) => ({
-    id,
-    n: sph(...GRIP_POSES[seam].contact[id]!),
-  }));
+export function gripContacts(seam: SeamGripId, style?: GripStyleId): Array<{ id: FingerId; n: THREE.Vector3; onTip: boolean }> {
+  const { contact, touch } = gripPose(seam, style);
+  return FINGER_ORDER.filter((id) => contact[id]).map((id) => ({ id, n: sph(...contact[id]!), onTip: touch?.[id] === 'tip' }));
 }
 
 // ------------------------------------------------------------------ clip
@@ -440,6 +523,8 @@ const FOREARM = 0.25;
 const FINGER_SKIN = 0.0009;
 /** A finger that has let go glides this far off the leather while the ball is still in the hand. */
 const PEEL = 0.0032;
+/** Fastest return of a knuckle that made way for the ball (deg per STEP). */
+const RELAX = 5;
 
 export class ReleaseClip {
   readonly axis = new THREE.Vector3();
@@ -447,6 +532,7 @@ export class ReleaseClip {
   readonly contacts: FingerContact[] = [];
   readonly last: FingerContact;
   readonly exitSpeed: number;
+  private readonly touch: NonNullable<GripPose['touch']>;
   private readonly sup0: number;
   private readonly dev: number;
   private readonly roll: number;
@@ -475,8 +561,10 @@ export class ReleaseClip {
     this.roll = clamp(release.phiArmDeg, 4, 78);
     this.rampMs = Math.min(-GRIP_T, (2 * HOLD_ROLL) / this.omega);
 
-    const grip = GRIP_POSES[input.seam];
-    this.gripQ = gripOrientation(input.seam);
+    const style = resolveGripStyle(input);
+    const grip = gripPose(input.seam, style);
+    this.touch = grip.touch ?? {};
+    this.gripQ = gripOrientation(input.seam, style);
     this.ballRel = v3(grip.ball).multiplyScalar(0.001);
 
     const F0 = this.forearm(0, new THREE.Quaternion());
@@ -562,10 +650,11 @@ export class ReleaseClip {
     return out;
   }
 
-  /** Fingers ride the seam: their contact turns with the ball. The thumb stays under it. */
+  /** Fingers ride the seam: their contact turns with the ball. The thumb stays under it, fingers on its side slip. */
   private contactNormal(id: FingerId, t: number, out: THREE.Vector3) {
     out.copy(this.n0[id]!);
     if (id === 'thumb') return out;
+    if (this.touch[id] === 'edge') return out;
     const k = id === 'pinky' ? 0.4 : 1;
     return out.applyAxisAngle(this.axisHand, k * this.spinAngle(Math.min(0, t)));
   }
@@ -587,7 +676,10 @@ export class ReleaseClip {
         this.recoil(id);
         continue;
       }
-      const natural = (grips && (id === 'ring' || id === 'pinky') ? [8, 14, 8, 0, 0] : NATURAL[id]) as JointState;
+      const touch: Touch = flank ? 'flank' : this.touch[id] ?? 'pad';
+      const natural = (
+        touch === 'tip' ? SPIKED : touch === 'edge' ? RINGED : grips && (id === 'ring' || id === 'pinky') ? [8, 14, 8, 0, 0] : NATURAL[id]
+      ) as JointState;
       const row: JointState[] = new Array(AT_RELEASE + 1);
       const prefer = natural.slice() as JointState;
       let s = natural;
@@ -605,14 +697,14 @@ export class ReleaseClip {
           let best = Infinity;
           for (const [a, b, d] of [[0, 0, 0], [24, 26, 0], [-18, 34, -12], [30, -10, 14], [-20, 10, 24]]) {
             const seed: JointState = [natural[0] + a, natural[1] + b, natural[2], d, id === 'thumb' ? d : 0];
-            const r = solveFinger(id, target, n, c, prefer, seed, 30, flank);
+            const r = solveFinger(id, target, n, c, prefer, seed, 30, touch);
             if (solvedCost < best) {
               best = solvedCost;
               s = r;
             }
           }
         } else {
-          s = solveFinger(id, target, n, c, prefer, s, 7, flank);
+          s = solveFinger(id, target, n, c, prefer, s, 7, touch);
         }
         row[i] = s;
       }
@@ -632,7 +724,8 @@ export class ReleaseClip {
     const b = FOLLOW[id];
     const open = id === 'thumb' ? 3 : 0;
     const c = new THREE.Vector3();
-    const start = boneGaps(id, a, this.ballInHandSpace(0, c));
+    const skin = CHAINS[id].touch[this.touch[id] ?? 'pad'].p;
+    const start = this.boneGaps(id, a, this.ballInHandSpace(0, c));
     const count = AT_END - AT_RELEASE;
     const base: JointState[] = [];
     const ball: THREE.Vector3[] = [];
@@ -647,7 +740,7 @@ export class ReleaseClip {
     }
     const probe = a.slice() as JointState;
     const padGap = (s: JointState, at: THREE.Vector3) => {
-      fingerPoint(id, s, CHAINS[id].pad, pA);
+      fingerPoint(id, s, skin, pA);
       return pA.distanceTo(at) - R;
     };
     const pad0 = padGap(a, c);
@@ -658,7 +751,7 @@ export class ReleaseClip {
       for (let k = 0; k < 5; k++) probe[k] = base[i][k];
       for (let e = from; e < 60; e += 0.5) {
         probe[open] = base[i][open] + sign * e;
-        const g = boneGaps(id, probe, ball[i]);
+        const g = this.boneGaps(id, probe, ball[i]);
         const free = g.every((x, k) => x >= Math.min(start[k], 0.012) + 0.0009 * Math.min(t, 4));
         if (free && (!grips || padGap(probe, ball[i]) >= pad)) return e;
       }
@@ -669,10 +762,13 @@ export class ReleaseClip {
     const sum = (x: number[]) => x.reduce((p, q) => p + q, 0);
     const { sign, need } = plans.reduce((p, q) => (sum(q.need) < sum(p.need) ? q : p));
     let gap = pad0;
+    let kept = 0;
     for (let i = 0; i < count; i++) {
       let e = 0;
       for (let j = 0; j < count; j++) e = Math.max(e, need[j] * (1 - smooth(0, 2.5, Math.abs(i - j) * STEP)));
-      base[i][open] += sign * travel(i, sign, e, gap + 0.0001);
+      // give the travel back gradually: once the ball is clear the knuckle relaxes, it does not snap
+      kept = travel(i, sign, Math.max(e, kept - RELAX), gap + 0.0001);
+      base[i][open] += sign * kept;
       gap = padGap(base[i], ball[i]);
       row.push(base[i]);
     }
@@ -751,9 +847,14 @@ export class ReleaseClip {
     return out;
   }
 
-  /** Scene position of a fingertip pad. */
+  /** Distance (m) from the finger bones to a ball at `centre` (hand space), for the way this grip uses the finger. */
+  boneGaps(id: FingerId, s: JointState, centre: THREE.Vector3): [number, number] {
+    return boneGaps(id, s, centre, this.touch[id] === 'tip');
+  }
+
+  /** Scene position of the skin that touches the ball: the pad, the very tip of a spiked finger, the edge of a ringed one. */
   padWorld(id: FingerId, pose: ReleasePose, out: THREE.Vector3): THREE.Vector3 {
-    fingerPoint(id, pose.joints[id], CHAINS[id].pad, out);
+    fingerPoint(id, pose.joints[id], CHAINS[id].touch[this.touch[id] ?? 'pad'].p, out);
     return out.applyQuaternion(pose.handW).add(pose.wristPos);
   }
 

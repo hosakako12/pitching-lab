@@ -170,9 +170,14 @@ button:focus-visible, [role='slider']:focus-visible, input:focus-visible {
 .tabs button.on { background: rgba(255, 255, 255, 0.13); color: var(--t1); }
 .panel { height: 132px; margin-top: 10px; }
 
+.twist { height: 100%; display: flex; flex-direction: column; gap: 6px; }
+.twist-read { display: flex; justify-content: space-between; font-size: 11.5px; line-height: 16px; color: var(--t2); font-variant-numeric: tabular-nums; }
+.twist-read b { font-weight: 500; color: var(--t1); margin-left: 5px; }
+.twist-read i { font-style: normal; margin: 0 6px; color: var(--t3); }
 .pad {
   position: relative;
-  height: 100%;
+  flex: 1;
+  min-height: 0;
   border-radius: 10px;
   overflow: hidden;
   touch-action: none;
@@ -184,8 +189,8 @@ button:focus-visible, [role='slider']:focus-visible, input:focus-visible {
 }
 .pad > * { position: absolute; pointer-events: none; }
 .pad-axis { font-size: 10.5px; color: var(--t3); }
-.pad-axis.l { left: 8px; top: 50%; transform: translateY(-50%); }
-.pad-axis.r { right: 8px; top: 50%; transform: translateY(-50%); }
+.pad-axis.l { left: 8px; top: 5px; }
+.pad-axis.r { right: 8px; top: 5px; }
 .pad-axis.t { top: 5px; left: 50%; transform: translateX(-50%); }
 .pad-axis.b { bottom: 5px; left: 50%; transform: translateX(-50%); }
 .pad-mark { transform: translate(-50%, -50%); font-size: 11.5px; color: var(--t2); white-space: nowrap; }
@@ -211,6 +216,13 @@ button:focus-visible, [role='slider']:focus-visible, input:focus-visible {
 .gd-seam { fill: none; stroke: #8f8577; stroke-width: 0.7; }
 .gd-stitch { fill: none; stroke: #c4201f; stroke-width: 1.15; stroke-linecap: round; }
 .gd-pad { fill: rgba(20, 20, 22, 0.30); stroke: #141416; stroke-width: 1; }
+.grip-row.five { justify-content: space-between; gap: 0; }
+.grip-row.five .grip { width: 70px; }
+.hi-edge, .hi-limb { fill: none; stroke-linecap: round; stroke-linejoin: round; }
+.hi-edge { stroke: #141416; }
+.hi-limb { stroke: #b99a84; }
+.hi-limb.last { stroke: var(--seam); }
+.grip-note b { font-weight: 400; color: var(--t1); }
 .grip-note { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 34px; }
 .grip-note p { font-size: 12px; line-height: 1.4; color: var(--t2); }
 .quiet { font-size: 11.5px; color: var(--t1); padding: 8px 0; text-decoration: underline; text-decoration-color: rgba(255, 255, 255, 0.28); text-underline-offset: 4px; touch-action: none; }
@@ -294,6 +306,7 @@ input[type='range']::-moz-range-thumb { width: 20px; height: 20px; border: 0; bo
 }
 @media (max-height: 700px) {
   .panel { height: 112px; }
+  .grip svg { width: 54px; height: 54px; }
   .clock span { font-size: 32px; }
 }
 @media (prefers-reduced-motion: reduce) {

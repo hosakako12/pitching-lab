@@ -27,6 +27,11 @@ export type SeamGripId =
   | 'split'
   | 'change';
 
+/** The pure placements of the seams under the fingers ('split' / 'change' are legacy aliases of a grip style). */
+export type SeamOrientationId = Exclude<SeamGripId, 'split' | 'change'>;
+
+export type GripStyleId = 'standard' | 'shallow' | 'deep' | 'spike' | 'split' | 'circle' | 'threeFinger';
+
 export interface SeamGripSpec {
   id: SeamGripId;
   nameJa: string;
@@ -47,7 +52,7 @@ export const SEAM_GRIPS: Record<SeamGripId, SeamGripSpec> = {
     id: 'four',
     nameJa: '4シーム横掛け',
     shortJa: '4シーム',
-    fingerNoteJa: '馬蹄の広い面に2本指を直角に掛ける',
+    fingerNoteJa: '縫い目を横切るように、指を直角に掛ける',
     sswHintJa: '対称な縫い目で純粋なマグヌス変化',
     kv: 1.0,
     ks: 1.0,
@@ -65,7 +70,7 @@ export const SEAM_GRIPS: Record<SeamGripId, SeamGripSpec> = {
     sswHintJa: '利き腕側・やや下へ軽いSSW',
     kv: 0.99,
     ks: 0.96,
-    s: 0.25,
+    s: 0.34,
     dir: 130,
     pc: -15,
     pw: 35,
@@ -74,8 +79,8 @@ export const SEAM_GRIPS: Record<SeamGripId, SeamGripSpec> = {
   index: {
     id: 'index',
     nameJa: '人差し指シーム（SSW）',
-    shortJa: 'シンカー掛け',
-    fingerNoteJa: '人差し指側に縫い目を寄せて非対称を作る',
+    shortJa: '人差し指',
+    fingerNoteJa: '縫い目を人差し指側に寄せて非対称を作る',
     sswHintJa: '利き腕側＋下向きへ強いSSW発生',
     kv: 0.985,
     ks: 0.94,
@@ -88,22 +93,22 @@ export const SEAM_GRIPS: Record<SeamGripId, SeamGripSpec> = {
   middle: {
     id: 'middle',
     nameJa: '中指シーム（SSW）',
-    shortJa: 'スイーパー掛け',
-    fingerNoteJa: '中指を縫い目の角に掛け側面を強く弾く',
+    shortJa: '中指',
+    fingerNoteJa: '縫い目の角を中指に掛け、側面を強く弾く',
     sswHintJa: 'グラブ側へ大きく滑る強いSSW',
     kv: 1.0,
     ks: 1.02,
     s: 0.58,
-    dir: 270,
-    pc: 115,
-    pw: 38,
+    dir: 288,
+    pc: 112,
+    pw: 26,
     color: '#06b6d4',
   },
   slider: {
     id: 'slider',
     nameJa: 'カット・スライダー掛け',
-    shortJa: 'スライダー掛け',
-    fingerNoteJa: 'ボールの外側の縫い目に2本指を寄せて切る',
+    shortJa: '外寄せ',
+    fingerNoteJa: 'ボールの外側の縫い目に指を寄せて切る',
     sswHintJa: '縫い目の引っ掛かりでジャイロ・横回転を安定',
     kv: 1.0,
     ks: 1.02,
@@ -143,25 +148,124 @@ export const SEAM_GRIPS: Record<SeamGripId, SeamGripSpec> = {
   },
 };
 
-export const SEAM_GRIP_LIST: SeamGripSpec[] = [
+/** The five placements offered in the UI: each one combines with every grip style. */
+export const SEAM_ORIENTATION_LIST: SeamGripSpec[] = [
   SEAM_GRIPS.four,
   SEAM_GRIPS.two,
   SEAM_GRIPS.index,
   SEAM_GRIPS.slider,
   SEAM_GRIPS.middle,
-  SEAM_GRIPS.split,
-  SEAM_GRIPS.change,
 ];
 
+export const SEAM_GRIP_LIST: SeamGripSpec[] = [...SEAM_ORIENTATION_LIST, SEAM_GRIPS.split, SEAM_GRIPS.change];
+
+export interface GripStyleSpec {
+  id: GripStyleId;
+  nameJa: string;
+  shortJa: string;
+  /** Where the fingers go */
+  fingerNoteJa: string;
+  /** What that does to the pitch */
+  effectJa: string;
+  /** Velocity and spin retention against the two-finger grip */
+  kv: number;
+  ks: number;
+  /** Extra spin lost when the ball is held too loosely (1 = two-finger grip) */
+  slip: number;
+  /** Natural tilt of the spin axis toward the arm side (deg) */
+  tilt: number;
+  /** Share of velocity lost by a full supination: a spiked finger lets the hand stay behind the ball longer */
+  cutLoss: number;
+  /** Seam-shifted wake of the arm-side seams (two / index): strength, and how far it turns downward (deg) */
+  wake: number;
+  wakeDown: number;
+}
+
+export const GRIP_STYLES: Record<GripStyleId, GripStyleSpec> = {
+  standard: {
+    id: 'standard', nameJa: '標準の2本指', shortJa: '標準',
+    fingerNoteJa: '人差し指と中指を上、親指を真下に添える',
+    effectJa: '回転と球速の基準になる握り',
+    kv: 1.0, ks: 1.0, slip: 1, tilt: 0, cutLoss: 0.20, wake: 1, wakeDown: 0,
+  },
+  shallow: {
+    id: 'shallow', nameJa: '浅め・指先', shortJa: '浅め',
+    fingerNoteJa: '指先の腹だけで浅く持つ',
+    effectJa: '回転 +6%。握力が緩むと抜けやすい',
+    kv: 1.0, ks: 1.06, slip: 1.25, tilt: 0, cutLoss: 0.20, wake: 1, wakeDown: 0,
+  },
+  deep: {
+    id: 'deep', nameJa: '深め・奥', shortJa: '深め',
+    fingerNoteJa: '手のひら側へ深く入れて包む',
+    effectJa: '回転 −10%。少し沈む重い球',
+    kv: 0.975, ks: 0.90, slip: 0.9, tilt: 4, cutLoss: 0.20, wake: 1, wakeDown: 6,
+  },
+  spike: {
+    id: 'spike', nameJa: 'スパイク', shortJa: 'スパイク',
+    fingerNoteJa: '人差し指を折って立て、中指だけで切る',
+    effectJa: '回転 +5%。曲がりが鋭く球速も落ちにくい',
+    kv: 0.99, ks: 1.05, slip: 1.1, tilt: 0, cutLoss: 0.17, wake: 0.9, wakeDown: 0,
+  },
+  split: {
+    id: 'split', nameJa: '挟み', shortJa: '挟み',
+    fingerNoteJa: '2本指を広げてボールを挟む',
+    effectJa: '回転 −48%。2シーム系の縫い目でさらに落ちる',
+    kv: 0.95, ks: 0.52, slip: 0.8, tilt: 0, cutLoss: 0.20, wake: 1.6, wakeDown: 45,
+  },
+  circle: {
+    id: 'circle', nameJa: 'OK握り', shortJa: 'OK',
+    fingerNoteJa: '親指と人差し指で輪を作り、中指と薬指で運ぶ',
+    effectJa: '球速 −10%。利き腕側へ逃げて沈む',
+    kv: 0.90, ks: 0.80, slip: 0.8, tilt: 6, cutLoss: 0.20, wake: 1.4, wakeDown: 8,
+  },
+  threeFinger: {
+    id: 'threeFinger', nameJa: '3本包み', shortJa: '3本',
+    fingerNoteJa: '人差し指・中指・薬指の3本を上に並べる',
+    effectJa: '球速 −12%・回転 −28%。力を抜いて沈める',
+    kv: 0.88, ks: 0.72, slip: 0.8, tilt: 2, cutLoss: 0.20, wake: 1.2, wakeDown: 15,
+  },
+};
+
+export const GRIP_STYLE_LIST: GripStyleSpec[] = [
+  GRIP_STYLES.standard,
+  GRIP_STYLES.shallow,
+  GRIP_STYLES.deep,
+  GRIP_STYLES.spike,
+  GRIP_STYLES.split,
+  GRIP_STYLES.circle,
+  GRIP_STYLES.threeFinger,
+];
+
+/** Grip style of an input; older inputs carry it inside the seam id. */
+export function resolveGripStyle(input: { seam: SeamGripId; gripStyle?: GripStyleId }): GripStyleId {
+  return input.gripStyle ?? (input.seam === 'split' ? 'split' : input.seam === 'change' ? 'circle' : 'standard');
+}
+
+/** Pure seam placement of an input: the legacy split / change grips hold the ball along two seams. */
+export function resolveSeam(seam: SeamGripId): SeamOrientationId {
+  return seam === 'split' || seam === 'change' ? 'two' : seam;
+}
+
+/** What a hand can do at full speed. Everything outside is clamped. */
+export const INPUT_LIMITS: Record<'alpha' | 'psi' | 'tau' | 'effort' | 'grip', [number, number]> = {
+  alpha: [-25, 75],
+  psi: [-32, 138],
+  tau: [-32, 32],
+  effort: [0.6, 1],
+  grip: [0, 1],
+};
+
 export interface PitcherInput {
-  /** Arm angle in degrees: -30 (submarine) .. 0 (sidearm) .. 40 (3/4) .. 80 (overhand) */
+  /** Arm angle in degrees: -25 (submarine) .. 0 (sidearm) .. 40 (3/4) .. 75 (overhand) */
   alpha: number;
-  /** Wrist cut angle psi in degrees: -60 (pronate/fade) .. 0 (pure backspin) .. 90 (gyro) .. 150 (curve) */
+  /** Finger / forearm twist psi in degrees: -32 (pronated) .. 0 (pure backspin) .. 90 (gyro) .. 138 (curve) */
   psi: number;
-  /** Wrist tilt offset tau in degrees: -50 (stand wrist up) .. 60 (lay wrist down) */
+  /** Wrist tilt tau in degrees: -32 (wrist upright) .. 32 (wrist laid back) */
   tau: number;
-  /** Seam grip placement */
+  /** Seam placement under the fingers */
   seam: SeamGripId;
+  /** How the hand holds the ball; derived from the seam when omitted */
+  gripStyle?: GripStyleId;
   /** Arm swing effort: 0.60 .. 1.00 */
   effort: number;
   /** Grip pressure: 0.00 (loose/slip) .. 0.65-0.75 (optimal snap) .. 1.00 (death grip) */
@@ -256,7 +360,39 @@ export interface PitchSimulationResult {
 }
 
 const RAD = Math.PI / 180;
-export const SSW_COEFF = 0.07; // calibrated per Opus 5.6 spec for realistic SSW contribution
+/** Force coefficient of the seam-shifted wake: up to about 11 cm at the plate, the size seen in Statcast data */
+export const SSW_COEFF = 0.07;
+/** Lift trim on the fit in physics.ts: a 150 km/h, 2300 rpm four-seam moves about 46 cm in total, a typical MLB value. */
+export const LIFT = 0.94;
+
+const smooth = (a: number, b: number, x: number) => {
+  const t = clamp((x - a) / (b - a), 0, 1);
+  return t * t * (3 - 2 * t);
+};
+
+/** Identity up to `max - soft`, then eases into `max` without ever passing it. */
+const ceiling = (x: number, max: number, soft: number) => {
+  const knee = max - soft;
+  return x <= knee ? x : knee + soft * Math.tanh((x - knee) / soft);
+};
+
+/** Tilt of the backspin axis that comes with the arm slot (deg): 72 -> 13, 40 -> 25, 0 -> 55, -22 -> 78. */
+export function armSlotTilt(alpha: number): number {
+  const L = 90 - alpha;
+  return 10.5 + 0.045 * L + 0.005 * L * L;
+}
+
+/**
+ * Tilt of the spin axis (deg). An arm that is already low cannot lay the ball over past horizontal, so pronated and
+ * straight pitches saturate below 88 deg. Cutting off the outer edge (psi ~ 68) stands the axis up past 12:00,
+ * cutting round the side of the ball (psi ~ 110) lays it back.
+ */
+function spinTilt(phiArm: number, tau: number, psi: number, bias: number): number {
+  const behind = 1 - smooth(45, 90, psi);
+  const outerEdge = -10 * Math.exp(-(((psi - 68) / 16) ** 2));
+  const roundSide = 24 * Math.exp(-(((psi - 108) / 15) ** 2));
+  return ceiling(phiArm + tau + bias * behind + outerEdge + roundSide, 88 + 16 * (1 - behind), 18);
+}
 
 export function formatClockHours(clockHours: number): string {
   const norm = ((clockHours % 12) + 12) % 12;
@@ -269,24 +405,23 @@ export function formatClockHours(clockHours: number): string {
 
 /**
  * Pure continuous mapping from the 5 intuitive pitcher sensation inputs -> physical release conditions.
- * No pitch-type branching: psi continuously rotates Backspin (0°) -> Gyro (90°) -> Topspin (130°+).
+ * No pitch-type branching: psi continuously rotates backspin (0°) -> gyro (90°) -> topspin (128°+).
  */
 export function toRelease(
   input: PitcherInput,
   profile: PitcherBaseProfile = DEFAULT_PROFILE,
 ): ReleaseResult {
-  const alpha = clamp(input.alpha, -30, 80);
-  const psi = clamp(input.psi, -60, 150);
-  const tau = clamp(input.tau, -50, 60);
-  const effort = clamp(input.effort, 0.6, 1.0);
-  const grip = clamp(input.grip, 0.0, 1.0);
+  const alpha = clamp(input.alpha, ...INPUT_LIMITS.alpha);
+  const psi = clamp(input.psi, ...INPUT_LIMITS.psi);
+  const tau = clamp(input.tau, ...INPUT_LIMITS.tau);
+  const effort = clamp(input.effort, ...INPUT_LIMITS.effort);
+  const grip = clamp(input.grip, ...INPUT_LIMITS.grip);
 
-  const g = SEAM_GRIPS[input.seam];
-  const L = 90 - alpha;
+  const style = GRIP_STYLES[resolveGripStyle(input)];
+  const g = SEAM_GRIPS[resolveSeam(input.seam)];
 
-  // Arm angle -> natural base tilt angle
-  const phiArm = 0.55 * L + 0.0025 * L * L;
-  const phiBase = phiArm + tau;
+  const phiArm = armSlotTilt(alpha);
+  const phiBase = spinTilt(phiArm, tau, psi, style.tilt);
 
   // Arm swing effort (60% feel -> ~85% speed)
   const P = 1 - 0.375 * (1 - effort);
@@ -295,15 +430,18 @@ export function toRelease(
   const lo = Math.pow(clamp((0.65 - grip) / 0.65, 0, 1), 1.5);
   const hi = Math.pow(clamp((grip - 0.75) / 0.25, 0, 1), 2);
   const Hv = 1 - 0.10 * lo - 0.05 * hi;
-  const Hr = 1 - 0.45 * lo - 0.15 * hi;
+  const Hr = 1 - 0.45 * style.slip * lo - 0.15 * hi;
 
-  // Wrist cut psi: cutting slows ball slightly; supination side (+psi) increases spin
+  // Twist: turning the hand costs speed on both sides (3% at full pronation); cutting adds spin until the forearm
+  // runs out of supination
   const q = Math.pow(Math.sin((psi * RAD) / 2), 2);
-  const Kv = 1 - 0.20 * q;
-  const Kr = psi > 0 ? 1 + 0.20 * q : 1;
+  const Kv = 1 - (psi > 0 ? style.cutLoss : 0.39) * q;
+  const Kr = psi > 0 ? (1 + 0.16 * q) * (1 - 0.2 * smooth(122, 142, psi)) : 1 - 0.5 * q;
+  // Posture: a tilted wrist and a low slot both transfer a little less spin
+  const Kp = (1 - 0.06 * (tau / 32) ** 2) * (1 - 0.09 * (phiArm / 80) ** 2);
 
-  const kmh = profile.vmax * P * g.kv * Kv * Hv;
-  const rpm = profile.rpm0 * P * g.ks * Kr * Hr;
+  const kmh = profile.vmax * P * g.kv * style.kv * Kv * Hv;
+  const rpm = profile.rpm0 * P * g.ks * style.ks * Kr * Kp * Hr;
 
   // Singularity-free unit spin axis in pitcher-view local frame (x=pitcher right, y=forward, z=up)
   const c = Math.cos(psi * RAD);
@@ -311,9 +449,10 @@ export function toRelease(
   const f = phiBase * RAD;
   let axisLocal: V3 = [c * Math.cos(f), s, -c * Math.sin(f)];
 
-  // SSW intensity & direction
-  const ssw = g.s * Math.exp(-Math.pow((psi - g.pc) / g.pw, 2));
-  const fs = (g.dir + 0.3 * (phiArm - 34)) * RAD;
+  // SSW intensity & direction: the wake turns with the arm slot; some grips strengthen it and point it down
+  const armSide = g.dir === 130;
+  const ssw = Math.min(0.62, g.s * (armSide ? style.wake : 1)) * Math.exp(-Math.pow((psi - g.pc) / g.pw, 2));
+  const fs = (g.dir + (armSide ? style.wakeDown + 0.6 * (phiArm - 25) : 0.3 * (phiArm - 25))) * RAD;
   let sswDirLocal: V3 = [Math.sin(fs), 0, Math.cos(fs)];
 
   // Release position (pitcher-view x=right, ext=1.85m, z=height)
@@ -409,7 +548,7 @@ function solveAimDirection(params: {
       p0,
       v0,
       omegaWorld,
-      { K: DRAG_K, Cs, n: sswWorld, spinOn: true },
+      { K: DRAG_K, Cs, n: sswWorld, spinOn: true, lift: LIFT },
       0.004,
     );
     const atPlate = sampleAtY(path, Y_PLATE);
@@ -432,14 +571,16 @@ export function classifyPitch(
   kmh: number,
   eff: number,
 ): { labelJa: string; color: string } {
-  if (input.seam === 'split' && ivbCm < 20) {
+  const style = resolveGripStyle(input);
+  if (style === 'split' && input.psi < 45 && ivbCm < 24) {
     return { labelJa: 'スプリット', color: '#a855f7' };
   }
-  if (input.seam === 'change' && kmh < 142 && hbArmSideCm > 18) {
+  if ((style === 'circle' || style === 'threeFinger') && input.psi < 45 && kmh < 142) {
     return { labelJa: 'チェンジアップ', color: '#22c55e' };
   }
   if (ivbCm <= -18) {
-    return { labelJa: hbArmSideCm < -18 ? 'スラーブ / カーブ' : 'カーブ', color: '#3b82f6' };
+    if (style === 'spike') return { labelJa: 'ナックルカーブ', color: '#6366f1' };
+    return { labelJa: hbArmSideCm < -28 ? 'スラーブ / カーブ' : 'カーブ', color: '#3b82f6' };
   }
   if (hbArmSideCm <= -28 && ivbCm > -18 && ivbCm < 15) {
     return { labelJa: 'スイーパー', color: '#06b6d4' };
@@ -450,7 +591,11 @@ export function classifyPitch(
   if (hbArmSideCm < -4 && ivbCm >= 12) {
     return { labelJa: 'カットボール', color: '#f59e0b' };
   }
-  if (hbArmSideCm >= 30 && ivbCm < 32) {
+  // a low slot runs on its own: with crossed seams and a straight wrist it is still a four-seam
+  if (input.seam === 'four' && Math.abs(input.psi) <= 15 && Math.abs(input.tau) <= 12 && kmh >= 136) {
+    return { labelJa: '4シーム', color: '#ef4444' };
+  }
+  if (hbArmSideCm >= 28 && ivbCm < 32) {
     return { labelJa: 'シンカー / 2シーム', color: '#f97316' };
   }
   if (ivbCm >= 30 && kmh >= 136) {
@@ -480,7 +625,7 @@ function buildCausalInsight(params: {
     const loss = Math.round((1 - release.hr) * 100);
     return `握りが強すぎて力み発生（回転-${loss}%・低めに引っかけ傾向）。適正帯(65〜75%)へ緩めよう`;
   }
-  if (release.gripZone === 'loose' && input.seam !== 'change' && input.seam !== 'split') {
+  if (release.gripZone === 'loose' && !['split', 'circle', 'threeFinger'].includes(resolveGripStyle(input))) {
     const loss = Math.round((1 - release.hr) * 100);
     return `握りが緩く指から抜けています（回転-${loss}%・高めへ抜けて落ちやすい）`;
   }
@@ -507,6 +652,9 @@ function buildCausalInsight(params: {
   }
   return `腕の角度(${Math.round(input.alpha)}°)＋手首切り(${Math.round(input.psi)}°)により、時計軸${release.clockText}方向へ曲がります`;
 }
+
+/** Launch direction of the last reference four-seam: it only depends on slot, hand, profile and target. */
+let refAim: { key: string; dir: V3 } | null = null;
 
 /**
  * Full pitch simulation from PitcherInput!
@@ -567,16 +715,23 @@ export function simulateBreakingPitch(params: {
       },
       profile,
     );
-    baseDir = solveAimDirection({
-      p0: ref4Seam.posWorld,
-      speedMs: ref4Seam.kmh / 3.6,
-      omegaMag: (ref4Seam.rpm * 2 * Math.PI) / 60,
-      axisLocal: ref4Seam.axisLocal,
-      Cs: 0,
-      sswDirLocal: ref4Seam.sswDirLocal,
-      targetX,
-      targetZ,
-    });
+    const key = [input.alpha, input.lefty, profile.vmax, profile.rpm0, targetX, targetZ].join();
+    if (refAim?.key !== key) {
+      refAim = {
+        key,
+        dir: solveAimDirection({
+          p0: ref4Seam.posWorld,
+          speedMs: ref4Seam.kmh / 3.6,
+          omegaMag: (ref4Seam.rpm * 2 * Math.PI) / 60,
+          axisLocal: ref4Seam.axisLocal,
+          Cs: 0,
+          sswDirLocal: ref4Seam.sswDirLocal,
+          targetX,
+          targetZ,
+        }),
+      };
+    }
+    baseDir = refAim.dir;
   }
 
   // Apply grip-pressure pitch slip/pull offset (only in same_launch mode so grip effect is visible)
@@ -595,7 +750,7 @@ export function simulateBreakingPitch(params: {
     release.posWorld,
     v0,
     omegaWorld,
-    { K: DRAG_K, Cs: activeCs, n: sswWorld, spinOn: true },
+    { K: DRAG_K, Cs: activeCs, n: sswWorld, spinOn: true, lift: LIFT },
     0.0025,
   );
 
@@ -606,7 +761,7 @@ export function simulateBreakingPitch(params: {
           release.posWorld,
           v0,
           omegaWorld,
-          { K: DRAG_K, Cs: 0, n: [0, 0, 1], spinOn: true },
+          { K: DRAG_K, Cs: 0, n: [0, 0, 1], spinOn: true, lift: LIFT },
           0.0025,
         )
       : trajectory;
@@ -653,7 +808,7 @@ export function simulateBreakingPitch(params: {
     const omegaActive = omegaMag * crossLen;
     const S = (0.0369 * omegaActive) / Math.max(1, speedMs);
     const CL = (1.04 * S) / (0.583 + 2.333 * S);
-    const magA = DRAG_K * CL * speedMs * speedMs;
+    const magA = LIFT * DRAG_K * CL * speedMs * speedMs;
     magnusAccelLocal = v3Scale(localCross, magA / crossLen);
   }
   const sswA = DRAG_K * activeCs * speedMs * speedMs;
@@ -730,7 +885,7 @@ export interface PitchRecipePreset {
 }
 
 /**
- * The 8 classic breaking ball & fastball recipes defined purely in terms of the 5 physical inputs.
+ * Nine pitches of a 3/4 right-hander, defined purely by grip, seam, twist, slot and force.
  */
 export const PITCH_RECIPES: PitchRecipePreset[] = [
   {
@@ -738,64 +893,72 @@ export const PITCH_RECIPES: PitchRecipePreset[] = [
     nameJa: '4シーム',
     shortJa: '直球',
     color: '#ef4444',
-    recipeNoteJa: '真後ろから押す(ψ=10°)＋4シーム横掛け＋適正握力',
-    input: { alpha: 40, psi: 10, tau: 0, seam: 'four', effort: 1.0, grip: 0.70 },
+    recipeNoteJa: '標準の握りを4シームに掛け、真後ろから押す',
+    input: { alpha: 40, psi: 5, tau: 0, gripStyle: 'standard', seam: 'four', effort: 1.0, grip: 0.70 },
   },
   {
     id: 'sinker',
     nameJa: 'シンカー',
     shortJa: 'シンカー',
     color: '#f97316',
-    recipeNoteJa: 'やや回内(ψ=-15°)＋手首寝かせ＋人差し指シームSSW',
-    input: { alpha: 40, psi: -15, tau: 25, seam: 'index', effort: 1.0, grip: 0.70 },
+    recipeNoteJa: '深めに握り、やや回内しながら人差し指の縫い目で押す',
+    input: { alpha: 40, psi: -15, tau: 24, gripStyle: 'deep', seam: 'index', effort: 1.0, grip: 0.70 },
   },
   {
     id: 'cutter',
     nameJa: 'カットボール',
     shortJa: 'カット',
     color: '#f59e0b',
-    recipeNoteJa: '手首を立て(τ=-48°)つつ鋭く切る(ψ=68°)',
-    input: { alpha: 40, psi: 68, tau: -48, seam: 'slider', effort: 1.0, grip: 0.70 },
+    recipeNoteJa: '手首を立て、外寄せの縫い目を中指で切る',
+    input: { alpha: 40, psi: 68, tau: -30, gripStyle: 'standard', seam: 'slider', effort: 1.0, grip: 0.70 },
   },
   {
     id: 'gyroSlider',
     nameJa: 'ジャイロSL',
     shortJa: 'ジャイロ',
     color: '#eab308',
-    recipeNoteJa: 'ψ=95°の弾丸ジャイロ回転でマグヌス揚力を消す',
-    input: { alpha: 40, psi: 95, tau: 30, seam: 'slider', effort: 1.0, grip: 0.70 },
+    recipeNoteJa: 'ボールの横を切り、弾丸の回転で揚力を消す',
+    input: { alpha: 40, psi: 92, tau: 14, gripStyle: 'standard', seam: 'slider', effort: 1.0, grip: 0.70 },
   },
   {
     id: 'sweeper',
     nameJa: 'スイーパー',
     shortJa: 'スイーパー',
     color: '#06b6d4',
-    recipeNoteJa: '手首を寝かせて横切り(ψ=115°,τ=50°)＋中指SSW',
-    input: { alpha: 40, psi: 115, tau: 50, seam: 'middle', effort: 1.0, grip: 0.70 },
+    recipeNoteJa: '浅めに握り、手首を寝かせて中指の縫い目を横へ払う',
+    input: { alpha: 40, psi: 113, tau: 30, gripStyle: 'shallow', seam: 'middle', effort: 1.0, grip: 0.70 },
   },
   {
     id: 'curveball',
     nameJa: 'カーブ',
     shortJa: 'カーブ',
     color: '#3b82f6',
-    recipeNoteJa: '大きく回外(ψ=130°)し縦のトップスピンを掛ける',
-    input: { alpha: 40, psi: 130, tau: -10, seam: 'four', effort: 1.0, grip: 0.70 },
+    recipeNoteJa: '大きく回外し、縦のトップスピンを掛ける',
+    input: { alpha: 40, psi: 130, tau: 2, gripStyle: 'standard', seam: 'four', effort: 0.96, grip: 0.70 },
+  },
+  {
+    id: 'knuckleCurve',
+    nameJa: 'ナックルカーブ',
+    shortJa: 'Nカーブ',
+    color: '#6366f1',
+    recipeNoteJa: '人差し指を立て、中指だけで縫い目を強く切り下ろす',
+    input: { alpha: 40, psi: 129, tau: -4, gripStyle: 'spike', seam: 'four', effort: 1.0, grip: 0.70 },
   },
   {
     id: 'changeup',
     nameJa: 'チェンジアップ',
     shortJa: 'チェンジ',
     color: '#22c55e',
-    recipeNoteJa: '5本包み＋やや緩い握力(55%)で減速＆腕側SSW',
-    input: { alpha: 40, psi: -20, tau: 25, seam: 'change', effort: 1.0, grip: 0.55 },
+    recipeNoteJa: 'OK握りで抜き、薬指側から利き腕側へ逃がす',
+    input: { alpha: 40, psi: -18, tau: 20, gripStyle: 'circle', seam: 'two', effort: 1.0, grip: 0.62 },
   },
   {
     id: 'splitter',
     nameJa: 'スプリット',
     shortJa: 'スプリット',
     color: '#a855f7',
-    recipeNoteJa: '深く挟み握力60%で低回転化＋下向きSSWで急落',
-    input: { alpha: 40, psi: -40, tau: 25, seam: 'split', effort: 1.0, grip: 0.60 },
+    recipeNoteJa: '2本指で挟んで回転を殺し、重力で落とす',
+    input: { alpha: 40, psi: -20, tau: 20, gripStyle: 'split', seam: 'two', effort: 1.0, grip: 0.65 },
   },
 ];
 

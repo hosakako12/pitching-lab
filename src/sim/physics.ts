@@ -56,6 +56,8 @@ export interface PhysicsEnv {
   Cs: number;
   n: V3;
   spinOn: boolean;
+  /** Multiplier on the Magnus lift coefficient (default 1) */
+  lift?: number;
 }
 
 /**
@@ -126,7 +128,7 @@ export function computeAccel(v: V3, omega: V3, env: PhysicsEnv): V3 {
     // Active transverse spin component omega_active = |omega x vHat| = |omega x v| / speed
     const omegaActive = crossLen / speed;
     const S = (BALL_RADIUS_M * omegaActive) / speed;
-    const CL = (1.04 * S) / (0.583 + 2.333 * S);
+    const CL = ((env.lift ?? 1) * 1.04 * S) / (0.583 + 2.333 * S);
     a = v3Add(a, wCrossV, (env.K * CL * speed * speed) / crossLen);
   }
 

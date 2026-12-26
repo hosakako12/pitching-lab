@@ -4,7 +4,7 @@ import { BALL_RADIUS_M, Y_PLATE } from '../sim/physics';
 import { PITCH_RECIPES, simulateBreakingPitch } from '../sim/pitchModel';
 import { mittRecoil, playbackRate } from './cameraRig';
 import { FlightTrack, fracToMs, msToFrac, quantizeMs, RELEASE_FRAC, statcastToScene } from './flightTrack';
-import { boneGaps, ReleaseClip } from './releaseClip';
+import { ReleaseClip } from './releaseClip';
 
 const cases = PITCH_RECIPES.flatMap((r) =>
   [false, true].map((lefty) => {
@@ -93,7 +93,7 @@ describe('from the fingertips to the mitt', () => {
         if (lefty) c.x *= -1;
         c.sub(pose.wristPos).applyQuaternion(pose.handW.clone().invert());
         for (const f of ['thumb', 'index', 'middle', 'ring', 'pinky'] as const) {
-          const mm = Math.min(...boneGaps(f, pose.joints[f], c)) * 1000;
+          const mm = Math.min(...clip.boneGaps(f, pose.joints[f], c)) * 1000;
           if (mm < 6) bad.push(`${name}/${f}@${t} ${mm.toFixed(1)}`);
         }
       }

@@ -440,7 +440,7 @@ export const ReleaseLabCanvas3D: React.FC = () => {
       // --- motion arcs: where the fingertips and the wrist have just been
       const span = 6.5;
       const fade = THREE.MathUtils.smoothstep(t, T_MIN + 1, T_MIN + 5) * (1 - THREE.MathUtils.smoothstep(t, 13, 19));
-      const pair: FingerId[] = res.input.seam === 'change' ? ['middle', 'ring'] : ['index', 'middle'];
+      const pair: FingerId[] = clip.last.id === 'ring' ? ['middle', 'ring'] : ['index', 'middle'];
       tipArcs.forEach((r, j) => {
         r.mesh.material.uniforms.uA.value = (clip.last.id === pair[j] ? 0.62 : 0.26) * fade;
         r.mesh.material.uniforms.uC.value.set(clip.last.id === pair[j] ? ACCENT : '#ffffff');

@@ -1,26 +1,26 @@
 import React, { useRef } from 'react';
+import { INPUT_LIMITS, PITCH_RECIPES } from '../sim/pitchModel';
 import { clamp } from '../sim/rng';
 import { usePitchStore } from '../store/usePitchStore';
 
-const PSI: [number, number] = [-60, 150];
-const TAU: [number, number] = [-50, 60];
-
-const LANDMARKS = [
-  { label: 'シンカー', psi: -15, tau: 25 },
-  { label: '直球', psi: 10, tau: 0 },
-  { label: 'カット', psi: 68, tau: -45 },
-  { label: 'ジャイロ', psi: 95, tau: 28 },
-  { label: 'スイーパー', psi: 115, tau: 48 },
-  { label: 'カーブ', psi: 132, tau: -10 },
-];
-
+const { psi: PSI, tau: TAU } = INPUT_LIMITS;
 const px = (v: number) => ((v - PSI[0]) / (PSI[1] - PSI[0])) * 100;
 const py = (v: number) => ((v - TAU[0]) / (TAU[1] - TAU[0])) * 100;
+
+/** Where the hand of each pitch sits on the pad; names near the rim are pulled in so they stay readable. */
+const LANDMARKS = ([
+  ['シンカー', 'sinker'], ['直球', 'fourSeam'], ['カット', 'cutter'],
+  ['ジャイロ', 'gyroSlider'], ['スイーパー', 'sweeper'], ['カーブ', 'curveball'],
+] as const).map(([label, id]) => {
+  const { psi, tau } = PITCH_RECIPES.find((r) => r.id === id)!.input;
+  return { label, x: clamp(px(psi), 9, 92), y: clamp(py(tau), 27, 89) };
+});
 
 /** Two degrees of freedom of the wrist on one surface: cut (x) and tilt (y). */
 export const WristPadControl: React.FC = () => {
   const psi = usePitchStore((s) => s.input.psi);
   const tau = usePitchStore((s) => s.input.tau);
+  const release = usePitchStore((s) => s.currentResult.release);
   const setInputPartial = usePitchStore((s) => s.setInputPartial);
   const setDragging = usePitchStore((s) => s.setDragging);
   const throwCurrentPitch = usePitchStore((s) => s.throwCurrentPitch);
@@ -48,10 +48,15 @@ export const WristPadControl: React.FC = () => {
   };
 
   return (
+    <div className="twist">
+    <p className="twist-read">
+      <span>{psi < 0 ? '回内' : '回外'}<b>{Math.abs(psi)}°</b></span>
+      <span>回転軸<b>{release.clockText}</b><i>·</i>効率<b>{Math.round(release.eff * 100)}%</b></span>
+    </p>
     <div
       className="pad"
       role="group"
-      aria-label={`手首の向き 切り角${psi}度 傾き${tau}度`}
+      aria-label={`指と前腕の捻り${psi}度 手首の傾き${tau}度`}
       onPointerDown={(e) => {
         e.preventDefault();
         e.currentTarget.setPointerCapture(e.pointerId);
@@ -67,13 +72,14 @@ export const WristPadControl: React.FC = () => {
       <span className="pad-axis t">立てる</span>
       <span className="pad-axis b">寝かせる</span>
       {LANDMARKS.map((l) => (
-        <span key={l.label} className="pad-mark" style={{ left: `${px(l.psi)}%`, top: `${py(l.tau)}%` }}>
+        <span key={l.label} className="pad-mark" style={{ left: `${l.x}%`, top: `${l.y}%` }}>
           {l.label}
         </span>
       ))}
       <i className="pad-x" style={{ left: `${px(psi)}%` }} />
       <i className="pad-y" style={{ top: `${py(tau)}%` }} />
       <i className="pad-dot" style={{ left: `${px(psi)}%`, top: `${py(tau)}%` }} />
+    </div>
     </div>
   );
 };

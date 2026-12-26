@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
-import { PITCH_RECIPES, simulateBreakingPitch } from './pitchModel';
+import { GRIP_STYLE_LIST, PITCH_RECIPES, SEAM_ORIENTATION_LIST, simulateBreakingPitch } from './pitchModel';
 import { computeReleaseFrame, FINGER_ORDER } from './releaseKinematics';
 
 describe('1000fps Release Kinematics & Torque Consistency Tests', () => {
@@ -20,6 +20,29 @@ describe('1000fps Release Kinematics & Torque Consistency Tests', () => {
       expect(totalTorque.length()).toBeGreaterThan(0.1);
       const angleDeg = (totalTorque.normalize().angleTo(frame.axisScene) * 180) / Math.PI;
       expect(angleDeg, `${recipe.id} torque mismatch=${angleDeg.toFixed(3)} deg`).toBeLessThan(0.1);
+    }
+  });
+
+  it('torques stay exact and the last finger leaves at 0.0 ms for all 7 grips on all 5 seams, both hands', () => {
+    for (const { id: gripStyle } of GRIP_STYLE_LIST) {
+      for (const { id: seam } of SEAM_ORIENTATION_LIST) {
+        for (const psi of [-32, 0, 70, 90, 138]) {
+          for (const lefty of [false, true]) {
+            const res = simulateBreakingPitch({
+              input: { alpha: 40, psi, tau: 10, gripStyle, seam, effort: 1, grip: 0.7, lefty },
+            });
+            const frame = computeReleaseFrame(res, 0);
+            const sum = new THREE.Vector3();
+            for (const id of FINGER_ORDER) sum.add(frame.fingers[id].contactNormal.clone().cross(frame.fingers[id].pullForce));
+            const name = `${gripStyle}/${seam}/${psi}/${lefty}`;
+            expect((sum.normalize().angleTo(frame.axisScene) * 180) / Math.PI, name).toBeLessThan(0.1);
+            expect(frame.lastFinger.releaseMs, name).toBe(0);
+            expect(frame.fingers.thumb.releaseMs, name).toBeLessThan(-1);
+            if (gripStyle === 'spike') expect(frame.lastFinger.id, name).toBe('middle');
+            if (gripStyle === 'circle') expect(frame.lastFinger.id, name).toBe('ring');
+          }
+        }
+      }
     }
   });
 

@@ -5,6 +5,7 @@ import {
   PITCH_RECIPES,
   simulateBreakingPitch,
   type CompareMode,
+  type GripStyleId,
   type PitchSimulationResult,
   type PitcherBaseProfile,
   type PitcherInput,
@@ -13,7 +14,7 @@ import {
 
 export type CameraView = 'pitcher' | 'release' | 'catcher' | 'side' | 'batter';
 export type ReleaseCameraAngle = 'fingers' | 'behind' | 'side';
-export type ControlTab = 'arm' | 'wrist' | 'seam' | 'power';
+export type ControlTab = 'grip' | 'seam' | 'wrist' | 'arm' | 'power';
 
 interface PitchStoreState {
   input: PitcherInput;
@@ -46,6 +47,7 @@ interface PitchStoreState {
   setInputPartial: (patch: Partial<PitcherInput>, triggerThrow?: boolean) => void;
   applyRecipe: (recipeId: string) => void;
   setSeam: (seam: SeamGripId) => void;
+  setGripStyle: (gripStyle: GripStyleId) => void;
   toggleLefty: () => void;
   setCompareMode: (mode: CompareMode) => void;
   setTarget: (x: number, z: number) => void;
@@ -112,7 +114,7 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
   releaseCamAngle: 'behind',
   releaseTimeMs: 0.0,
   releasePlaying: true,
-  activeTab: 'wrist',
+  activeTab: 'grip',
   slowMo: false,
   disableSswPreview: false,
   soundEnabled: true,
@@ -186,6 +188,10 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
 
   setSeam: (seam) => {
     get().setInputPartial({ seam }, true);
+  },
+
+  setGripStyle: (gripStyle) => {
+    get().setInputPartial({ gripStyle }, true);
   },
 
   toggleLefty: () => {

@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { BALL_RADIUS_M } from './physics';
-import type { PitchSimulationResult, SeamGripId } from './pitchModel';
+import {
+  resolveGripStyle, resolveSeam, type GripStyleId, type PitchSimulationResult, type SeamGripId, type SeamOrientationId,
+} from './pitchModel';
 import { clamp } from './rng';
 
 export type FingerId = 'thumb' | 'index' | 'middle' | 'ring' | 'pinky';
@@ -44,7 +46,7 @@ interface GripReleaseSpec {
  *   az = 0 -> straight back (+Z); az > 0 -> outside/pinky (+X); az < 0 -> inside/thumb (-X)
  *   el > 0 -> upper hemisphere (+Y); el < 0 -> lower hemisphere (-Y)
  */
-const GRIP_SPECS: Record<SeamGripId, GripReleaseSpec> = {
+const SEAM_SPECS: Record<SeamOrientationId, GripReleaseSpec> = {
   four: {
     tOff: { thumb: -1.6, index: -0.6, middle: 0.0, ring: -2.2, pinky: -2.8 },
     weights: { thumb: 0.28, index: 0.85, middle: 1.0, ring: 0.0, pinky: 0.0 },
@@ -105,6 +107,10 @@ const GRIP_SPECS: Record<SeamGripId, GripReleaseSpec> = {
     },
     splayDeg: { thumb: 0, index: 0, middle: 10, ring: 16, pinky: 22 },
   },
+};
+
+/** Grips whose fingers sit elsewhere on the ball: the same for every seam placement (only the ball turns). */
+const STYLE_SPECS: Record<'split' | 'circle' | 'threeFinger', GripReleaseSpec> = {
   split: {
     tOff: { thumb: -1.4, index: -0.1, middle: 0.0, ring: -2.1, pinky: -2.7 },
     weights: { thumb: 0.36, index: 0.80, middle: 0.80, ring: 0.0, pinky: 0.0 },
@@ -117,7 +123,7 @@ const GRIP_SPECS: Record<SeamGripId, GripReleaseSpec> = {
     },
     splayDeg: { thumb: 0, index: -24, middle: 24, ring: 22, pinky: 24 },
   },
-  change: {
+  circle: {
     tOff: { thumb: -1.6, index: -0.9, middle: -0.5, ring: 0.0, pinky: -1.4 },
     weights: { thumb: 0.28, index: 0.22, middle: 0.78, ring: 1.0, pinky: 0.0 },
     contacts: {
@@ -129,7 +135,49 @@ const GRIP_SPECS: Record<SeamGripId, GripReleaseSpec> = {
     },
     splayDeg: { thumb: 6, index: -22, middle: -4, ring: 6, pinky: 16 },
   },
+  threeFinger: {
+    tOff: { thumb: -1.6, index: -0.8, middle: 0.0, ring: -0.5, pinky: -1.8 },
+    weights: { thumb: 0.32, index: 0.68, middle: 1.0, ring: 0.72, pinky: 0.0 },
+    contacts: {
+      thumb: { azDeg: -10, elDeg: -56 },
+      index: { azDeg: -38, elDeg: 22 },
+      middle: { azDeg: 0, elDeg: 30 },
+      ring: { azDeg: 38, elDeg: 22 },
+      pinky: { azDeg: 70, elDeg: -14 },
+    },
+    splayDeg: { thumb: 0, index: -16, middle: 0, ring: 12, pinky: 20 },
+  },
 };
+
+const specCache = new Map<string, GripReleaseSpec>();
+/** Release timing, contacts and load of a grip style on a seam placement. */
+export function gripReleaseSpec(seamId: SeamGripId, style: GripStyleId = resolveGripStyle({ seam: seamId })): GripReleaseSpec {
+  if (style === 'split' || style === 'circle' || style === 'threeFinger') return STYLE_SPECS[style];
+  const seam = resolveSeam(seamId);
+  const base = SEAM_SPECS[seam];
+  if (style === 'standard') return base;
+  const key = `${style}/${seam}`;
+  const hit = specCache.get(key);
+  if (hit) return hit;
+  const { index, middle } = base.contacts;
+  const shift = (d: number) => ({
+    ...base.contacts,
+    index: { ...index, elDeg: index.elDeg + d },
+    middle: { ...middle, elDeg: middle.elDeg + d },
+  });
+  const spec: GripReleaseSpec =
+    style === 'shallow' ? { ...base, contacts: shift(-4) }
+      : style === 'deep' ? { ...base, contacts: shift(6) }
+        // the folded index finger only steadies the ball and gets out of the way: the middle finger does the ripping
+        : {
+            ...base,
+            tOff: { ...base.tOff, index: -1.2, middle: 0 },
+            weights: { ...base.weights, thumb: 0.36, index: 0.26, middle: 1 },
+            contacts: { ...base.contacts, index: { azDeg: index.azDeg - 4, elDeg: index.elDeg - 12 } },
+          };
+  specCache.set(key, spec);
+  return spec;
+}
 
 export interface FingerReleaseInfo {
   id: FingerId;
@@ -290,6 +338,8 @@ function describePullDirectionJa(f: THREE.Vector3, lefty: boolean): string {
 /** How far ahead of the decisive finger (ms) the thumb and the partner fingers may let go. */
 const THUMB_WINDOW: [number, number] = [-1.8, -1.2];
 const PARTNER_WINDOW: [number, number] = [-1.0, -0.3];
+/** A spiked index finger is already lifting while the middle finger still rips. */
+const SPIKE_LIFT = -1.2;
 const round1 = (x: number) => Math.round(x * 10) / 10;
 
 /**
@@ -297,8 +347,10 @@ const round1 = (x: number) => Math.round(x * 10) / 10;
  * On 1000 fps footage the hand lets go inside two frames: thumb, partner finger, decisive finger.
  * Pronation keeps the index finger on a touch longer, supination the middle finger.
  */
-export function fingerReleaseTimes(seam: SeamGripId, pronationAmt: number): Record<FingerId, number> {
-  const { tOff, weights } = GRIP_SPECS[seam];
+export function fingerReleaseTimes(
+  seam: SeamGripId, pronationAmt: number, style: GripStyleId = resolveGripStyle({ seam }),
+): Record<FingerId, number> {
+  const { tOff, weights } = gripReleaseSpec(seam, style);
   const raw: Record<FingerId, number> = {
     ...tOff,
     index: tOff.index + 0.2 * pronationAmt,
@@ -308,6 +360,7 @@ export function fingerReleaseTimes(seam: SeamGripId, pronationAmt: number): Reco
   const last = gripping.reduce((a, b) => (raw[b] > raw[a] ? b : a));
   const out: Record<FingerId, number> = { ...tOff, thumb: round1(clamp(raw.thumb, ...THUMB_WINDOW)) };
   for (const id of gripping) out[id] = id === last ? 0 : round1(clamp(raw[id] - raw[last], ...PARTNER_WINDOW));
+  if (style === 'spike') out.index = SPIKE_LIFT;
   return out;
 }
 
@@ -321,7 +374,8 @@ export function computeReleaseFrame(
 ): ReleaseFrame {
   const t = clamp(tMs, -12, 15);
   const { input, release } = res;
-  const spec = GRIP_SPECS[input.seam];
+  const style = resolveGripStyle(input);
+  const spec = gripReleaseSpec(input.seam, style);
 
   // Map axisLocal (pitcher-view x=right, y=forward, z=up) -> scene (+X=right, +Y=up, -Z=forward)
   const axisScene = new THREE.Vector3(
@@ -331,7 +385,7 @@ export function computeReleaseFrame(
   ).normalize();
 
   // In pitchModel.ts: psi < 0 = pronate, psi > 0 = supinate/cut
-  const releaseTimes = fingerReleaseTimes(input.seam, clamp(-input.psi / 60, -1, 1));
+  const releaseTimes = fingerReleaseTimes(input.seam, clamp(-input.psi / 60, -1, 1), style);
 
   // Joint angles across [-12, +15]ms
   const wristFlexDeg = evalCurve(WRIST_FLEX_KEYS, t);
@@ -416,8 +470,10 @@ export function computeReleaseFrame(
     // Finger joint curl (radians): wrapped smoothly around ball during contact, extending/following-through after release
     const afterMs = Math.max(0, t - tRel);
     const followExt = clamp(afterMs / 6.0, 0, 1);
-    const baseMcp = id === 'ring' || id === 'pinky' ? (input.seam === 'change' ? 0.55 : 1.05) : 0.48;
-    const basePip = id === 'ring' || id === 'pinky' ? (input.seam === 'change' ? 0.65 : 1.15) : 0.62;
+    const open = spec.weights.ring > 0;
+    const spiked = style === 'spike' && id === 'index';
+    const baseMcp = id === 'ring' || id === 'pinky' ? (open ? 0.55 : 1.05) : spiked ? -0.4 : 0.48;
+    const basePip = id === 'ring' || id === 'pinky' ? (open ? 0.65 : 1.15) : spiked ? 1.4 : 0.62;
     const baseDip = id === 'ring' || id === 'pinky' ? 0.45 : 0.42;
 
     const curl = {

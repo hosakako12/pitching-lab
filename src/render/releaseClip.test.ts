@@ -1,17 +1,24 @@
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
-import { PITCH_RECIPES, simulateBreakingPitch } from '../sim/pitchModel';
+import {
+  GRIP_STYLE_LIST, PITCH_RECIPES, SEAM_ORIENTATION_LIST, simulateBreakingPitch, type PitcherInput,
+} from '../sim/pitchModel';
 import type { FingerId } from '../sim/releaseKinematics';
 import { playbackRate } from './cameraRig';
+import { gripInput } from './poseSheet';
 import {
-  boneGaps, fingerDistalSegment, gripOrientation, GRIP_POSES, gripContacts, ReleaseClip, seamPoint,
+  fingerDistalSegment, fingerJoints, gripContacts, gripOrientation, gripPose, ReleaseClip, seamPoint,
 } from './releaseClip';
 
-const clips = PITCH_RECIPES.map((r) => ({
-  id: r.id,
-  seam: r.input.seam,
-  clip: new ReleaseClip(simulateBreakingPitch({ input: { ...r.input, lefty: false } })),
-}));
+const make = (id: string, input: PitcherInput) => ({ id, clip: new ReleaseClip(simulateBreakingPitch({ input })) });
+/** The nine pitches, every grip style on every seam, and each style twisted to both ends of its range. */
+const clips = [
+  ...PITCH_RECIPES.map((r) => make(r.id, { ...r.input, lefty: false })),
+  ...GRIP_STYLE_LIST.flatMap((g) => [
+    ...SEAM_ORIENTATION_LIST.map((s) => make(`${g.id}/${s.id}`, gripInput(g.id, s.id))),
+    ...[-32, 90, 138].map((psi) => make(`${g.id}/four/${psi}`, { ...gripInput(g.id, 'four'), psi })),
+  ]),
+];
 
 describe('Release choreography (skinned hand IK)', () => {
   it('keeps every gripping fingertip on the leather until its own release time', () => {
@@ -30,8 +37,9 @@ describe('Release choreography (skinned hand IK)', () => {
 
   it('locks every primary finger on the ball through -2 ms: nothing lets go early', () => {
     const bad: string[] = [];
-    for (const { id, seam, clip } of clips) {
-      const primary: FingerId[] = seam === 'change' ? ['thumb', 'index', 'middle', 'ring'] : ['thumb', 'index', 'middle'];
+    for (const { id, clip } of clips) {
+      const primary = clip.contacts.filter((x) => x.weight > 0).map((x) => x.id);
+      expect(primary, id).toEqual(expect.arrayContaining(['thumb', 'index', 'middle']));
       for (const f of primary) {
         const c = clip.contacts.find((x) => x.id === f)!;
         const min = f === 'thumb' ? -2.2 : -1.2;
@@ -72,11 +80,12 @@ describe('Release choreography (skinned hand IK)', () => {
         if (far <= lead) bad.push(`${id} ball stalls @${t}`);
         lead = far;
         for (const f of ['thumb', 'index', 'middle', 'ring', 'pinky'] as const) {
-          const [mid, tip] = boneGaps(f, p.joints[f], c).map((x) => x * 1000);
+          const [mid, tip] = clip.boneGaps(f, p.joints[f], c).map((x) => x * 1000);
           if (mid < 6 || tip < 6) bad.push(`${id}/${f}@${t} bone ${mid.toFixed(1)}/${tip.toFixed(1)}`);
           if (!clip.contacts.some((x) => x.id === f)) continue;
           const mm = clip.contactError(f, t) * 1000;
-          if (mm < (prev[f] ?? -Infinity) - 0.05) bad.push(`${id}/${f}@${t} gap shrinks ${prev[f]!.toFixed(1)}->${mm.toFixed(1)}`);
+          // a hand finishing a full supination may swing a finger along with a ball that is already a finger's width away
+          if (mm < Math.min(prev[f] ?? -Infinity, 18) - 0.05) bad.push(`${id}/${f}@${t} gap shrinks ${prev[f]!.toFixed(1)}->${mm.toFixed(1)}`);
           prev[f] = mm;
         }
       }
@@ -102,13 +111,46 @@ describe('Release choreography (skinned hand IK)', () => {
   });
 
   it('puts a seam directly under the finger that owns the grip', () => {
-    for (const seam of Object.keys(GRIP_POSES) as Array<keyof typeof GRIP_POSES>) {
-      const inv = gripOrientation(seam).clone().invert();
-      const n = gripContacts(seam).find((c) => c.id === GRIP_POSES[seam].lock)!.n.clone().applyQuaternion(inv);
-      let best = Infinity;
-      for (let i = 0; i < 2000; i++) best = Math.min(best, seamPoint((i / 2000) * Math.PI * 2).angleTo(n));
-      expect(best * 36.6, seam).toBeLessThan(0.6);
+    for (const { id: style } of GRIP_STYLE_LIST) {
+      for (const { id: seam } of SEAM_ORIENTATION_LIST) {
+        const inv = gripOrientation(seam, style).clone().invert();
+        const { lock } = gripPose(seam, style);
+        const n = gripContacts(seam, style).find((c) => c.id === lock)!.n.clone().applyQuaternion(inv);
+        let best = Infinity;
+        for (let i = 0; i < 2000; i++) best = Math.min(best, seamPoint((i / 2000) * Math.PI * 2).angleTo(n));
+        expect(best * 36.6, `${style}/${seam}`).toBeLessThan(0.6);
+      }
     }
+  });
+
+  it('the older split and change seams still give the fork and the circle', () => {
+    expect(gripPose('split')).toBe(gripPose('two', 'split'));
+    expect(gripPose('change')).toBe(gripPose('two', 'circle'));
+  });
+
+  it('each grip style shapes the hand its own way', () => {
+    const at0 = (style: (typeof GRIP_STYLE_LIST)[number]['id']) => {
+      const clip = clips.find((c) => c.id === `${style}/four`)!.clip;
+      const pose = clip.sample(0, clip.createPose());
+      return { clip, pose, joint: (f: FingerId) => fingerJoints(f, pose.joints[f]) };
+    };
+    // absolute PIP flexion: 30 deg are sculpted into the rest pose
+    const pip = (style: 'standard' | 'spike') => 30 + at0(style).pose.joints.index[1];
+    expect(pip('spike')).toBeGreaterThan(70);
+    expect(pip('spike')).toBeLessThan(86);
+    expect(pip('standard')).toBeLessThan(45);
+    const tips = (style: Parameters<typeof at0>[0], f: FingerId, g: FingerId) => {
+      const { joint } = at0(style);
+      return joint(f)[3].distanceTo(joint(g)[3]) * 1000;
+    };
+    expect(tips('split', 'index', 'middle')).toBeGreaterThan(1.8 * tips('standard', 'index', 'middle'));
+    expect(tips('circle', 'thumb', 'index')).toBeLessThan(0.65 * tips('standard', 'thumb', 'index'));
+    const [deep, std, shallow] = (['deep', 'standard', 'shallow'] as const).map((s) => gripPose('four', s).ball[1]);
+    expect(std - deep).toBe(7);
+    expect(shallow - std).toBe(5);
+    expect(at0('threeFinger').clip.contacts.filter((c) => c.weight > 0).map((c) => c.id).sort()).toEqual(['index', 'middle', 'ring', 'thumb']);
+    expect(at0('circle').clip.last.id).toBe('ring');
+    expect(at0('spike').clip.last.id).toBe('middle');
   });
 
   it('the ball leaves ahead of the hand and no freed finger cuts into it', () => {

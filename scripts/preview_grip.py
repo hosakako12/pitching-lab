@@ -12,7 +12,9 @@ from mathutils import Matrix, Quaternion, Vector
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, '..'))
 SHOTS = sys.argv[sys.argv.index('--') + 1:]
-POSES = json.load(open(os.path.join(ROOT, 'src/render/__snapshots__/poses.json')))
+# first argument may be another pose sheet (*.json), to look at a change before accepting it as the snapshot
+SHEET = SHOTS.pop(0) if SHOTS[0].endswith('.json') else os.path.join(ROOT, 'src/render/__snapshots__/poses.json')
+POSES = json.load(open(SHEET))
 sc = bpy.context.scene
 arm = bpy.data.objects['rig']
 hand = bpy.data.objects['hand']

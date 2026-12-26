@@ -1,4 +1,5 @@
 import React, { useRef } from 'react';
+import { INPUT_LIMITS } from '../sim/pitchModel';
 import { clamp } from '../sim/rng';
 import { usePitchStore } from '../store/usePitchStore';
 
@@ -8,7 +9,7 @@ const SLOTS = [
   { label: 'サイド', alpha: 0 },
   { label: 'アンダー', alpha: -22 },
 ];
-const A: [number, number] = [-30, 80];
+const A = INPUT_LIMITS.alpha;
 const CX = 26;
 const CY = 82;
 const R = 72;
@@ -61,7 +62,7 @@ export const ArmAngleControl: React.FC = () => {
       >
         <g transform={lefty ? 'translate(124 0) scale(-1 1)' : undefined}>
           <path d={`M${ax} ${ay}A${R} ${R} 0 0 0 ${bx} ${by}`} className="arm-arc" />
-          {Array.from({ length: 23 }, (_, i) => A[0] + i * 5).map((d) => {
+          {Array.from({ length: (A[1] - A[0]) / 5 + 1 },(_, i) => A[0] + i * 5).map((d) => {
             const [x1, y1] = at(d, R + 4);
             const [x2, y2] = at(d, R + (d % 10 === 0 ? 10 : 7));
             return <line key={d} x1={x1} y1={y1} x2={x2} y2={y2} className="arm-tick" />;
