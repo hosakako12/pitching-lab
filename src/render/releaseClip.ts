@@ -5,8 +5,12 @@ import {
 } from '../sim/pitchModel';
 import {
   computeReleaseFrame,
+  CROWN_WRAP,
   FINGER_ORDER,
+  RELEASE_FLEX,
+  RELEASE_FOREARM,
   solveFingerForces,
+  topspinShare,
   type FingerId,
 } from '../sim/releaseKinematics';
 import rigJson from './handRig.json';
@@ -69,17 +73,46 @@ function pchip(keys: Array<[number, number]>) {
   };
 }
 
-/** Wrist flexion (deg): the ball's inertia holds the hand laid back, then it unhinges in the last 4 ms. */
-const wristFlex = pchip([[-15, -54], [-9, -62], [-5, -59], [-3, -47], [-1.5, -32], [0, -18], [2, -6], [5, 9], [9, 29], [15, 48]]);
+/** Motion of a joint for a fastball, and for a topspin pitch; everything between is a blend (see topspinShare). */
+const blend = (fast: Array<[number, number]>, top: Array<[number, number]>) => {
+  const a = pchip(fast);
+  const b = pchip(top);
+  return (t: number, share: number) => a(t) + (b(t) - a(t)) * share;
+};
+/**
+ * Wrist flexion (deg): the ball's inertia holds the hand laid back, then it unhinges in the last 4 ms.
+ * On a curveball it is already past straight at release: the fingers have come over the top of the ball.
+ */
+const wristFlex = blend(
+  [[-15, -54], [-9, -62], [-5, -59], [-3, -47], [-1.5, -32], [0, RELEASE_FLEX[0]], [2, -6], [5, 9], [9, 29], [15, 48]],
+  [[-15, -40], [-9, -44], [-5, -36], [-3, -22], [-1.5, -6], [0, RELEASE_FLEX[1]], [2, 13], [5, 18], [9, 32], [15, 52]],
+);
 /** Forearm pitch (deg): deep layback -> whipped through vertical -> down into the follow-through. */
-const forearmPitch = pchip([[-15, -46], [-9, -26], [-4, -6], [0, 6], [4, 12], [9, 22], [15, 35]]);
+const forearmPitch = blend(
+  [[-15, -46], [-9, -26], [-4, -6], [0, RELEASE_FOREARM[0]], [4, 12], [9, 22], [15, 35]],
+  [[-15, -46], [-9, -24], [-4, 3], [0, RELEASE_FOREARM[1]], [4, 27], [9, 38], [15, 50]],
+);
 /** Elbow travel toward home (m, visually compressed). */
 const elbowDrive = pchip([[-15, -0.090], [-6, -0.030], [0, 0], [6, 0.009], [15, 0.018]]);
 /** The body adds what velocity the arm curves lack over the last ms, and the arm brakes once the ball is gone. */
 const DRIFT_IN = 2.5;
 const DRIFT_OUT = 0.8;
-/** Forearm rotation after release (deg): every pitch pronates hard through the finish. */
-const pronation = pchip([[-15, 10], [-6, 5], [0, 0], [2, -5], [5, -22], [9, -46], [15, -70]]);
+/**
+ * Forearm rotation relative to release (deg): every pitch pronates hard through the finish. A curveball keeps the
+ * karate-chop until the fingers have dropped clear of the ball, and only then turns over.
+ */
+const pronation = blend(
+  [[-15, 10], [-6, 5], [0, 0], [2, -5], [5, -22], [9, -46], [15, -70]],
+  [[-15, 0], [-6, 0], [0, 0], [4, -2], [7, -12], [10, -30], [15, -58]],
+);
+/**
+ * After a curveball the hand runs on beside the ball a little longer and is pulled out and down off the front of it
+ * (m, times the topspin share): outward first, because the fingertips still lie over the top.
+ */
+const DRIFT_OUT_TOP = 1.05;
+const PULL_OUT = 0.054;
+const PULL_DOWN = 0.080;
+const pullThrough = (t: number, half: number) => (t <= 0 ? 0 : (t * t) / (t * t + half * half));
 
 interface GripPose {
   /** Contact direction on the ball at release, hand space (az 0 = behind the ball, + = little finger side) */
@@ -102,23 +135,23 @@ interface GripPose {
 export const GRIP_POSES: Record<SeamOrientationId, GripPose> = {
   four: {
     contact: { thumb: [-76, -33], index: [-22, 42], middle: [21, 48] },
-    ball: [-17, 136, -62], seam: 'across', lock: 'middle', partner: 'index', partnerGap: 0, cradle: [84, -12],
+    ball: [-17, 132.5, -62], seam: 'across', lock: 'middle', partner: 'index', partnerGap: 0, cradle: [84, -12],
   },
   two: {
     contact: { thumb: [-76, -33], index: [-26, 42], middle: [25, 47] },
-    ball: [-17, 136, -62], seam: 'along', lock: 'index', partner: 'middle', partnerGap: 0, cradle: [84, -12],
+    ball: [-17, 132.5, -62], seam: 'along', lock: 'index', partner: 'middle', partnerGap: 0, cradle: [84, -12],
   },
   index: {
     contact: { thumb: [-76, -33], index: [-22, 44], middle: [22, 46] },
-    ball: [-17, 136, -62], seam: 'along', lock: 'index', partner: 'middle', partnerGap: 24, cradle: [84, -12],
+    ball: [-17, 132.5, -62], seam: 'along', lock: 'index', partner: 'middle', partnerGap: 24, cradle: [84, -12],
   },
   slider: {
     contact: { thumb: [-74, -36], index: [-6, 45], middle: [38, 45] },
-    ball: [-24, 136, -61], seam: 'along', lock: 'middle', partner: 'index', partnerGap: 26, cradle: [88, -12],
+    ball: [-24, 132.5, -61], seam: 'along', lock: 'middle', partner: 'index', partnerGap: 26, cradle: [88, -12],
   },
   middle: {
     contact: { thumb: [-74, -34], index: [-1, 43], middle: [44, 42] },
-    ball: [-27, 135, -61], seam: 'along', lock: 'middle', partner: 'index', partnerGap: 14, cradle: [90, -12],
+    ball: [-27, 131.5, -61], seam: 'along', lock: 'middle', partner: 'index', partnerGap: 14, cradle: [90, -12],
   },
 };
 
@@ -127,15 +160,15 @@ type Placement = Pick<GripPose, 'contact' | 'ball' | 'cradle' | 'touch'>;
 const STYLE_PLACEMENT: Record<'split' | 'circle' | 'threeFinger', Placement & { inner: FingerId; outer: FingerId }> = {
   split: {
     contact: { thumb: [-78, -33], index: [-56, 22], middle: [50, 26] },
-    ball: [-17, 138, -58], cradle: [84, -24], inner: 'index', outer: 'middle',
+    ball: [-17, 134.5, -58], cradle: [84, -24], inner: 'index', outer: 'middle',
   },
   circle: {
     contact: { thumb: [-97, -34], index: [-86, 11], middle: [-14, 48], ring: [30, 45], pinky: [66, 8] },
-    ball: [0, 134, -58], inner: 'middle', outer: 'ring', touch: { index: 'edge' },
+    ball: [0, 130.5, -58], inner: 'middle', outer: 'ring', touch: { index: 'edge' },
   },
   threeFinger: {
-    contact: { thumb: [-66, -38], index: [-40, 38], middle: [0, 47], ring: [40, 39], pinky: [76, 4] },
-    ball: [-6, 135, -60], inner: 'index', outer: 'middle',
+    contact: { thumb: [-66, -38], index: [-40, 38], middle: [0, 47], ring: [40, 39], pinky: [76, 14] },
+    ball: [-6, 134, -61], inner: 'index', outer: 'middle',
   },
 };
 
@@ -154,7 +187,7 @@ export function gripPose(seamId: SeamGripId, style: GripStyleId = resolveGripSty
   if (style === 'shallow') {
     pose = {
       ...base, ball: [x, y + 5, z],
-      contact: { thumb: [-76, -40], index: [index[0], index[1] - 5], middle: [middle[0], middle[1] - 5] },
+      contact: { thumb: [-76, -42], index: [index[0], index[1] - 5], middle: [middle[0], middle[1] - 5] },
     };
   } else if (style === 'deep') {
     pose = {
@@ -332,7 +365,7 @@ function solveFinger(
   const np = thumb ? 5 : 4;
   const bounds = thumb ? BOUNDS.thumb : onTip ? BOUNDS.spiked : BOUNDS.finger;
   const s = init.slice() as JointState;
-  const wn = thumb ? 0.011 : 0.004;                  // 1 rad of pad tilt ~ 4 mm of position error
+  const wn = thumb ? 0.005 : 0.004;                 // 1 rad of pad tilt ~ 4 mm of position error
   const residual = (q: JointState, r: number[]) => {
     fingerPoint(id, q, local, pA, nA, localN);
     r[0] = (pA.x - target.x) * 1000;
@@ -522,13 +555,13 @@ const GRIP_T = -6;
 const AT_RELEASE = -GRIP_T / STEP;
 const AT_END = AT_RELEASE + T_MAX / STEP;
 /** The grip is locked until ROLL_T, then the ball climbs CLIMB metres and turns HOLD_ROLL onto the distal pads. */
-const ROLL_T = -3.5;
-const CLIMB = 0.0095;
+const ROLL_T = -2.2;
+const CLIMB = 0.006;
 const HOLD_ROLL = 16 * RAD;
 const FOREARM = 0.25;
 const FINGER_SKIN = 0.0009;
 /** A finger that has let go glides this far off the leather while the ball is still in the hand. */
-const PEEL = 0.0032;
+const PEEL = 0.0012;
 /** Fastest return of a knuckle that made way for the ball (deg per STEP). */
 const RELAX = 5;
 
@@ -546,6 +579,9 @@ export class ReleaseClip {
   private readonly axisHand = new THREE.Vector3();
   private readonly gripQ: THREE.Quaternion;
   private readonly ballRel: THREE.Vector3;
+  /** Share of the curveball release in this pitch (0..1) */
+  private readonly top: number;
+  private readonly exitDir = new THREE.Vector3();
   private readonly elbow0 = new THREE.Vector3();
   private readonly drift = new THREE.Vector3();
   private readonly hand0 = new THREE.Quaternion();
@@ -570,8 +606,14 @@ export class ReleaseClip {
     const style = resolveGripStyle(input);
     const grip = gripPose(input.seam, style);
     this.touch = grip.touch ?? {};
-    this.gripQ = gripOrientation(input.seam, style);
     this.ballRel = v3(grip.ball).multiplyScalar(0.001);
+    // the fingers of a curveball reach over the crown: contacts and seams turn together, the thumb stays below
+    this.top = topspinShare(input.psi);
+    const crown = new THREE.Quaternion().setFromAxisAngle(X, -CROWN_WRAP * this.top * RAD);
+    this.gripQ = gripOrientation(input.seam, style).clone().premultiply(crown);
+    // the ball leaves in the direction of the simulated launch, so what is drawn does not turn a corner at 0 ms
+    const v0 = res.trajectory[0].v;
+    this.exitDir.set(-m * v0[0], v0[2], v0[1]).normalize();
 
     const F0 = this.forearm(0, new THREE.Quaternion());
     this.hand0.copy(F0).multiply(this.handLocal(0, new THREE.Quaternion()));
@@ -590,12 +632,13 @@ export class ReleaseClip {
     const before = this.wrist(-h, q, new THREE.Vector3());
     const hand = q.multiply(this.handLocal(-h, new THREE.Quaternion()));
     before.add(this.ballCentre(-h, new THREE.Vector3()).applyQuaternion(hand));
-    this.drift.set(0, 0, -this.exitSpeed).addScaledVector(before, 1 / h);
+    this.drift.copy(this.exitDir).multiplyScalar(this.exitSpeed).addScaledVector(before, 1 / h);
 
     for (const id of FINGER_ORDER) {
       this.rel[id] = f0.fingers[id].releaseMs;
       const c = grip.contact[id];
       this.n0[id] = c ? sph(...c) : null;
+      if (id !== 'thumb' && this.touch[id] !== 'edge') this.n0[id]?.applyQuaternion(crown);
     }
     this.solveTable(0.32 + 0.9 * (input.grip - 0.5), grip.cradle, f0.lastFinger.id);
 
@@ -631,17 +674,17 @@ export class ReleaseClip {
   }
 
   supination(t: number): number {
-    return this.sup0 + pronation(t);
+    return this.sup0 + pronation(t, this.top);
   }
 
   private forearm(t: number, out: THREE.Quaternion) {
-    return out.setFromAxisAngle(Z, -this.roll * RAD).multiply(qa.setFromAxisAngle(X, -forearmPitch(t) * RAD));
+    return out.setFromAxisAngle(Z, -this.roll * RAD).multiply(qa.setFromAxisAngle(X, -forearmPitch(t, this.top) * RAD));
   }
 
   private handLocal(t: number, out: THREE.Quaternion) {
     out.setFromAxisAngle(Y, this.supination(t) * RAD);
     out.multiply(qa.setFromAxisAngle(Z, -this.dev * smooth(-15, -2, t) * RAD));
-    return out.multiply(qa.setFromAxisAngle(X, -wristFlex(t) * RAD));
+    return out.multiply(qa.setFromAxisAngle(X, -wristFlex(t, this.top) * RAD));
   }
 
   private ballInHand(t: number, out: THREE.Quaternion) {
@@ -695,7 +738,7 @@ export class ReleaseClip {
         if (flank) n.copy(sph(...cradle!));
         else this.contactNormal(id, on, n);
         this.ballCentre(t, c);
-        target.copy(c).addScaledVector(n, R - skin + (PEEL + skin) * smooth(0, 1.5, t - this.rel[id]));
+        target.copy(c).addScaledVector(n, R - skin + (PEEL + skin) * smooth(0, 1.8, t - this.rel[id]));
         // peak shear bends the last fingertip back against the seam
         prefer[2] = natural[2] - (id === lastId ? 26 : 0) * smooth(-3.2, -0.4, t);
         if (i === AT_RELEASE) {
@@ -785,27 +828,32 @@ export class ReleaseClip {
     if (t <= 0) return this.ballCentre(t, out);
     const q = this.forearm(t, new THREE.Quaternion());
     this.wrist(t, q, out).negate();
-    out.z -= this.flight(t);
+    out.addScaledVector(this.exitDir, this.flight(t));
     return out.applyQuaternion(q.multiply(this.handLocal(t, new THREE.Quaternion())).invert());
   }
 
   private wrist(t: number, forearmQ: THREE.Quaternion, out: THREE.Vector3): THREE.Vector3 {
     out.set(0, FOREARM, 0).applyQuaternion(forearmQ).add(this.elbow0);
     out.z -= elbowDrive(t);
-    return out.addScaledVector(this.drift, t * Math.exp(t < 0 ? t / DRIFT_IN : -t / DRIFT_OUT));
+    out.x += PULL_OUT * this.top * pullThrough(t, 1.4);
+    out.y -= PULL_DOWN * this.top * pullThrough(t, 3);
+    const brake = DRIFT_OUT + (DRIFT_OUT_TOP - DRIFT_OUT) * this.top;
+    return out.addScaledVector(this.drift, t * Math.exp(t < 0 ? t / DRIFT_IN : -t / brake));
   }
 
   private joint(id: FingerId, t: number, out: JointState): JointState {
-    // Catmull–Rom through the table: joint velocity stays continuous, also across 0 ms
+    // Catmull–Rom through the table. At 0 ms the slope is taken from the grip side only: recoil() starts with exactly
+    // that velocity, and nothing of the recoil reaches back to pull the last finger off the seam before the release.
     const row = this.table[id];
     const end = row.length - 1;
     const x = clamp((t - GRIP_T) / STEP, 0, end);
     const i = Math.min(end - 1, Math.floor(x));
     const u = x - i;
     const [p, a, b, q] = [row[Math.max(0, i - 1)], row[i], row[i + 1], row[Math.min(end, i + 2)]];
+    const rip = row[AT_RELEASE - 1];
     for (let k = 0; k < 5; k++) {
-      const m0 = (b[k] - p[k]) / 2;
-      const m1 = (q[k] - a[k]) / 2;
+      const m0 = i === AT_RELEASE ? a[k] - rip[k] : (b[k] - p[k]) / 2;
+      const m1 = i + 1 === AT_RELEASE ? b[k] - rip[k] : (q[k] - a[k]) / 2;
       const d = b[k] - a[k];
       out[k] = a[k] + u * (m0 + u * (3 * d - 2 * m0 - m1 + u * (m0 + m1 - 2 * d)));
     }
@@ -835,7 +883,7 @@ export class ReleaseClip {
   sample(tIn: number, out: ReleasePose): ReleasePose {
     const t = clamp(tIn, T_MIN, T_MAX);
     out.t = t;
-    out.flexDeg = wristFlex(t);
+    out.flexDeg = wristFlex(t, this.top);
     out.supinationDeg = this.supination(t);
     out.deviationDeg = this.dev;
     this.forearm(t, out.forearmQ);
@@ -846,7 +894,7 @@ export class ReleaseClip {
       this.ballCentre(t, out.ballPos).applyQuaternion(out.handW).add(out.wristPos);
       this.ballInHand(t, out.ballQ).premultiply(out.handW);
     } else {
-      out.ballPos.set(0, 0, -this.flight(t));
+      out.ballPos.copy(this.exitDir).multiplyScalar(this.flight(t));
       this.ballInHand(0, out.ballQ).premultiply(this.hand0).premultiply(qa.setFromAxisAngle(this.axis, this.spinAngle(t)));
     }
     for (const id of FINGER_ORDER) this.joint(id, t, out.joints[id]);
@@ -905,5 +953,6 @@ export function phaseLabel(t: number): string {
 
 /** Wrist read-out for the UI, taken from the same curves that move the hand. */
 export function wristAngles(res: PitchSimulationResult, t: number): { flex: number; supination: number } {
-  return { flex: wristFlex(t), supination: computeReleaseFrame(res, 0).forearmSupinationDeg + pronation(t) };
+  const top = topspinShare(res.input.psi);
+  return { flex: wristFlex(t, top), supination: computeReleaseFrame(res, 0).forearmSupinationDeg + pronation(t, top) };
 }

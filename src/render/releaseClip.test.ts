@@ -4,7 +4,7 @@ import {
   GRIP_STYLE_LIST, PITCH_RECIPES, SEAM_ORIENTATION_LIST, simulateBreakingPitch, type PitcherInput,
 } from '../sim/pitchModel';
 import type { FingerId } from '../sim/releaseKinematics';
-import { playbackRate } from './cameraRig';
+import { lensDirection, openDist, playbackRate, RIGS, trackAim } from './cameraRig';
 import { gripInput } from './poseSheet';
 import {
   fingerDistalSegment, fingerJoints, gripContacts, gripOrientation, gripPose, ReleaseClip, seamPoint,
@@ -54,16 +54,102 @@ describe('Release choreography (skinned hand IK)', () => {
     expect(bad).toEqual([]);
   });
 
-  it('the ball stays in the pocket until -3.5 ms, then rolls 8-11 mm onto the fingertips', () => {
+  it('nothing detaches before 0 ms: the last finger is glued to the seam, the others only ease off', () => {
+    const bad: string[] = [];
+    const check = (name: string, mm: number, max: number) => {
+      if (Math.abs(mm) > max) bad.push(`${name}: ${mm.toFixed(2)}mm > ${max}`);
+    };
+    for (const { id, clip } of clips) {
+      const primary = clip.contacts.filter((c) => c.weight > 0);
+      const times = [-3, -1, -0.5, -0.3, -0.2, 0, ...Array.from({ length: 201 }, (_, i) => -10 + i * 0.05)];
+      for (const t of times) {
+        check(`${id}/${clip.last.id}@${t.toFixed(2)} last`, clip.contactError(clip.last.id, t) * 1000, 0.8);
+        for (const c of primary) {
+          const mm = clip.contactError(c.id, t) * 1000;
+          if (t <= -1.2) check(`${id}/${c.id}@${t.toFixed(2)}`, mm, 1.2);
+          else if (t <= -0.3) check(`${id}/${c.id}@${t.toFixed(2)}`, mm, 2);
+        }
+      }
+      // and it does let go right after
+      expect(clip.contactError(clip.last.id, 1), id).toBeGreaterThan(0.002);
+      expect(clip.contactError(clip.last.id, 2), id).toBeGreaterThan(0.005);
+    }
+    expect(bad).toEqual([]);
+  });
+
+  it('a curveball is pulled down over the top and far side of the ball, a fastball from behind it', () => {
+    const at = (id: string, t: number) => {
+      const { clip } = clips.find((c) => c.id === id)!;
+      const pose = clip.sample(t, clip.createPose());
+      return { clip, pose, rel: (f: FingerId) => clip.padWorld(f, pose, new THREE.Vector3()).sub(pose.ballPos) };
+    };
+    for (const id of ['curveball', 'knuckleCurve']) {
+      for (const t of [-1, 0]) {
+        const { rel } = at(id, t);
+        expect(rel('middle').z, `${id}@${t} far side`).toBeLessThan(-0.004);
+        expect(rel('middle').y, `${id}@${t} top`).toBeGreaterThan(0.004);
+        expect(rel('thumb').z, `${id}@${t} thumb near`).toBeGreaterThan(0.004);
+      }
+      const { force } = at(id, 0).clip.last;
+      expect(force.y, `${id} pull`).toBeLessThan(-0.6);
+      expect(Math.abs(force.y), `${id} pull`).toBeGreaterThan(Math.max(Math.abs(force.x), Math.abs(force.z)));
+    }
+    for (const t of [-1, 0]) expect(at('fourSeam', t).rel('middle').z).toBeGreaterThan(0.004);
+  });
+
+  it('after a curveball no freed finger sweeps across the near face of the ball', () => {
+    const bad: string[] = [];
+    const lens = new THREE.Vector3();
+    const [a, b] = [new THREE.Vector3(), new THREE.Vector3()];
+    for (const id of ['curveball', 'knuckleCurve']) {
+      const { clip } = clips.find((c) => c.id === id)!;
+      const pose = clip.createPose();
+      for (let t = 0.5; t <= 4; t += 0.25) {
+        clip.sample(t, pose);
+        // the straight-line view: is the fingertip between the lens and the ball?
+        trackAim(pose.wristPos, pose.ballPos, RIGS.behind.aim, t, lens);
+        lens.addScaledVector(lensDirection(RIGS.behind.yaw, RIGS.behind.pitch, a), openDist(RIGS.behind.dist, t));
+        const sight = pose.ballPos.clone().sub(lens);
+        const cone = Math.asin(0.0366 / sight.length());
+        for (const f of ['index', 'middle'] as const) {
+          fingerDistalSegment(f, pose.joints[f], a, b);
+          for (let k = 0; k <= 4; k++) {
+            const p = a.clone().lerp(b, k / 4).applyQuaternion(pose.handW).add(pose.wristPos).sub(lens);
+            if (p.length() < sight.length() && p.angleTo(sight) < cone) bad.push(`${id}/${f}@${t}`);
+          }
+        }
+        if (t === 2) {
+          for (const f of ['index', 'middle'] as const) {
+            const d = clip.padWorld(f, pose, a).sub(pose.ballPos);
+            expect(Math.hypot(d.x, d.y), `${id}/${f} clear of the ball`).toBeGreaterThan(0.0366);
+            expect(d.x, `${id}/${f} outside`).toBeGreaterThan(0);
+          }
+        }
+      }
+    }
+    expect([...new Set(bad)]).toEqual([]);
+  });
+
+  it('the hand turns into the curveball smoothly: no pop between neighbouring twists', () => {
+    let prev: THREE.Vector3 | undefined;
+    for (let psi = 60; psi <= 138; psi += 2) {
+      const { clip } = make(`${psi}`, { ...gripInput('standard', 'four'), psi });
+      const p = clip.padWorld('middle', clip.sample(0, clip.createPose()), new THREE.Vector3());
+      if (prev) expect(p.distanceTo(prev) * 1000, `${psi}`).toBeLessThan(4);
+      prev = p;
+    }
+  });
+
+  it('the ball stays in the pocket until -2.2 ms, then rolls 5.5-6.5 mm onto the fingertips', () => {
     for (const { id, clip } of clips) {
       const at = (t: number) => {
         const p = clip.sample(t, clip.createPose());
         return p.ballPos.clone().sub(p.wristPos).applyQuaternion(p.handW.clone().invert());
       };
-      expect(at(-15).distanceTo(at(-3.5)) * 1000, id).toBeLessThan(0.01);
-      const roll = at(-3.5).distanceTo(at(0)) * 1000;
-      expect(roll, id).toBeGreaterThan(8);
-      expect(roll, id).toBeLessThan(11);
+      expect(at(-15).distanceTo(at(-2.2)) * 1000, id).toBeLessThan(0.01);
+      const roll = at(-2.2).distanceTo(at(0)) * 1000;
+      expect(roll, id).toBeGreaterThan(5.5);
+      expect(roll, id).toBeLessThan(6.5);
     }
   });
 

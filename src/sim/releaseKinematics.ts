@@ -48,7 +48,7 @@ interface GripReleaseSpec {
  */
 const SEAM_SPECS: Record<SeamOrientationId, GripReleaseSpec> = {
   four: {
-    tOff: { thumb: -1.6, index: -0.6, middle: 0.0, ring: -2.2, pinky: -2.8 },
+    tOff: { thumb: -1.1, index: -0.6, middle: 0.0, ring: -2.2, pinky: -2.8 },
     weights: { thumb: 0.28, index: 0.85, middle: 1.0, ring: 0.0, pinky: 0.0 },
     contacts: {
       thumb: { azDeg: -14, elDeg: -56 },
@@ -60,7 +60,7 @@ const SEAM_SPECS: Record<SeamOrientationId, GripReleaseSpec> = {
     splayDeg: { thumb: 0, index: -6, middle: 6, ring: 14, pinky: 20 },
   },
   two: {
-    tOff: { thumb: -1.6, index: 0.0, middle: -0.5, ring: -2.2, pinky: -2.8 },
+    tOff: { thumb: -1.1, index: 0.0, middle: -0.5, ring: -2.2, pinky: -2.8 },
     weights: { thumb: 0.28, index: 1.0, middle: 0.78, ring: 0.0, pinky: 0.0 },
     contacts: {
       thumb: { azDeg: -12, elDeg: -56 },
@@ -72,7 +72,7 @@ const SEAM_SPECS: Record<SeamOrientationId, GripReleaseSpec> = {
     splayDeg: { thumb: 0, index: -3, middle: 3, ring: 12, pinky: 18 },
   },
   index: {
-    tOff: { thumb: -1.6, index: 0.0, middle: -0.6, ring: -2.2, pinky: -2.8 },
+    tOff: { thumb: -1.1, index: 0.0, middle: -0.6, ring: -2.2, pinky: -2.8 },
     weights: { thumb: 0.28, index: 1.0, middle: 0.58, ring: 0.0, pinky: 0.0 },
     contacts: {
       thumb: { azDeg: -10, elDeg: -56 },
@@ -84,7 +84,7 @@ const SEAM_SPECS: Record<SeamOrientationId, GripReleaseSpec> = {
     splayDeg: { thumb: 0, index: -4, middle: 6, ring: 14, pinky: 20 },
   },
   slider: {
-    tOff: { thumb: -1.5, index: -0.6, middle: 0.0, ring: -2.1, pinky: -2.8 },
+    tOff: { thumb: -1.1, index: -0.6, middle: 0.0, ring: -2.1, pinky: -2.8 },
     weights: { thumb: 0.32, index: 0.48, middle: 1.0, ring: 0.0, pinky: 0.0 },
     contacts: {
       thumb: { azDeg: -18, elDeg: -54 },
@@ -96,7 +96,7 @@ const SEAM_SPECS: Record<SeamOrientationId, GripReleaseSpec> = {
     splayDeg: { thumb: 0, index: -2, middle: 8, ring: 15, pinky: 20 },
   },
   middle: {
-    tOff: { thumb: -1.5, index: -0.6, middle: 0.0, ring: -2.0, pinky: -2.6 },
+    tOff: { thumb: -1.1, index: -0.6, middle: 0.0, ring: -2.0, pinky: -2.6 },
     weights: { thumb: 0.34, index: 0.32, middle: 1.0, ring: 0.0, pinky: 0.0 },
     contacts: {
       thumb: { azDeg: -22, elDeg: -52 },
@@ -112,7 +112,7 @@ const SEAM_SPECS: Record<SeamOrientationId, GripReleaseSpec> = {
 /** Grips whose fingers sit elsewhere on the ball: the same for every seam placement (only the ball turns). */
 const STYLE_SPECS: Record<'split' | 'circle' | 'threeFinger', GripReleaseSpec> = {
   split: {
-    tOff: { thumb: -1.4, index: -0.1, middle: 0.0, ring: -2.1, pinky: -2.7 },
+    tOff: { thumb: -1.1, index: -0.1, middle: 0.0, ring: -2.1, pinky: -2.7 },
     weights: { thumb: 0.36, index: 0.80, middle: 0.80, ring: 0.0, pinky: 0.0 },
     contacts: {
       thumb: { azDeg: -6, elDeg: -58 },
@@ -124,7 +124,7 @@ const STYLE_SPECS: Record<'split' | 'circle' | 'threeFinger', GripReleaseSpec> =
     splayDeg: { thumb: 0, index: -24, middle: 24, ring: 22, pinky: 24 },
   },
   circle: {
-    tOff: { thumb: -1.6, index: -0.9, middle: -0.5, ring: 0.0, pinky: -1.4 },
+    tOff: { thumb: -1.1, index: -0.9, middle: -0.5, ring: 0.0, pinky: -1.4 },
     weights: { thumb: 0.28, index: 0.22, middle: 0.78, ring: 1.0, pinky: 0.0 },
     contacts: {
       thumb: { azDeg: -34, elDeg: -44 },
@@ -136,7 +136,7 @@ const STYLE_SPECS: Record<'split' | 'circle' | 'threeFinger', GripReleaseSpec> =
     splayDeg: { thumb: 6, index: -22, middle: -4, ring: 6, pinky: 16 },
   },
   threeFinger: {
-    tOff: { thumb: -1.6, index: -0.8, middle: 0.0, ring: -0.5, pinky: -1.8 },
+    tOff: { thumb: -1.1, index: -0.8, middle: 0.0, ring: -0.5, pinky: -1.8 },
     weights: { thumb: 0.32, index: 0.68, middle: 1.0, ring: 0.72, pinky: 0.0 },
     contacts: {
       thumb: { azDeg: -10, elDeg: -56 },
@@ -336,10 +336,28 @@ function describePullDirectionJa(f: THREE.Vector3, lefty: boolean): string {
 }
 
 /** How far ahead of the decisive finger (ms) the thumb and the partner fingers may let go. */
-const THUMB_WINDOW: [number, number] = [-1.8, -1.2];
-const PARTNER_WINDOW: [number, number] = [-1.0, -0.3];
+const THUMB_WINDOW: [number, number] = [-1.1, -0.9];
+const PARTNER_WINDOW: [number, number] = [-0.5, -0.3];
 /** A spiked index finger is already lifting while the middle finger still rips. */
-const SPIKE_LIFT = -1.2;
+const SPIKE_LIFT = -0.8;
+
+const smooth = (a: number, b: number, x: number) => {
+  const t = clamp((x - a) / (b - a), 0, 1);
+  return t * t * (3 - 2 * t);
+};
+/**
+ * How much of a topspin release this pitch is (0 = fastball ... 1 = curveball), from the twist of the hand.
+ * A fastball is ripped down behind the ball; a curveball is pulled down over its top and far side.
+ */
+export const topspinShare = (psi: number) => smooth(75, 132, psi);
+/** Forearm rotation at release (deg): up to the side-cut in proportion, then on into the karate-chop of the curveball. */
+export const releaseSupination = (psi: number) => clamp(psi * 0.58, -32, 76) + 36 * topspinShare(psi);
+/** Arm angles at release (deg): [fastball, curveball]. The curveball's wrist has come over the top of the ball. */
+export const RELEASE_FLEX = [-18, 10] as const;
+export const RELEASE_FOREARM = [6, 18] as const;
+/** How far (deg) the fingers of a curveball reach further over the crown of the ball. */
+export const CROWN_WRAP = 6;
+
 const round1 = (x: number) => Math.round(x * 10) / 10;
 
 /**
@@ -388,12 +406,13 @@ export function computeReleaseFrame(
   const releaseTimes = fingerReleaseTimes(input.seam, clamp(-input.psi / 60, -1, 1), style);
 
   // Joint angles across [-12, +15]ms
-  const wristFlexDeg = evalCurve(WRIST_FLEX_KEYS, t);
+  const top = topspinShare(input.psi);
+  const wristFlexDeg = evalCurve(WRIST_FLEX_KEYS, t) + (RELEASE_FLEX[1] - WRIST_FLEX_KEYS[2][1]) * top;
   const pronDelta = evalCurve(PRONATE_DELTA_KEYS, t);
   const ulnarDelta = evalCurve(ULNAR_DELTA_KEYS, t);
 
-  // Supination at release driven by psi (psi=0 -> 0°, psi=90 -> +58° cut, psi=130 -> +78° curve; post-release always pronates!)
-  const baseSupination = clamp(input.psi * 0.58, -32, 82);
+  // Supination at release driven by psi (0 -> 0°, 90 -> 57° cut, 130 -> 111° curve); after release every pitch pronates
+  const baseSupination = releaseSupination(input.psi);
   const forearmSupinationDeg = baseSupination - pronDelta;
   const wristTiltDeg = clamp(input.tau * 0.55, -28, 32) + ulnarDelta;
   const armRollDeg = clamp((90 - input.alpha) * 0.45, 0, 52);
@@ -409,12 +428,24 @@ export function computeReleaseFrame(
     ),
   );
 
+  // a topspin hand is turned all the way: the contacts go where the arm really takes them, over the top and far side
+  if (top > 0) {
+    const turn = (x: number, y: number, z: number, deg: number) =>
+      new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(x, y, z), deg * RAD);
+    const overTop = turn(0, 0, 1, -clamp(release.phiArmDeg, 4, 78))
+      .multiply(turn(1, 0, 0, -RELEASE_FOREARM[1]))
+      .multiply(turn(0, 1, 0, forearmSupinationDeg))
+      .multiply(turn(0, 0, 1, -wristTiltDeg))
+      .multiply(turn(1, 0, 0, -wristFlexDeg));
+    handOrientQ.slerp(overTop, top);
+  }
+
   // Slight ball-roll shift up toward fingertips from -12ms -> 0ms
   const rollElShift = clamp((t + 12) / 12, 0, 1) * 8;
 
   const contactList: Array<{ id: FingerId; n: THREE.Vector3; w: number }> = FINGER_ORDER.map((id) => {
     const base = spec.contacts[id];
-    const elAdj = id === 'thumb' ? base.elDeg : base.elDeg + rollElShift;
+    const elAdj = id === 'thumb' ? base.elDeg : base.elDeg + rollElShift + CROWN_WRAP * top;
     const nLocal = sphericalToNormal(base.azDeg, elAdj).applyQuaternion(handOrientQ).normalize();
     if (input.lefty) {
       nLocal.x = -nLocal.x;

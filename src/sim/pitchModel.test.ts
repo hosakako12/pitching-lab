@@ -139,7 +139,8 @@ describe('Opus 5.6 5-Input Breaking Ball Acceptance Tests', () => {
       return { share: fingers.middle.pullForce.length() / fingers.index.pullForce.length(), index: fingers.index.releaseMs };
     };
     expect(pull('spike').share).toBeGreaterThan(2 * pull('standard').share);
-    expect(pull('spike').index).toBe(-1.2);
+    expect(pull('spike').index).toBe(-0.8);
+    expect(pull('spike').index).toBeLessThan(pull('standard').index);
     const curve = { psi: 129, tau: 0 };
     expect(at('spike', curve).ivbCm).toBeLessThan(at('standard', curve).ivbCm);
     expect(at('spike', curve).release.kmh).toBeGreaterThan(at('standard', curve).release.kmh);
