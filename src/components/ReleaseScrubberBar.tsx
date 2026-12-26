@@ -1,18 +1,24 @@
 import React, { useMemo, useRef } from 'react';
 import { Pause, Play } from 'lucide-react';
+import { fracToMs, msToFrac } from '../render/flightTrack';
 import { describeRelease, ReleaseClip, T_MAX, T_MIN } from '../render/releaseClip';
 import { FINGER_META } from '../sim/releaseKinematics';
 import { usePitchStore } from '../store/usePitchStore';
 
-const pct = (ms: number) => ((ms - T_MIN) / (T_MAX - T_MIN)) * 100;
-/** Width of one finger label (12px glyph + padding) */
+/** Width of one finger label (12px glyph + padding); a five-finger grip closes up to stay clear of the play button */
 const LABEL_PX = 25;
+const LABEL_TIGHT_PX = 19;
 const TICKS = Array.from({ length: T_MAX - T_MIN + 1 }, (_, i) => T_MIN + i);
 
-/** Millisecond ruler: drag anywhere to scrub, tap a finger to jump to the instant it leaves the ball. */
+/**
+ * One ruler from the layback to the mitt: the 30 ms of the release keep their fine scale on the left, the flight
+ * is compressed on the right. Drag anywhere to scrub, tap a finger or the mitt to jump there.
+ */
 export const ReleaseScrubberBar: React.FC = () => {
   const current = usePitchStore((s) => s.currentResult);
-  const t = usePitchStore((s) => s.releaseTimeMs);
+  const flight = current.flightTimeMs;
+  const t = Math.min(usePitchStore((s) => s.releaseTimeMs), flight);
+  const pct = (ms: number) => msToFrac(ms, flight) * 100;
   const playing = usePitchStore((s) => s.releasePlaying);
   const setTime = usePitchStore((s) => s.setReleaseTimeMs);
   const setPlaying = usePitchStore((s) => s.setReleasePlaying);
@@ -21,16 +27,20 @@ export const ReleaseScrubberBar: React.FC = () => {
   const clip = useMemo(() => new ReleaseClip(current), [current]);
   const text = useMemo(() => describeRelease(clip, current), [clip, current]);
   const marks = clip.contacts.filter((c) => c.weight > 0);
+  const label = marks.length > 4 ? LABEL_TIGHT_PX : LABEL_PX;
+  const flightTicks = Array.from({ length: Math.floor(flight / 50) }, (_, i) => (i + 1) * 50).filter((ms) => ms < flight - 8);
 
   const seek = (x: number) => {
     const r = track.current!.getBoundingClientRect();
     setPlaying(false);
-    setTime(T_MIN + Math.min(1, Math.max(0, (x - r.left) / r.width)) * (T_MAX - T_MIN));
+    setTime(fracToMs((x - r.left) / r.width, flight));
   };
   const jump = (ms: number) => {
     setPlaying(false);
     setTime(ms);
   };
+  const step = (dir: number, big: boolean) =>
+    jump(t + dir * (t > T_MAX || (dir > 0 && t >= T_MAX) ? (big ? 20 : 4) : big ? 1 : 0.2));
 
   return (
     <section className="timeline">
@@ -52,7 +62,10 @@ export const ReleaseScrubberBar: React.FC = () => {
                   key={c.id}
                   type="button"
                   className={`mark ${c.isLast ? 'last' : ''} ${t >= c.releaseMs ? 'gone' : ''}`}
-                  style={{ left: `calc(${pct(0)}% - ${(marks.length - 1 - i) * LABEL_PX}px)` }}
+                  style={{
+                    left: `calc(${pct(0)}% - ${(marks.length - 1 - i) * label}px)`,
+                    paddingInline: (label - 13) / 2,
+                  }}
                   onClick={() => jump(c.releaseMs)}
                   aria-label={`${FINGER_META[c.id].nameJa} ${c.releaseMs.toFixed(1)}ミリ秒で離れる`}
                 >
@@ -60,21 +73,31 @@ export const ReleaseScrubberBar: React.FC = () => {
                 </button>
               );
             })}
+            <button
+              type="button"
+              className={`mark ${t >= flight ? 'last' : ''}`}
+              style={{ left: '100%' }}
+              onClick={() => jump(flight)}
+              aria-label="捕手のミットに届く瞬間"
+            >
+              捕手
+            </button>
           </div>
           <div
             ref={track}
             className="ruler-track"
             role="slider"
             tabIndex={0}
-            aria-label="リリース時刻"
+            aria-label="リリースから捕球までの時刻"
             aria-valuemin={T_MIN}
-            aria-valuemax={T_MAX}
+            aria-valuemax={Math.round(flight)}
             aria-valuenow={t}
-            aria-valuetext={`${t.toFixed(1)}ミリ秒`}
+            aria-valuetext={`${t.toFixed(t > T_MAX ? 0 : 1)}ミリ秒`}
             onKeyDown={(e) => {
-              if (e.key === 'ArrowLeft') jump(t - (e.shiftKey ? 1 : 0.2));
-              if (e.key === 'ArrowRight') jump(t + (e.shiftKey ? 1 : 0.2));
+              if (e.key === 'ArrowLeft') step(-1, e.shiftKey);
+              if (e.key === 'ArrowRight') step(1, e.shiftKey);
               if (e.key === 'Home') jump(0);
+              if (e.key === 'End') jump(flight);
             }}
             onPointerDown={(e) => {
               e.currentTarget.setPointerCapture(e.pointerId);
@@ -85,6 +108,11 @@ export const ReleaseScrubberBar: React.FC = () => {
             {TICKS.map((ms) => (
               <i key={ms} className={ms === 0 ? 'zero' : ms % 5 === 0 ? 'five' : ''} style={{ left: `${pct(ms)}%` }} />
             ))}
+            <i className="split" style={{ left: `${pct(T_MAX)}%` }} />
+            {flightTicks.map((ms) => (
+              <i key={`f${ms}`} className={ms % 100 === 0 ? 'five' : ''} style={{ left: `${pct(ms)}%` }} />
+            ))}
+            <i className="five" style={{ left: '100%' }} />
             {marks.map((c) => (
               <i key={c.id} className={`leave ${c.isLast ? 'last' : ''}`} style={{ left: `${pct(c.releaseMs)}%` }} />
             ))}

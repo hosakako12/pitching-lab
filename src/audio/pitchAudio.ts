@@ -17,7 +17,7 @@ class StadiumPitchAudio {
   private ambientStarted = false;
   private enabled = true;
 
-  private ensureInit(): AudioContext | null {
+  private ensureInit(ambience = true): AudioContext | null {
     if (typeof window === 'undefined') return null;
     if (!this.ctx) {
       const Ctor =
@@ -50,7 +50,7 @@ class StadiumPitchAudio {
     if (this.ctx.state === 'suspended') {
       this.ctx.resume().catch(() => {});
     }
-    if (!this.ambientStarted && this.enabled) {
+    if (ambience && !this.ambientStarted && this.enabled) {
       this.ambientStarted = true;
       this.startAmbience();
     }
@@ -239,6 +239,46 @@ class StadiumPitchAudio {
     thump.start(hit);
     thump.stop(hit + 0.22);
     this.live.push(thump);
+  }
+
+  /** Call from a user gesture so later, unattended sounds are allowed to play. */
+  unlock(): void {
+    if (this.enabled) this.ensureInit(false);
+  }
+
+  /** Leather pop of a single catch: dry, close and quiet. No stadium around it. */
+  playCatch(kmh: number): void {
+    // never queue on a suspended context: the pops would all fire together once it resumes
+    const ctx = this.ctx;
+    if (!this.enabled || !ctx || !this.out || ctx.state !== 'running') return;
+    const hit = ctx.currentTime + 0.005;
+    const v = clamp01((kmh / 1.609344 - 65) / 37);
+    const bus = ctx.createGain();
+    bus.gain.value = 0.26 + 0.16 * v;
+    bus.connect(this.out);
+    const layers: Array<[BiquadFilterType, number, number, number, number]> = [
+      ['highpass', 2400, 0.7, 0.45, 0.011],
+      ['bandpass', 950, 1.6, 1.2, 0.038],
+      ['bandpass', 380, 2.2, 1.1, 0.07],
+    ];
+    for (const [type, f, q, amp, dec] of layers) {
+      const n = this.makeSrc(ctx);
+      const e = ctx.createGain();
+      e.gain.setValueAtTime(amp, hit);
+      e.gain.exponentialRampToValueAtTime(0.0001, hit + dec * 5);
+      n.connect(this.makeFilt(ctx, type, f, q)).connect(e).connect(bus);
+      n.start(hit, Math.random() * 2.5);
+      n.stop(hit + dec * 5 + 0.02);
+    }
+    const thump = ctx.createOscillator();
+    const env = ctx.createGain();
+    thump.frequency.setValueAtTime(170, hit);
+    thump.frequency.exponentialRampToValueAtTime(58, hit + 0.08);
+    env.gain.setValueAtTime(0.7, hit);
+    env.gain.exponentialRampToValueAtTime(0.0001, hit + 0.17);
+    thump.connect(env).connect(bus);
+    thump.start(hit);
+    thump.stop(hit + 0.18);
   }
 
   stopPitch(): void {

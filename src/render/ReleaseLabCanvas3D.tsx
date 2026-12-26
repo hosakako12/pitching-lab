@@ -6,7 +6,18 @@ import type { PitchSimulationResult } from '../sim/pitchModel';
 import { FINGER_ORDER, type FingerId } from '../sim/releaseKinematics';
 import { usePitchStore, type ReleaseCameraAngle } from '../store/usePitchStore';
 import { createBaseball } from './baseballMesh';
-import { FOV, frameWidth, lensDirection, openDist, playbackRate, RIGS, trackAim } from './cameraRig';
+import { stadiumAudio } from '../audio/pitchAudio';
+import {
+  FLIGHT_RIGS,
+  FOV,
+  openDist,
+  playbackRate,
+  RIGS,
+  Take,
+  trackAim,
+} from './cameraRig';
+import { CatcherStage } from './catcherStage';
+import { FlightTrack, HAND_GONE, quantizeMs, settleHand } from './flightTrack';
 import {
   fingerDistalSegment,
   fingerRotations,
@@ -19,6 +30,9 @@ import { createContactUniforms, createSkinMaterial, HairArrow, Ribbon } from './
 import { createBackdrop, createSoftboxEnvironment, createStudioPost } from './studio';
 
 const ACCENT = '#ff5a3c';
+/** Seconds the caught ball is held before the next loop, and the dip to black that hides the cut. */
+const CATCH_HOLD = 0.95;
+const DIP = 0.16;
 
 /** Drives the glTF skeleton: every bone is addressed in hand space, independent of its roll. */
 class HandRig {
@@ -103,7 +117,7 @@ export const ReleaseLabCanvas3D: React.FC = () => {
     container.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(FOV, 1, 0.05, 10);
+    const camera = new THREE.PerspectiveCamera(FOV, 1, 0.05, 45);
     const backdrop = createBackdrop();
     scene.add(backdrop);
     const env = createSoftboxEnvironment(renderer);
@@ -132,7 +146,12 @@ export const ReleaseLabCanvas3D: React.FC = () => {
     const ball = createBaseball(BALL_RADIUS_M, contacts);
     world.add(ball.group);
 
+    const stage = new CatcherStage();
+    scene.add(stage.group);
+    stage.ready.catch(() => container.setAttribute('data-error', 'ミットのモデルを読み込めませんでした'));
+
     let hand: HandRig | null = null;
+    let handPivot: THREE.Group | null = null;
     new GLTFLoader().loadAsync(`${import.meta.env.BASE_URL}assets/hand.glb`).then((g) => {
       if (disposed) return;
       const pivot = new THREE.Group();
@@ -145,20 +164,19 @@ export const ReleaseLabCanvas3D: React.FC = () => {
           o.frustumCulled = false;
         }
       });
+      handPivot = pivot;
       world.add(pivot);
-    }, () => container.setAttribute('data-error', '手のモデルを読み込めませんでした'));
+    },() => container.setAttribute('data-error', '手のモデルを読み込めませんでした'));
     ball.ready.catch(() => container.setAttribute('data-error', 'ボールのモデルを読み込めませんでした'));
 
-    // instrumentation: fingertip arcs, wrist arc, exit path, friction + axis hairlines
+    // instrumentation: fingertip arcs, wrist arc, friction + axis hairlines (the flight path belongs to the stage)
     const tipArcs = [new Ribbon(30, '#ffffff', 0.00075, 0.42), new Ribbon(30, '#ffffff', 0.00075, 0.42)];
     const wristArc = new Ribbon(40, '#9fb4c8', 0.0006, 0.3);
-    const exit = new Ribbon(40, ACCENT, 0.0007, 0.85);
-    exit.mesh.material.uniforms.uFlat.value = 1;
     const pulls = Array.from({ length: 5 }, () => new HairArrow('#ffffff'));
     const axisA = new HairArrow('#ffffff', 0.00026, true);
     const axisB = new HairArrow('#ffffff', 0.00026, true);
     const force = new HairArrow(ACCENT, 0.0004);
-    world.add(...tipArcs.map((r) => r.mesh), wristArc.mesh, exit.mesh);
+    world.add(...tipArcs.map((r) => r.mesh), wristArc.mesh);
     world.add(...pulls.map((p) => p.group), axisA.group, axisB.group, force.group);
 
     const post = createStudioPost(renderer, scene, camera, 0.14);
@@ -199,16 +217,31 @@ export const ReleaseLabCanvas3D: React.FC = () => {
     container.addEventListener('pointerup', up);
     container.addEventListener('pointercancel', up);
     container.addEventListener('dblclick', reset);
+    // browsers only start audio from inside a gesture
+    const unlock = () => {
+      const on = usePitchStore.getState().soundEnabled;
+      stadiumAudio.setEnabled(on);
+      if (on) stadiumAudio.unlock();
+    };
+    window.addEventListener('pointerup', unlock);
 
     let clip!: ReleaseClip;
+    let track!: FlightTrack;
     let clipFor: PitchSimulationResult | null = null;
     let pose!: ReleasePose;
     let probe!: ReleasePose;
     let clock = usePitchStore.getState().releaseTimeMs;
     let synced = clock;
     let hold = 0;
+    /** seconds since the loop restarted (dip back up from black) */
+    let sinceCut = 1;
+    let catchAge = -1;
     let angle: ReleaseCameraAngle = usePitchStore.getState().releaseCamAngle;
     const rig = { ...RIGS[angle] };
+    const far = { ...FLIGHT_RIGS[angle] };
+    const q0 = new THREE.Quaternion();
+    const spin = new THREE.Quaternion();
+    const ballAt = new THREE.Vector3();
     const aim = new THREE.Vector3();
     const aimTarget = new THREE.Vector3();
     let first = true;
@@ -218,10 +251,11 @@ export const ReleaseLabCanvas3D: React.FC = () => {
     const w = new THREE.Vector3();
     const n = new THREE.Vector3();
     const right = new THREE.Vector3();
-    const toCam = new THREE.Vector3();
     const segA = new THREE.Vector3();
     const segB = new THREE.Vector3();
     const mag = new THREE.Vector3();
+    const take = new Take();
+    const lit = new THREE.Vector3();
 
     let raf = 0;
     let last = performance.now();
@@ -244,10 +278,20 @@ export const ReleaseLabCanvas3D: React.FC = () => {
       const st = usePitchStore.getState();
       const res = st.currentResult;
       if (res !== clipFor) {
+        if (clipFor && clock > T_MAX) {
+          // a new pitch: replay it from the hand; a paused catch stays a catch
+          if (st.releasePlaying) clock = T_MIN;
+          else if (clock >= track.flightMs) clock = res.flightTimeMs;
+          else clock = Math.min(clock, res.flightTimeMs);
+          hold = 0;
+        }
         clip = new ReleaseClip(res);
+        track = new FlightTrack(res);
+        stage.setTrack(track);
         clipFor = res;
         pose = clip.createPose();
         probe = clip.createPose();
+        q0.copy(clip.sample(0, probe).ballQ);
         world.scale.x = res.input.lefty ? -1 : 1;
         mag.set(
           (res.input.lefty ? -1 : 1) * res.netAccelLocal[0],
@@ -257,33 +301,54 @@ export const ReleaseLabCanvas3D: React.FC = () => {
       }
 
       // --- time
+      const T = track.flightMs;
       if (Math.abs(st.releaseTimeMs - synced) > 0.05) {
         clock = synced = st.releaseTimeMs;
         hold = 0;
+        sinceCut = 1;
       }
+      sinceCut += dt;
       if (st.releasePlaying && !st.isDragging) {
-        if (hold > 0) hold -= dt;
-        else {
-          let next = clock + dt * playbackRate(clock);
-          if (next >= T_MAX) {
-            if (clock < T_MAX) hold = 0.6;
-            next = clock < T_MAX ? T_MAX : T_MIN;
+        if (clock >= T) {
+          if (hold <= 0) hold = CATCH_HOLD;
+          hold -= dt;
+          if (hold <= 0) {
+            clock = T_MIN;
+            sinceCut = 0;
           }
-          clock = next;
+        } else {
+          clock = Math.min(T, clock + dt * playbackRate(clock, T));
+          if (clock >= T) {
+            hold = CATCH_HOLD;
+            if (st.soundEnabled) stadiumAudio.playCatch(res.release.kmh);
+          }
         }
-        const snap = Math.round(clock * 5) / 5;
-        if (snap !== synced) {
-          synced = snap;
-          st.setReleaseTimeMs(snap);
-        }
+      } else hold = 0;
+      const snap = quantizeMs(clock <= T_MAX ? Math.round(clock * 5) / 5 : clock, T);
+      if (st.releasePlaying ? !st.isDragging && snap !== synced : clock > T_MAX && snap !== synced) {
+        st.setReleaseTimeMs(snap);
+        synced = usePitchStore.getState().releaseTimeMs;
       }
       // while a parameter is being dragged, freeze on the release so the change is readable
       const t = st.isDragging ? 0 : clock;
-      clip.sample(t, pose);
-      hand?.apply(pose);
-      ball.group.position.copy(pose.ballPos);
-      ball.group.quaternion.copy(pose.ballQ);
+      catchAge = t >= T ? (catchAge < 0 ? 0 : catchAge + dt) : -1;
+      const dip = hold > 0 && hold < DIP ? hold / DIP : Math.min(1, sinceCut / DIP);
+      renderer.domElement.style.opacity = dip < 1 ? dip.toFixed(3) : '';
+
       const mirror = world.scale.x;
+      clip.sample(t, pose);
+      settleHand(pose, t);
+      hand?.apply(pose);
+      if (handPivot) handPivot.visible = t < HAND_GONE;
+      // release framing follows the eased ball of the clip; everything visible follows the simulated one
+      trackAim(pose.wristPos, pose.ballPos, rig.aim, t, aimTarget);
+      aimTarget.x *= mirror;
+      if (t > 0) {
+        track.shown(t, ballAt);
+        pose.ballPos.set(ballAt.x * mirror, ballAt.y, ballAt.z);
+        // one uninterrupted rotation from the fingertips until the mitt stops it
+        pose.ballQ.copy(spin.setFromAxisAngle(clip.axis, clip.spinAngle(Math.min(t, T)))).multiply(q0);
+      } else ballAt.set(pose.ballPos.x * mirror, pose.ballPos.y, pose.ballPos.z);
 
       // --- camera
       if (st.releaseCamAngle !== angle) {
@@ -296,43 +361,70 @@ export const ReleaseLabCanvas3D: React.FC = () => {
       rig.pitch += (goal.pitch - rig.pitch) * k;
       rig.aim += (goal.aim - rig.aim) * k;
       rig.dist += (openDist(goal.dist, t) - rig.dist) * k;
+      const goalFar = FLIGHT_RIGS[angle];
+      for (const p of ['yaw', 'pitch', 'dist', 'fov', 'leave', 'pan'] as const) far[p] += (goalFar[p] - far[p]) * k;
       orbit.yaw += (orbit.ty - orbit.yaw) * (1 - Math.exp(-dt * 14));
       orbit.pitch += (orbit.tp - orbit.pitch) * (1 - Math.exp(-dt * 14));
-      trackAim(pose.wristPos, pose.ballPos, rig.aim, t, aimTarget);
-      aimTarget.x *= mirror;
       // a new loop is a cut, not a pan back
       const cut = first || t < shown - 5;
       shown = t;
       aim.lerp(aimTarget, cut ? 1 : 1 - Math.exp(-dt * 14));
-      lensDirection(rig.yaw * mirror + orbit.yaw, rig.pitch + orbit.pitch, toCam);
-      camera.position.copy(aim).addScaledVector(toCam, rig.dist * frameWidth(camera.aspect));
-      camera.lookAt(aim);
+      take.set({
+        t, flightMs: T, near: rig, far, aim, ball: ballAt, zone: stage.zoneCentre, aspect: camera.aspect, mirror,
+        orbitYaw: orbit.yaw, orbitPitch: orbit.pitch, settle: catchAge >= 0 ? 1 - Math.exp(-catchAge * 2.6) : 0,
+      });
+      const { leave, reach, toCam } = take;
+      camera.position.copy(take.pos);
+      if (camera.fov !== take.fov) {
+        camera.fov = take.fov;
+        camera.updateProjectionMatrix();
+      }
+      camera.lookAt(take.view);
       camera.updateMatrixWorld();
       first = false;
 
+      stage.update({
+        t, catchAge, now: now / 1000, camera, viewHeight: container.clientHeight || 1, target: [st.targetX, st.targetZ],
+      });
+      if (t >= T) {
+        pose.ballPos.x += stage.give.x * mirror;
+        pose.ballPos.y += stage.give.y;
+        pose.ballPos.z += stage.give.z;
+        ballAt.add(stage.give);
+      }
+      ball.group.position.copy(pose.ballPos);
+      ball.group.quaternion.copy(pose.ballQ);
+
       // --- lights stay in studio positions relative to the lens
       right.setFromMatrixColumn(camera.matrixWorld, 0);
+      lit.copy(aim).lerp(ballAt, leave);
+      // the shadow frame opens from hand size to mitt size
+      const half = 0.2 + 0.1 * reach;
+      if (key.shadow.camera.right !== half) {
+        Object.assign(key.shadow.camera, { left: -half, right: half, top: half, bottom: -half });
+        key.shadow.camera.updateProjectionMatrix();
+      }
       const setLight = (l: THREE.DirectionalLight, x: number, y: number, z: number) => {
-        l.position.copy(aim).addScaledVector(right, x).addScaledVector(toCam, z);
+        l.position.copy(lit).addScaledVector(right, x).addScaledVector(toCam, z);
         l.position.y += y;
-        l.target.position.copy(aim);
+        l.target.position.copy(lit);
         l.target.updateMatrixWorld();
       };
       setLight(key, -0.55, 0.72, 0.42);
       setLight(rim, 0.62, 0.30, -0.72);
       setLight(fill, 0.7, -0.2, 0.6);
-      keyV.value.subVectors(key.position, aim).normalize().transformDirection(camera.matrixWorldInverse);
+      keyV.value.subVectors(key.position, lit).normalize().transformDirection(camera.matrixWorldInverse);
 
       // --- contact occlusion + fingerprints
       world.updateMatrixWorld();
-      const view = camera.matrixWorldInverse;
-      v.copy(pose.ballPos).applyMatrix4(world.matrixWorld).applyMatrix4(view);
+      const toView = camera.matrixWorldInverse;
+      v.copy(pose.ballPos).applyMatrix4(world.matrixWorld).applyMatrix4(toView);
       contacts.uBall.value.set(v.x, v.y, v.z, BALL_RADIUS_M);
       FINGER_ORDER.forEach((id, i) => {
         fingerDistalSegment(id, pose.joints[id], segA, segB);
         const put = (p: THREE.Vector3, out: THREE.Vector3) =>
           out.copy(p).applyQuaternion(pose.handW).add(pose.wristPos)
-            .applyMatrix4(world.matrixWorld).applyMatrix4(view);
+            .applyMatrix4(world.matrixWorld).applyMatrix4(toView);
         put(segA, contacts.uSegA.value[i]);
         put(segB, contacts.uSegB.value[i]);
         const c = clip.contacts.find((x) => x.id === id);
@@ -347,7 +439,7 @@ export const ReleaseLabCanvas3D: React.FC = () => {
 
       // --- motion arcs: where the fingertips and the wrist have just been
       const span = 6.5;
-      const fade = THREE.MathUtils.smoothstep(t, T_MIN + 1, T_MIN + 5);
+      const fade = THREE.MathUtils.smoothstep(t, T_MIN + 1, T_MIN + 5) * (1 - THREE.MathUtils.smoothstep(t, 13, 19));
       const pair: FingerId[] = res.input.seam === 'change' ? ['middle', 'ring'] : ['index', 'middle'];
       tipArcs.forEach((r, j) => {
         r.mesh.material.uniforms.uA.value = (clip.last.id === pair[j] ? 0.62 : 0.26) * fade;
@@ -376,8 +468,8 @@ export const ReleaseLabCanvas3D: React.FC = () => {
       });
       for (let i = clip.contacts.length; i < pulls.length; i++) pulls[i].group.visible = false;
 
-      // --- free flight: spin axis, aerodynamic force, exit path curving the way the pitch will break
-      const free = THREE.MathUtils.smoothstep(t, 0.4, 3.2);
+      // --- just out of the hand: spin axis and aerodynamic force, gone once the path itself tells the story
+      const free = THREE.MathUtils.smoothstep(t, 0.4, 3.2) * (1 - THREE.MathUtils.smoothstep(t, 24, 80));
       v.copy(pose.ballPos).addScaledVector(clip.axis, BALL_RADIUS_M * 1.01);
       axisA.set(v, clip.axis, 0.026, 0.75 * free);
       n.copy(clip.axis).negate();
@@ -389,16 +481,6 @@ export const ReleaseLabCanvas3D: React.FC = () => {
         v.copy(pose.ballPos).addScaledVector(n, BALL_RADIUS_M * 1.10);
         force.set(v, n, Math.min(0.055, 0.012 + g * 0.0042), free);
       } else force.group.visible = false;
-      exit.mesh.visible = free > 0.01;
-      if (exit.mesh.visible) {
-        exit.mesh.material.uniforms.uA.value = 0.7 * free;
-        exit.update((_, u, out) => {
-          const s = u * 0.24;
-          out.copy(pose.ballPos);
-          out.z -= BALL_RADIUS_M + 0.004 + s;
-          out.addScaledVector(mag, s * s * 0.075);
-        });
-      }
 
       post.render(now / 1000);
     };
@@ -413,7 +495,9 @@ export const ReleaseLabCanvas3D: React.FC = () => {
       container.removeEventListener('pointerup', up);
       container.removeEventListener('pointercancel', up);
       container.removeEventListener('dblclick', reset);
-      [...tipArcs, wristArc, exit].forEach((r) => r.dispose());
+      window.removeEventListener('pointerup', unlock);
+      stage.dispose();
+      [...tipArcs, wristArc].forEach((r) => r.dispose());
       [...pulls, axisA, axisB, force].forEach((a) => a.dispose());
       ball.dispose();
       post.dispose();

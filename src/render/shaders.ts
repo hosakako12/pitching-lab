@@ -262,6 +262,39 @@ export function createThreadMaterial(u: ContactUniforms) {
   return m;
 }
 
+/** Oiled mitt leather: colour and occlusion are baked per vertex, the shader adds grain and the pocket's sheen. */
+export function createMittMaterial() {
+  const m = new THREE.MeshPhysicalMaterial({
+    vertexColors: true,
+    roughness: 0.5,
+    specularIntensity: 0.6,
+    clearcoat: 0.18,
+    clearcoatRoughness: 0.42,
+  });
+  m.onBeforeCompile = (sh) => {
+    sh.vertexShader = sh.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vObj;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvObj = position * 1000.0;');
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', `#include <common>\nvarying vec3 vObj;\n${NOISE3}`)
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+        roughnessFactor = mix(.56, .43, smoothstep(.10, .34, vColor.r)) + .10*(vn3(vObj*.09) - .5);`,
+      )
+      .replace(
+        '#include <normal_fragment_maps>',
+        `#include <normal_fragment_maps>
+        {
+          float px = max(length(dFdx(vObj)), length(dFdy(vObj)));
+          float fade = 1. - smoothstep(.5, 1.6, px);
+          if (fade > .001) normal = bumpN(normal, -vViewPosition, smoothstep(.05, .62, cell3(vObj*.55)), .00016*fade);
+        }`,
+      );
+  };
+  return m;
+}
+
 /** Camera-facing ribbon with tapering alpha: motion arcs, flight path. */
 export class Ribbon {
   readonly mesh: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>;
@@ -289,14 +322,16 @@ export class Ribbon {
       uniforms: {
         uC: { value: new THREE.Color(color) }, uW: { value: width }, uA: { value: gain },
         uHead: { value: 1 }, uFlat: { value: 0 },
+        /** extra half width per metre of depth: a constant width on screen */
+        uPx: { value: 0 },
       },
       vertexShader: /* glsl */ `
-        attribute vec3 dir; attribute vec2 ts; uniform float uW, uFlat; varying vec2 v;
+        attribute vec3 dir; attribute vec2 ts; uniform float uW, uFlat, uPx; varying vec2 v;
         void main(){
           vec4 mv = modelViewMatrix*vec4(position,1.);
           vec3 d = (modelViewMatrix*vec4(dir,0.)).xyz;
           vec3 s = cross(d, mv.xyz); float l = length(s);
-          mv.xyz += (l > 1e-9 ? s/l : vec3(0.)) * ts.y * uW * mix(mix(.25, 1., ts.x), 1., uFlat);
+          mv.xyz += (l > 1e-9 ? s/l : vec3(0.)) * ts.y * (uW + uPx*abs(mv.z)) * mix(mix(.25, 1., ts.x), 1., uFlat);
           v = ts; gl_Position = projectionMatrix*mv;
         }`,
       fragmentShader: /* glsl */ `

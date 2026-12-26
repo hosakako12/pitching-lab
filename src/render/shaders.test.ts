@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
-import { createContactUniforms, createLeatherMaterial, createSkinMaterial, createThreadMaterial } from './shaders';
+import { createContactUniforms, createLeatherMaterial, createMittMaterial, createSkinMaterial, createThreadMaterial } from './shaders';
 
 /** The patches rely on three's shader chunks: a renamed chunk or variable must fail here, not on screen. */
 const u = createContactUniforms();
@@ -8,6 +8,7 @@ const materials = {
   skin: createSkinMaterial(new THREE.MeshStandardMaterial(), u, { value: new THREE.Vector3(0, 0, 1) }),
   leather: createLeatherMaterial(u),
   thread: createThreadMaterial(u),
+  mitt: createMittMaterial(),
 };
 
 const expand = (src: string): string =>
@@ -32,8 +33,13 @@ describe.each(Object.entries(materials))('%s shader patch', (_name, m) => {
   it('finds every injection point', () => {
     expect(count(sh.vertexShader)).toBeGreaterThan(before[0]);
     expect(count(sh.fragmentShader)).toBeGreaterThan(before[1]);
-    for (const token of ['vec3 bumpN(', 'normal = bumpN(', 'float occ =']) expect(frag).toContain(token);
+    for (const token of ['vec3 bumpN(', 'normal = bumpN(']) expect(frag).toContain(token);
     expect(frag.indexOf('normal = bumpN(')).toBeGreaterThan(frag.indexOf('vec3 normal ='));
+    if (_name === 'mitt') {
+      expect(frag.indexOf('roughnessFactor = mix(')).toBeGreaterThan(frag.indexOf('float roughnessFactor ='));
+      return;
+    }
+    expect(frag).toContain('float occ =');
     expect(frag.indexOf('float occ =')).toBeGreaterThan(frag.indexOf('ReflectedLight reflectedLight ='));
   });
 

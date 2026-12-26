@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { quantizeMs } from '../render/flightTrack';
 import {
   DEFAULT_PROFILE,
   PITCH_RECIPES,
@@ -22,6 +23,7 @@ interface PitchStoreState {
   targetZ: number;
   cameraView: CameraView;
   releaseCamAngle: ReleaseCameraAngle;
+  /** ms from release: -15 (layback) .. flightTimeMs (in the mitt) */
   releaseTimeMs: number;
   releasePlaying: boolean;
   activeTab: ControlTab;
@@ -281,7 +283,7 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
   setCameraView: (cameraView) => set({ cameraView }),
   setReleaseCamAngle: (releaseCamAngle) => set({ releaseCamAngle }),
   setReleaseTimeMs: (releaseTimeMs) =>
-    set({ releaseTimeMs: Math.max(-15, Math.min(15, Math.round(releaseTimeMs * 5) / 5)) }),
+    set((s) => ({ releaseTimeMs: quantizeMs(releaseTimeMs, s.currentResult.flightTimeMs) })),
   setReleasePlaying: (releasePlaying) => set({ releasePlaying }),
   setActiveTab: (activeTab) => set({ activeTab }),
   toggleSlowMo: () => set((s) => ({ slowMo: !s.slowMo, throwId: s.throwId + 1 })),

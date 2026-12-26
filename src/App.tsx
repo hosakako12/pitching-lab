@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { ScatterChart, SlidersHorizontal } from 'lucide-react';
 import { ArmAngleControl } from './components/ArmAngleControl';
 import { MovementPlotModal } from './components/MovementPlotModal';
@@ -8,7 +8,8 @@ import { ReleaseScrubberBar } from './components/ReleaseScrubberBar';
 import { SeamGripSelector } from './components/SeamGripSelector';
 import { WristPadControl } from './components/WristPadControl';
 import { ReleaseLabCanvas3D } from './render/ReleaseLabCanvas3D';
-import { phaseLabel, wristAngles } from './render/releaseClip';
+import { FlightTrack } from './render/flightTrack';
+import { phaseLabel, T_MAX, wristAngles } from './render/releaseClip';
 import { TrajectoryCanvas3D } from './render/TrajectoryCanvas3D';
 import { PITCH_RECIPES } from './sim/pitchModel';
 import { usePitchStore, type CameraView, type ControlTab, type ReleaseCameraAngle } from './store/usePitchStore';
@@ -23,8 +24,11 @@ export default function App() {
   const s = usePitchStore();
   const cur = s.currentResult;
   const release = s.cameraView === 'release';
-  const wrist = wristAngles(cur, s.isDragging ? 0 : s.releaseTimeMs);
-  const t = s.isDragging ? 0 : s.releaseTimeMs;
+  const t = s.isDragging ? 0 : Math.min(s.releaseTimeMs, cur.flightTimeMs);
+  const wrist = wristAngles(cur, t);
+  const inFlight = t > T_MAX + 0.05;
+  const caught = t >= cur.flightTimeMs;
+  const track = useMemo(() => new FlightTrack(cur), [cur]);
 
   // keep the active pitch in view inside the strip
   const strip = useRef<HTMLDivElement>(null);
@@ -62,7 +66,24 @@ export default function App() {
           </header>
 
           <div className="readout">
-            {release ? (
+            {release && inFlight ? (
+              <>
+                <div className={`clock ${caught ? 'zero' : ''}`}>
+                  {caught
+                    ? <span>{(t / 1000).toFixed(2)}<small>秒</small></span>
+                    : <span>+{Math.round(t)}<small>ms</small></span>}
+                  <em>
+                    {caught
+                      ? `捕球（${track.bounces ? 'ワンバウンド' : cur.isStrike ? 'ストライク' : 'ボール'}）`
+                      : `残り ${track.remaining(t).toFixed(1)} m`}
+                  </em>
+                </div>
+                <dl>
+                  <div><dt>横変化</dt><dd>{signed(cur.hbCm)}<small> cm</small></dd></div>
+                  <div><dt>縦変化</dt><dd>{signed(cur.ivbCm)}<small> cm</small></dd></div>
+                </dl>
+              </>
+            ) : release ? (
               <>
                 <div className={`clock ${Math.abs(t) < 0.05 ? 'zero' : ''}`}>
                   <span>{t < -0.05 ? '−' : t > 0.05 ? '+' : ''}{Math.abs(t).toFixed(1)}<small>ms</small></span>

@@ -122,6 +122,7 @@ button:focus-visible, [role='slider']:focus-visible, input:focus-visible {
 .ruler-track i { position: absolute; top: 4px; width: 1px; height: 6px; background: rgba(255, 255, 255, 0.22); }
 .ruler-track i.five { height: 11px; background: rgba(255, 255, 255, 0.42); }
 .ruler-track i.zero { height: 18px; background: var(--seam); }
+.ruler-track i.split { top: 0; height: 26px; background: rgba(255, 255, 255, 0.16); }
 .ruler-track i.leave { top: 0; height: 4px; width: 1.5px; margin-left: -0.25px; background: var(--t1); }
 .ruler-track i.leave.last { background: var(--seam); }
 .playhead {
