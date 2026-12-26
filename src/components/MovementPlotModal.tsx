@@ -13,6 +13,8 @@ export const MovementPlotModal: React.FC = () => {
   const setShow = usePitchStore((s) => s.setShowMovementMap);
   const cur = usePitchStore((s) => s.currentResult);
   const history = usePitchStore((s) => s.history);
+  // elsewhere the newest entry is the pitch on screen; in the bullpen that one has not been thrown yet
+  const skip = usePitchStore((s) => (s.cameraView === 'bullpen' ? 0 : 1));
   const clear = usePitchStore((s) => s.clearHistory);
   const lefty = usePitchStore((s) => s.input.lefty);
   if (!show) return null;
@@ -36,7 +38,7 @@ export const MovementPlotModal: React.FC = () => {
           ))}
           <line x1={18} x2={S - 18} y1={S / 2} y2={S / 2} />
           <line y1={18} y2={S - 18} x1={S / 2} x2={S / 2} />
-          {history.slice(1).map((h, i) => (
+          {history.slice(skip).map((h, i) => (
             <circle key={i} className="past" cx={x(h.hbCm, h.input.lefty)} cy={y(h.ivbCm)} r={3} opacity={Math.max(0.15, 0.6 - i * 0.03)} />
           ))}
           <path d={`M${S / 2} ${S / 2}L${m[0]} ${m[1]}`} className="mag" />

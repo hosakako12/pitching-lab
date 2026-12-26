@@ -670,6 +670,8 @@ export function simulateBreakingPitch(params: {
   targetZ?: number;
   disableSsw?: boolean;
   referencePitch?: PitchSimulationResult;
+  /** Human error on top of the intended launch direction (+yaw = catcher's right, +pitch = up) */
+  launchError?: { yawDeg: number; pitchDeg: number };
 }): PitchSimulationResult {
   const {
     input,
@@ -679,6 +681,7 @@ export function simulateBreakingPitch(params: {
     targetZ = 0.78,
     disableSsw = false,
     referencePitch,
+    launchError,
   } = params;
 
   const release = toRelease(input, profile);
@@ -736,10 +739,11 @@ export function simulateBreakingPitch(params: {
 
   // Apply grip-pressure pitch slip/pull offset (only in same_launch mode so grip effect is visible)
   const v0Base = v3Scale(baseDir, speedMs);
-  const v0 =
+  const v0Meant =
     compareMode === 'same_launch' && Math.abs(release.dPitchDeg) > 0.01
       ? applyAngularError(v0Base, 0, release.dPitchDeg)
       : v0Base;
+  const v0 = launchError ? applyAngularError(v0Meant, launchError.yawDeg, launchError.pitchDeg) : v0Meant;
   const vHat = v3Norm(v0);
 
   const omegaWorld = v3Scale(localToWorldVector(release.axisLocal, vHat), omegaMag);

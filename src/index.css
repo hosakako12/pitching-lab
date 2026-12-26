@@ -210,6 +210,29 @@ button:focus-visible, [tabindex='0']:focus-visible, input:focus-visible {
 .timeline.flight .cause { flex: 1; min-width: 0; min-height: 0; margin: 0; }
 .throw { flex: none; padding: 12px 18px; border-radius: 22px; background: var(--t1); color: #0a0a0b; font-size: 13px; font-weight: 600; }
 
+/* ---------- bullpen ---------- */
+.canvas-root.aim, .canvas-root.aim:active { cursor: crosshair; }
+.canvas-root.aim:focus-visible { outline-offset: -3px; }
+.angles .switch.main { font-weight: 600; text-decoration-color: var(--seam); }
+.course span { display: block; font-size: 22px; font-weight: 300; line-height: 1.1; }
+.course em { display: block; margin-top: 6px; font-style: normal; font-size: 11px; color: var(--t2); }
+.log { top: 82px; left: max(20px, var(--safe-l)); list-style: none; font-size: 11px; line-height: 17px; color: var(--t2); font-variant-numeric: tabular-nums; }
+.log li { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+.log li:first-child { color: var(--t1); }
+.log i { width: 5px; height: 5px; border-radius: 50%; }
+.log b { font-weight: 600; color: var(--t1); min-width: 1ch; }
+.log.right { left: auto; right: 16px; }
+/* on a phone only the pitches that fit above the zone; the numbers in the view keep all six */
+.log .brk, .log li:nth-child(n + 5) { display: none; }
+.timeline.bullpen { display: flex; align-items: center; gap: 12px; padding-left: var(--gutter); }
+.result { flex: 1; min-width: 0; }
+/* two lines whatever happened: aiming must not be disturbed by a view that changes size */
+.result p { display: flex; flex-wrap: wrap; align-content: flex-start; column-gap: 10px; min-height: 3em; font-size: 12.5px; line-height: 1.5; color: var(--t2); font-variant-numeric: tabular-nums; }
+.result b { font-weight: 500; color: var(--t1); }
+.result p > * { white-space: nowrap; }
+.tools { display: flex; gap: 18px; }
+.bullpen .throw { padding: 15px 24px; border-radius: 26px; font-size: 15px; }
+
 /* ---------- pitches ---------- */
 .pitches {
   display: flex;
@@ -413,6 +436,16 @@ input[type='range']::-moz-range-thumb { width: 20px; height: 20px; border: 0; bo
   .options button { padding: 7px 0; }
   .power { gap: 2px; }
   .power input[type='range'] { height: 30px; }
+  .log { display: none; }
+}
+/* the smallest upright phones: one line, so the zone keeps the height */
+@media (max-height: 600px) and (orientation: portrait) {
+  .course span { font-size: 16px; }
+  .course em { display: none; }
+  .aiming dl { gap: 10px; }
+  .aiming dl > div { display: flex; align-items: baseline; gap: 3px; }
+  .aiming dd { min-width: 0; margin: 0; font-size: 15px; }
+  .aiming dd small { display: none; }
 }
 @media (max-width: 374px) {
   :root { --gutter: 16px; }
@@ -422,6 +455,9 @@ input[type='range']::-moz-range-thumb { width: 20px; height: 20px; border: 0; bo
   .readout dl { gap: 14px; }
   .timeline.flight { gap: 10px; }
   .throw { padding-inline: 14px; }
+  .bullpen .throw { padding-inline: 18px; }
+  .result p { min-height: 4.5em; }
+  .course span { font-size: 16px; }
   .segment button { font-size: 12px; }
 }
 
@@ -478,6 +514,11 @@ input[type='range']::-moz-range-thumb { width: 20px; height: 20px; border: 0; bo
   .deck > .timeline { border-top: 0; }
   .cause { font-size: 13px; line-height: 1.5; min-height: 3em; margin-top: 4px; }
   .timeline.flight { min-height: 124px; }
+  .log { top: 104px; left: 28px; font-size: 12px; line-height: 20px; }
+  .log.right { right: 28px; }
+  .log .brk { display: inline; }
+  .log li:nth-child(n + 5) { display: flex; }
+  .course span { font-size: 26px; }
   /* room for every pitch at once: nothing to scroll with a mouse */
   .pitches { flex-wrap: wrap; overflow: visible; mask-image: none; padding-block: 10px; }
   .pitches button { padding: 9px 10px; }

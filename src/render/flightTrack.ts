@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { BALL_RADIUS_M, sampleAtTime, sampleAtY, Y_PLATE } from '../sim/physics';
+import { BALL_RADIUS_M, RESTITUTION, sampleAtTime, sampleAtY, Y_PLATE } from '../sim/physics';
 import type { PitchSimulationResult } from '../sim/pitchModel';
 import type { V3 } from '../sim/types';
 import { T_MAX, T_MIN, type ReleasePose } from './releaseClip';
@@ -14,9 +14,6 @@ export function statcastToScene(p: V3, p0: V3, out = new THREE.Vector3()): THREE
   // "0 -" keeps the release point at +0 instead of -0
   return out.set(0 - (p[0] - p0[0]), p[2] - p0[2], 0 - (p0[1] - p[1]));
 }
-
-/** Share of vertical speed a baseball keeps on dirt. */
-const RESTITUTION = 0.5;
 
 export class FlightTrack {
   readonly p0: V3;

@@ -3,19 +3,16 @@ import * as THREE from 'three';
 import { stadiumAudio } from '../audio/pitchAudio';
 import { STRIKE_ZONE, Y_DECISION, Y_PLATE, sampleAtTime, sampleAtY } from '../sim/physics';
 import { resolveSeam, type PitchSimulationResult } from '../sim/pitchModel';
-import type { TrajectoryPoint, V3 } from '../sim/types';
 import { usePitchStore } from '../store/usePitchStore';
 import { createBaseball } from './baseballMesh';
 import { PitchDirector } from './director';
 import { fitFlightShot, type FlightShot } from './flightView';
 import { GlNotice } from './GlNotice';
 import { useGlStage } from './glStage';
-import { gripOrientation, mirrorBallAxis, ReleaseClip } from './releaseClip';
 import { createContactUniforms, Ribbon } from './shaders';
+import { resample, toThree, worldSpin } from './statcastScene';
 import { createBackdrop, createSoftboxEnvironment, createStudioPost } from './studio';
 
-/** Statcast (x catcher's right, y toward the mound, z up) -> three.js */
-const toThree = (p: V3) => new THREE.Vector3(p[0], p[2], -p[1]);
 const BALL_SCALE = 0.075;
 /** Half width of the two paths (m) */
 const TRAIL_M = 0.022;
@@ -25,11 +22,6 @@ const TRAIL_PX = 1.15;
 const GHOST_PX = 0.7;
 const BALL_PX = 4.5;
 const N = 90;
-
-function resample(path: TrajectoryPoint[]): THREE.Vector3[] {
-  const T = path[path.length - 1].t;
-  return Array.from({ length: N }, (_, i) => toThree(sampleAtTime(path, (T * i) / (N - 1)).p));
-}
 
 /** Trajectory in empty space: the pitch, and the same pitch with its spin removed. Nothing else. */
 export const TrajectoryCanvas3D: React.FC = () => {
@@ -130,22 +122,15 @@ export const TrajectoryCanvas3D: React.FC = () => {
       const T = Math.max(0.25, res.flightTimeMs / 1000);
       if (res !== built) {
         built = res;
-        const a = resample(res.trajectory);
-        const b = resample(res.noSpinTrajectory);
+        const a = resample(res.trajectory, N);
+        const b = resample(res.noSpinTrajectory, N);
         trail.update((i, _, out) => out.copy(a[i]));
         ghost.update((i, _, out) => out.copy(b[i]));
         const g = new THREE.Vector3(res.ghostPlateX, res.ghostPlateZ, -Y_PLATE);
         dot.position.copy(g);
         gap.geometry.dispose();
         gap.geometry = new THREE.BufferGeometry().setFromPoints([g, new THREE.Vector3(res.plateX, res.plateZ, -Y_PLATE)]);
-        axis.set(res.omegaWorld[0], res.omegaWorld[2], -res.omegaWorld[1]);
-        omega = axis.length();
-        if (omega > 1e-3) axis.multiplyScalar(1 / omega);
-        // same seam-to-axis relation as in the hand; the clip is a right-hander's, a left-hander's ball is its mirror image
-        const clip = new ReleaseClip(res);
-        const inBall = clip.axis.clone().applyQuaternion(clip.sample(0, clip.createPose()).ballQ.clone().invert());
-        q0.setFromUnitVectors(res.input.lefty ? mirrorBallAxis(inBall) : inBall, axis);
-        if (!Number.isFinite(q0.x)) q0.copy(gripOrientation(res.input.seam, res.input.gripStyle));
+        omega = worldSpin(res, axis, q0);
       }
       if (st.throwId !== seenThrow) {
         const initial = seenThrow === -1;

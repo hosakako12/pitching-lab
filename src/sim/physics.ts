@@ -13,6 +13,8 @@ export const BALL_AREA_M2 = Math.PI * BALL_RADIUS_M * BALL_RADIUS_M; // ~0.00427
 export const AIR_DENSITY_KG_M3 = 1.20;
 export const DRAG_K = (AIR_DENSITY_KG_M3 * BALL_AREA_M2) / (2 * BALL_MASS_KG); // ~0.01767 m^-1
 export const GRAVITY_MS2 = 9.81;
+/** Share of vertical speed a baseball keeps on dirt. */
+export const RESTITUTION = 0.5;
 
 export const MOUND_RUBBER_Y = 18.44;
 export const Y_PLATE = 0.4318; // Front edge of home plate (17 inches)

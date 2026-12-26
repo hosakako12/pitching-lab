@@ -56,6 +56,62 @@ describe('choosing another pitch', () => {
   });
 });
 
+describe('bullpen', () => {
+  it.each(CHANGES)('a new setup waits for the throw button: %s', (_, change) => {
+    get().setCameraView('bullpen');
+    const { history } = get();
+    change();
+    get().throwCurrentPitch(true); // what a slider does when it is let go
+    expect(get().bullpenThrows).toEqual([]);
+    expect(get().history).toBe(history);
+  });
+
+  it('throws what is set up at the cursor and keeps six', () => {
+    get().setCameraView('bullpen');
+    get().setTarget(0.2, 0.5);
+    for (const id of ['fourSeam', 'sweeper', 'splitter', 'curveball', 'sinker', 'cutter', 'changeup']) {
+      get().applyRecipe(id);
+      get().throwBullpen();
+    }
+    const throws = get().bullpenThrows;
+    expect(throws.map((t) => t.n)).toEqual([7, 6, 5, 4, 3, 2]);
+    for (const t of throws) expect(t.missCm).toBeLessThan(1);
+    expect(throws[0].result.input).toEqual(get().input);
+    get().clearBullpenThrows();
+    get().throwBullpen();
+    expect(get().bullpenThrows).toHaveLength(1);
+    expect(get().bullpenThrows[0]).toMatchObject({ n: 1, deltaKmh: null });
+  });
+
+  it('keeps the cursor inside its bounds', () => {
+    get().setCameraView('bullpen');
+    get().setTarget(9, 9);
+    expect([get().targetX, get().targetZ]).toEqual([0.42, 1.32]);
+  });
+
+  it('leaves the other views as they were and finds its own cursor again', () => {
+    const before = get().currentResult;
+    get().setCameraView('bullpen');
+    get().setBullpenAimMode('same_launch');
+    get().setTarget(0.4, 0.3);
+    expect(get().currentResult.plateX).not.toBeCloseTo(before.plateX, 2);
+    get().setCameraView('release');
+    expect(get().currentResult.trajectory).toEqual(before.trajectory);
+    expect([get().targetX, get().targetZ]).toEqual([0, 0.78]);
+    get().setCameraView('bullpen');
+    expect([get().targetX, get().targetZ]).toEqual([0.4, 0.3]);
+  });
+
+  it('a paused catch is still a catch after a visit to the bullpen', () => {
+    get().setReleasePlaying(false);
+    get().setReleaseTimeMs(1e6);
+    get().setCameraView('bullpen');
+    get().applyRecipe('curveball');
+    get().setCameraView('release');
+    expect(get().releaseTimeMs).toBe(get().currentResult.flightTimeMs);
+  });
+});
+
 describe('malformed values never reach the simulation', () => {
   const BAD = [NaN, Infinity, -Infinity, undefined, null, '90', {}] as unknown as number[];
 

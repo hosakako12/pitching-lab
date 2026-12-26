@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { ScatterChart, SlidersHorizontal } from 'lucide-react';
 import { ArmAngleControl } from './components/ArmAngleControl';
+import { BullpenAim, BullpenBar, BullpenLog } from './components/BullpenPanels';
 import { centreActive } from './components/centreActive';
+import { signed } from './components/format';
 import { GripStyleSelector } from './components/GripStyleSelector';
 import { MovementPlotModal } from './components/MovementPlotModal';
 import { PowerGripControl } from './components/PowerGripControl';
@@ -9,23 +11,30 @@ import { ProfileSheetModal } from './components/ProfileSheetModal';
 import { ReleaseScrubberBar } from './components/ReleaseScrubberBar';
 import { SeamGripSelector } from './components/SeamGripSelector';
 import { WristPadControl } from './components/WristPadControl';
+import { BullpenCanvas3D } from './render/BullpenCanvas3D';
 import { ReleaseLabCanvas3D } from './render/ReleaseLabCanvas3D';
 import { FlightTrack } from './render/flightTrack';
 import { phaseLabel, T_MAX, wristAngles } from './render/releaseClip';
 import { TrajectoryCanvas3D } from './render/TrajectoryCanvas3D';
-import { PITCH_RECIPES } from './sim/pitchModel';
+import { PITCH_RECIPES, type CompareMode } from './sim/pitchModel';
 import { usePitchStore, type CameraView, type ControlTab, type ReleaseCameraAngle } from './store/usePitchStore';
 
 const RELEASE_VIEWS: Array<[ReleaseCameraAngle, string]> = [['behind', '一直線'], ['fingers', '指先'], ['side', '手首']];
 const FLIGHT_VIEWS: Array<[CameraView, string]> = [['pitcher', '投手'], ['side', '真横'], ['catcher', '捕手']];
 const TABS: Array<[ControlTab, string]> = [['grip', '握り'], ['seam', '縫い目'], ['wrist', '捻転'], ['arm', '腕'], ['power', '力']];
 
-const signed = (v: number) => `${v >= 0 ? '+' : '−'}${Math.abs(Math.round(v))}`;
+const AIM_MODES: Array<[CompareMode, string]> = [['aim_zone', 'コース狙い'], ['same_launch', '同じ投げ出し']];
 
 export default function App() {
   const s = usePitchStore();
   const cur = s.currentResult;
   const release = s.cameraView === 'release';
+  const bullpen = s.cameraView === 'bullpen';
+  const go = (view: CameraView) => {
+    s.setCameraView(view);
+    if (view === 'release') s.setReleasePlaying(true);
+    s.throwCurrentPitch(false);
+  };
   const t = s.isDragging ? 0 : Math.min(s.releaseTimeMs, cur.flightTimeMs);
   const wrist = wristAngles(cur, t);
   const inFlight = t > T_MAX + 0.05;
@@ -51,10 +60,12 @@ export default function App() {
         return;
       }
       if (e.key !== ' ' || modal || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
-      // a focused control keeps its own meaning of the space bar
-      if (e.target instanceof Element && e.target.closest('button, input, select, textarea, a, [role="slider"]')) return;
+      // a focused control keeps its own meaning of the space bar; a slider has none, so in the bullpen it throws
+      const own = st.cameraView === 'bullpen' ? 'button, a' : 'button, input, select, textarea, a, [role="slider"]';
+      if (e.target instanceof Element && e.target.closest(own)) return;
       e.preventDefault();
-      if (st.cameraView === 'release') st.setReleasePlaying(!st.releasePlaying);
+      if (st.cameraView === 'bullpen') st.throwBullpen();
+      else if (st.cameraView === 'release') st.setReleasePlaying(!st.releasePlaying);
       else st.throwCurrentPitch(false);
     };
     window.addEventListener('keydown', onKey);
@@ -63,9 +74,16 @@ export default function App() {
 
   return (
     <div className="shell">
-      <main className="device" inert={s.showMovementMap || s.showProfileSheet}>
+      <main
+        className="device"
+        inert={s.showMovementMap || s.showProfileSheet}
+        // a button chosen with the mouse gives the space bar back to the throw; keyboard users keep their focus
+        onClick={(e) => {
+          if (bullpen && e.detail > 0 && e.target instanceof Element) e.target.closest<HTMLElement>('button')?.blur();
+        }}
+      >
         <section className="view">
-          {release ? <ReleaseLabCanvas3D /> : <TrajectoryCanvas3D />}
+          {release ? <ReleaseLabCanvas3D /> : bullpen ? <BullpenCanvas3D /> : <TrajectoryCanvas3D />}
 
           <header className="top">
             <div>
@@ -85,8 +103,18 @@ export default function App() {
             </nav>
           </header>
 
-          <div className="readout">
-            {release && inFlight ? (
+          {bullpen && <BullpenLog />}
+
+          <div className={`readout ${bullpen ? 'aiming' : ''}`}>
+            {bullpen ? (
+              <>
+                <BullpenAim />
+                <dl>
+                  <div><dt>横変化</dt><dd>{signed(cur.hbCm)}<small> cm</small></dd></div>
+                  <div><dt>縦変化</dt><dd>{signed(cur.ivbCm)}<small> cm</small></dd></div>
+                </dl>
+              </>
+            ) : release && inFlight ? (
               <>
                 <div className={`clock ${caught ? 'zero' : ''}`}>
                   {caught
@@ -141,29 +169,29 @@ export default function App() {
                     {l}
                   </button>
                 ))
-              : FLIGHT_VIEWS.map(([id, l]) => (
-                  <button key={id} type="button" className={s.cameraView === id ? 'on' : ''} onClick={() => s.setCameraView(id)}>
-                    {l}
-                  </button>
-                ))}
+              : bullpen
+                ? AIM_MODES.map(([id, l]) => (
+                    <button key={id} type="button" className={s.bullpenAimMode === id ? 'on' : ''} aria-pressed={s.bullpenAimMode === id} onClick={() => s.setBullpenAimMode(id)}>
+                      {l}
+                    </button>
+                  ))
+                : FLIGHT_VIEWS.map(([id, l]) => (
+                    <button key={id} type="button" className={s.cameraView === id ? 'on' : ''} onClick={() => s.setCameraView(id)}>
+                      {l}
+                    </button>
+                  ))}
             <i />
-            <button
-              type="button"
-              className="switch"
-              onClick={() => {
-                s.setCameraView(release ? 'pitcher' : 'release');
-                if (!release) s.setReleasePlaying(true);
-                s.throwCurrentPitch(false);
-              }}
-            >
-              {release ? '弾道を見る' : '手元に戻る'}
-            </button>
+            {!bullpen && <button type="button" className="switch main" onClick={() => go('bullpen')}>投球練習</button>}
+            {!release && <button type="button" className="switch" onClick={() => go('release')}>手元</button>}
+            {(release || bullpen) && <button type="button" className="switch" onClick={() => go('pitcher')}>弾道</button>}
           </div>
         </section>
 
         <div className="deck">
           {release ? (
             <ReleaseScrubberBar />
+          ) : bullpen ? (
+            <BullpenBar />
           ) : (
             <section className="timeline flight">
               <p className="cause">{cur.insightJa}</p>

@@ -13,7 +13,7 @@ const s = THREE.MathUtils.smoothstep;
 const TRAIL_N = 96;
 
 /** Line segments with a constant width on screen (CSS px). */
-class Hairlines {
+export class Hairlines {
   readonly mesh: LineSegments2;
   readonly mat: LineMaterial;
   constructor(px: number, color: string, depthTest = true) {
@@ -36,7 +36,19 @@ class Hairlines {
   }
 }
 
-const loop = (p: THREE.Vector3[]) => p.flatMap((a, i) => [a, p[(i + 1) % p.length]]);
+export const loop = (p: THREE.Vector3[]) => p.flatMap((a, i) => [a, p[(i + 1) % p.length]]);
+
+/** The glove: origin where the ball is caught, pocket open toward +z. */
+export async function loadMitt(material: THREE.Material): Promise<THREE.Object3D> {
+  const { scene } = await new GLTFLoader().loadAsync(`${import.meta.env.BASE_URL}assets/mitt.glb`);
+  scene.traverse((o) => {
+    if (o instanceof THREE.Mesh) {
+      o.material = material;
+      o.castShadow = o.receiveShadow = true;
+    }
+  });
+  return scene;
+}
 
 export interface StageFrame {
   t: number;
@@ -114,14 +126,8 @@ export class CatcherStage {
       this.pool, this.plateFill, this.ticks.mesh, this.plate.mesh, this.zone.mesh, this.link.mesh,
       this.trail.mesh, this.ghost.mesh, this.caught, this.spinless, this.mitt, this.spot, this.spot.target,
     );
-    this.ready = new GLTFLoader().loadAsync(`${import.meta.env.BASE_URL}assets/mitt.glb`).then((g) => {
-      g.scene.traverse((o) => {
-        if (o instanceof THREE.Mesh) {
-          o.material = this.mittMaterial;
-          o.castShadow = o.receiveShadow = true;
-        }
-      });
-      this.mitt.add(g.scene);
+    this.ready = loadMitt(this.mittMaterial).then((o) => {
+      this.mitt.add(o);
     });
   }
 

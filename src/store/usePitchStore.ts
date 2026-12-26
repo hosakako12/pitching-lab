@@ -12,9 +12,10 @@ import {
   type PitcherInput,
   type SeamGripId,
 } from '../sim/pitchModel';
+import { addThrow, TARGET_BOUNDS, TARGET_HOME, throwBullpenPitch, type BullpenThrow } from '../sim/bullpen';
 import { bounded, mergeInput, mergeProfile, TARGET_LIMITS } from '../sim/sanitize';
 
-export type CameraView = 'pitcher' | 'release' | 'catcher' | 'side' | 'batter';
+export type CameraView = 'pitcher' | 'release' | 'bullpen' | 'catcher' | 'side' | 'batter';
 export type ReleaseCameraAngle = 'fingers' | 'behind' | 'side';
 export type ControlTab = 'grip' | 'seam' | 'wrist' | 'arm' | 'power';
 
@@ -45,6 +46,15 @@ interface PitchStoreState {
   throwId: number;
   isDragging: boolean;
 
+  /** Bullpen: 'aim_zone' bends the pitch into the cursor, 'same_launch' throws it where a four-seam would hit the cursor */
+  bullpenAimMode: CompareMode;
+  /** Human command error on every bullpen pitch */
+  bullpenScatter: boolean;
+  /** Pitches of the running session, newest first */
+  bullpenThrows: BullpenThrow[];
+  /** The target of the views not on screen: aiming in the bullpen leaves the framing of the other views alone */
+  parkedTarget: [number, number];
+
   // Actions
   setInputPartial: (patch: Partial<PitcherInput>, triggerThrow?: boolean) => void;
   applyRecipe: (recipeId: string) => void;
@@ -69,6 +79,10 @@ interface PitchStoreState {
   throwCurrentPitch: (saveToHistory?: boolean) => void;
   toggleLockReference: () => void;
   clearHistory: () => void;
+  setBullpenAimMode: (mode: CompareMode) => void;
+  setBullpenScatter: (on: boolean) => void;
+  throwBullpen: () => void;
+  clearBullpenThrows: () => void;
 }
 
 const initialInput: PitcherInput = {
@@ -95,6 +109,14 @@ function computeResult(
     referencePitch: referencePitch ?? undefined,
   });
 }
+
+/** Launch rule of the view on screen. */
+const launchMode = (s: Pick<PitchStoreState, 'cameraView' | 'compareMode' | 'bullpenAimMode'>): CompareMode =>
+  s.cameraView === 'bullpen' ? s.bullpenAimMode : s.compareMode;
+
+/** The current pitch, computed again after something around it has changed. */
+const recompute = (s: PitchStoreState): PitchSimulationResult =>
+  computeResult(s.input, s.profile, launchMode(s), s.targetX, s.targetZ, s.disableSswPreview, s.referencePitch);
 
 /**
  * Where the replay stands after another pitch is chosen. Running: the one-take shot starts over from the layback.
@@ -145,13 +167,18 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
   throwId: 1,
   isDragging: false,
 
+  bullpenAimMode: 'aim_zone',
+  bullpenScatter: false,
+  bullpenThrows: [],
+  parkedTarget: TARGET_HOME,
+
   setInputPartial: (patch, triggerThrow = false) => {
     const s = get();
     const nextInput = mergeInput(s.input, patch);
     const nextRes = computeResult(
       nextInput,
       s.profile,
-      s.compareMode,
+      launchMode(s),
       s.targetX,
       s.targetZ,
       s.disableSswPreview,
@@ -164,7 +191,8 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
       input: nextInput,
       currentResult: nextRes,
       hasInteractedWrist,
-      ...(triggerThrow
+      // in the bullpen a new setup waits for the throw button
+      ...(triggerThrow && s.cameraView !== 'bullpen'
         ? {
             throwId: s.throwId + 1,
             history: [nextRes, ...s.history].slice(0, 24),
@@ -189,7 +217,7 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
     const nextRes = computeResult(
       nextInput,
       s.profile,
-      s.compareMode,
+      launchMode(s),
       s.targetX,
       s.targetZ,
       s.disableSswPreview,
@@ -199,8 +227,9 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
       input: nextInput,
       currentResult: nextRes,
       referencePitch: nextRef,
-      throwId: s.throwId + 1,
-      history: [nextRes, ...s.history].slice(0, 24),
+      ...(s.cameraView === 'bullpen'
+        ? {}
+        : { throwId: s.throwId + 1, history: [nextRes, ...s.history].slice(0, 24) }),
       ...retime(s, nextRes),
     });
   },
@@ -222,7 +251,7 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
       ? computeResult(
           { ...s.referencePitch.input, lefty: nextLefty },
           s.profile,
-          s.compareMode,
+          launchMode(s),
           s.targetX,
           s.targetZ,
           false,
@@ -232,7 +261,7 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
     const nextRes = computeResult(
       nextInput,
       s.profile,
-      s.compareMode,
+      launchMode(s),
       s.targetX,
       s.targetZ,
       s.disableSswPreview,
@@ -263,7 +292,7 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
     const nextRes = computeResult(
       s.input,
       s.profile,
-      mode,
+      launchMode({ ...s, compareMode: mode }),
       s.targetX,
       s.targetZ,
       s.disableSswPreview,
@@ -280,12 +309,13 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
 
   setTarget: (x, z) => {
     const s = get();
-    const targetX = bounded(x, TARGET_LIMITS.x, s.targetX);
-    const targetZ = bounded(z, TARGET_LIMITS.z, s.targetZ);
+    const limits = s.cameraView === 'bullpen' ? TARGET_BOUNDS : TARGET_LIMITS;
+    const targetX = bounded(x, limits.x, s.targetX);
+    const targetZ = bounded(z, limits.z, s.targetZ);
     const nextRes = computeResult(
       s.input,
       s.profile,
-      s.compareMode,
+      launchMode(s),
       targetX,
       targetZ,
       s.disableSswPreview,
@@ -300,7 +330,7 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
     const nextRes = computeResult(
       s.input,
       nextProfile,
-      s.compareMode,
+      launchMode(s),
       s.targetX,
       s.targetZ,
       s.disableSswPreview,
@@ -309,7 +339,18 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
     set({ profile: nextProfile, currentResult: nextRes, ...(s.releasePlaying ? {} : retime(s, nextRes)) });
   },
 
-  setCameraView: (cameraView) => set({ cameraView }),
+  setCameraView: (cameraView) => {
+    const s = get();
+    if ((cameraView === 'bullpen') === (s.cameraView === 'bullpen')) {
+      set({ cameraView });
+      return;
+    }
+    const [targetX, targetZ] = s.parkedTarget;
+    const parkedTarget: [number, number] = [s.targetX, s.targetZ];
+    const next = { cameraView, targetX, targetZ, parkedTarget, isDragging: false };
+    const nextRes = recompute({ ...s, ...next });
+    set({ ...next, currentResult: nextRes, ...(s.releasePlaying ? {} : retime(s, nextRes)) });
+  },
   setReleaseCamAngle: (releaseCamAngle) => set({ releaseCamAngle }),
   setReleaseTimeMs: (releaseTimeMs) =>
     set((s) => (Number.isFinite(releaseTimeMs)
@@ -333,7 +374,7 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
     const nextRes = computeResult(
       s.input,
       s.profile,
-      s.compareMode,
+      launchMode(s),
       s.targetX,
       s.targetZ,
       disableSswPreview,
@@ -350,12 +391,13 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
 
   throwCurrentPitch: (saveToHistory = true) => {
     const s = get();
+    if (s.cameraView === 'bullpen') return; // letting go of a slider is not a throw there
     // When unlocked, compare against the previously thrown pitch (history[0]), not the currently dragged preview!
     const nextRef = s.referenceLocked ? s.referencePitch : (s.history[0] ?? s.currentResult);
     const nextRes = computeResult(
       s.input,
       s.profile,
-      s.compareMode,
+      launchMode(s),
       s.targetX,
       s.targetZ,
       s.disableSswPreview,
@@ -383,7 +425,7 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
         const nextRes = computeResult(
           s.input,
           s.profile,
-          s.compareMode,
+          launchMode(s),
           s.targetX,
           s.targetZ,
           s.disableSswPreview,
@@ -401,4 +443,28 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
   },
 
   clearHistory: () => set((s) => ({ history: [s.currentResult] })),
+
+  setBullpenAimMode: (bullpenAimMode) =>
+    set((s) => ({ bullpenAimMode, currentResult: recompute({ ...s, bullpenAimMode }) })),
+  setBullpenScatter: (bullpenScatter) => set({ bullpenScatter }),
+
+  throwBullpen: () => {
+    const s = get();
+    const thrown = throwBullpenPitch({
+      input: s.input,
+      profile: s.profile,
+      aimMode: s.bullpenAimMode,
+      targetX: s.targetX,
+      targetZ: s.targetZ,
+      disableSsw: s.disableSswPreview,
+      scatter: s.bullpenScatter,
+      seed: Math.floor(Math.random() * 2 ** 32),
+      prev: s.bullpenThrows[0],
+    });
+    set({
+      bullpenThrows: addThrow(s.bullpenThrows, thrown),
+      history: [thrown.result, ...s.history].slice(0, 24),
+    });
+  },
+  clearBullpenThrows: () => set({ bullpenThrows: [] }),
 }));
