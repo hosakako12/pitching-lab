@@ -5,9 +5,8 @@ import { describeRelease, ReleaseClip, T_MAX, T_MIN } from '../render/releaseCli
 import { FINGER_META } from '../sim/releaseKinematics';
 import { usePitchStore } from '../store/usePitchStore';
 
-/** Width of one finger label (12px glyph + padding); a five-finger grip closes up to stay clear of the play button */
+/** Width of one finger label (12px glyph + padding) where there is room for it */
 const LABEL_PX = 25;
-const LABEL_TIGHT_PX = 19;
 const TICKS = Array.from({ length: T_MAX - T_MIN + 1 }, (_, i) => T_MIN + i);
 
 /**
@@ -27,7 +26,8 @@ export const ReleaseScrubberBar: React.FC = () => {
   const clip = useMemo(() => new ReleaseClip(current), [current]);
   const text = useMemo(() => describeRelease(clip, current), [clip, current]);
   const marks = clip.contacts.filter((c) => c.weight > 0);
-  const label = marks.length > 4 ? LABEL_TIGHT_PX : LABEL_PX;
+  // labels close up when the ruler is short, so that the first one never leaves it on the left (7px = half a glyph)
+  const label = `min(${LABEL_PX}px, (${pct(0)}% - 7px) / ${Math.max(1, marks.length - 1)})`;
   const flightTicks = Array.from({ length: Math.floor(flight / 50) }, (_, i) => (i + 1) * 50).filter((ms) => ms < flight - 8);
 
   const seek = (x: number) => {
@@ -63,8 +63,9 @@ export const ReleaseScrubberBar: React.FC = () => {
                   type="button"
                   className={`mark ${c.isLast ? 'last' : ''} ${t >= c.releaseMs ? 'gone' : ''}`}
                   style={{
-                    left: `calc(${pct(0)}% - ${(marks.length - 1 - i) * label}px)`,
-                    paddingInline: (label - 13) / 2,
+                    left: `calc(${pct(0)}% - ${marks.length - 1 - i} * ${label})`,
+                    width: label,
+                    paddingInline: 0,
                   }}
                   onClick={() => jump(c.releaseMs)}
                   aria-label={`${FINGER_META[c.id].nameJa} ${c.releaseMs.toFixed(1)}ミリ秒で離れる`}
@@ -94,16 +95,19 @@ export const ReleaseScrubberBar: React.FC = () => {
             aria-valuenow={t}
             aria-valuetext={`${t.toFixed(t > T_MAX ? 0 : 1)}ミリ秒`}
             onKeyDown={(e) => {
-              if (e.key === 'ArrowLeft') step(-1, e.shiftKey);
-              if (e.key === 'ArrowRight') step(1, e.shiftKey);
-              if (e.key === 'Home') jump(0);
-              if (e.key === 'End') jump(flight);
+              if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') step(-1, e.shiftKey);
+              else if (e.key === 'ArrowRight' || e.key === 'ArrowUp') step(1, e.shiftKey);
+              else if (e.key === 'Home') jump(0);
+              else if (e.key === 'End') jump(flight);
+              else return;
+              e.preventDefault(); // the side deck must not scroll along
             }}
             onPointerDown={(e) => {
+              if (!e.isPrimary) return;
               e.currentTarget.setPointerCapture(e.pointerId);
               seek(e.clientX);
             }}
-            onPointerMove={(e) => e.buttons > 0 && seek(e.clientX)}
+            onPointerMove={(e) => e.isPrimary && e.buttons > 0 && seek(e.clientX)}
           >
             {TICKS.map((ms) => (
               <i key={ms} className={ms === 0 ? 'zero' : ms % 5 === 0 ? 'five' : ''} style={{ left: `${pct(ms)}%` }} />

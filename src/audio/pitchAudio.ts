@@ -16,6 +16,8 @@ class StadiumPitchAudio {
   private live: AudioScheduledSourceNode[] = [];
   private ambientStarted = false;
   private enabled = true;
+  private master: GainNode | null = null;
+  private crowdOn = false;
 
   private ensureInit(ambience = true): AudioContext | null {
     if (typeof window === 'undefined') return null;
@@ -30,8 +32,16 @@ class StadiumPitchAudio {
       const out = ctx.createDynamicsCompressor();
       out.threshold.value = -10;
       out.ratio.value = 5;
-      out.connect(ctx.destination);
+      const master = ctx.createGain();
+      master.gain.value = this.enabled ? 1 : 0;
+      out.connect(master).connect(ctx.destination);
+      this.master = master;
       this.out = out;
+      // the crowd must not keep murmuring from a tab nobody is looking at
+      document.addEventListener('visibilitychange', () => {
+        if (document.hidden) ctx.suspend().catch(() => {});
+        else ctx.resume().catch(() => {});
+      });
 
       const rev = ctx.createConvolver();
       rev.buffer = this.makeStadiumIR(ctx);
@@ -41,13 +51,14 @@ class StadiumPitchAudio {
       this.rev = rev;
 
       const crowd = ctx.createGain();
-      crowd.gain.value = 0.032;
+      crowd.gain.value = this.crowdOn ? 0.032 : 0;
       crowd.connect(out);
       this.crowd = crowd;
 
       this.noise = this.makeNoise(ctx, 4);
     }
-    if (this.ctx.state === 'suspended') {
+    // iOS also reports 'interrupted' after a phone call
+    if (this.ctx.state !== 'running' && this.ctx.state !== 'closed') {
       this.ctx.resume().catch(() => {});
     }
     if (ambience && !this.ambientStarted && this.enabled) {
@@ -59,10 +70,18 @@ class StadiumPitchAudio {
 
   setEnabled(enabled: boolean): void {
     this.enabled = enabled;
-    if (this.crowd && this.ctx) {
-      this.crowd.gain.setTargetAtTime(enabled ? 0.032 : 0.0001, this.ctx.currentTime, 0.15);
-    }
+    // muted at the very end of the chain: reverb tails and already scheduled swells fall silent too
+    if (this.master && this.ctx) this.master.gain.setTargetAtTime(enabled ? 1 : 0, this.ctx.currentTime, 0.015);
     if (!enabled) this.stopPitch();
+  }
+
+  /** The crowd belongs to the trajectory view; the release is watched in a quiet studio. */
+  setCrowd(on: boolean): void {
+    this.crowdOn = on;
+    if (!this.crowd || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    this.crowd.gain.cancelScheduledValues(now);
+    this.crowd.gain.setTargetAtTime(on ? 0.032 : 0, now, 0.15);
   }
 
   private makeNoise(ctx: AudioContext, sec: number): AudioBuffer {

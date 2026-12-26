@@ -17,6 +17,8 @@ import {
   trackAim,
 } from './cameraRig';
 import { CatcherStage } from './catcherStage';
+import { GlNotice } from './GlNotice';
+import { useGlStage } from './glStage';
 import { FlightTrack, HAND_GONE, quantizeMs, settleHand } from './flightTrack';
 import {
   fingerDistalSegment,
@@ -101,20 +103,24 @@ class HandRig {
 
 export const ReleaseLabCanvas3D: React.FC = () => {
   const containerRef = useRef<HTMLDivElement>(null);
+  const { state, generation, open, rebuild } = useGlStage();
+  const sound = usePitchStore((s) => s.soundEnabled);
+  useEffect(() => stadiumAudio.setEnabled(sound), [sound]);
 
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
+    const gl = open(container);
+    if (!gl) return;
+    const { renderer } = gl;
     let disposed = false;
 
-    const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
     const coarse = window.matchMedia?.('(pointer:coarse)').matches;
     let dpr = Math.min(window.devicePixelRatio || 1, 2);
     renderer.setPixelRatio(dpr);
     renderer.toneMapping = THREE.NoToneMapping;
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    container.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(FOV, 1, 0.05, 45);
@@ -166,7 +172,7 @@ export const ReleaseLabCanvas3D: React.FC = () => {
       });
       handPivot = pivot;
       world.add(pivot);
-    },() => container.setAttribute('data-error', '手のモデルを読み込めませんでした'));
+    }).catch(() => container.setAttribute('data-error', '手のモデルを読み込めませんでした'));
     ball.ready.catch(() => container.setAttribute('data-error', 'ボールのモデルを読み込めませんでした'));
 
     // instrumentation: fingertip arcs, wrist arc, friction + axis hairlines (the flight path belongs to the stage)
@@ -180,9 +186,11 @@ export const ReleaseLabCanvas3D: React.FC = () => {
     world.add(...pulls.map((p) => p.group), axisA.group, axisB.group, force.group);
 
     const post = createStudioPost(renderer, scene, camera, 0.14);
+    let viewHeight = 1;
     const resize = () => {
       const w = Math.max(1, container.clientWidth);
       const h = Math.max(1, container.clientHeight);
+      viewHeight = h;
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
@@ -197,17 +205,19 @@ export const ReleaseLabCanvas3D: React.FC = () => {
     const orbit = { yaw: 0, pitch: 0, ty: 0, tp: 0 };
     let drag: { x: number; y: number } | null = null;
     const down = (e: PointerEvent) => {
+      // a second finger must not make the view jump
+      if (!e.isPrimary) return;
       drag = { x: e.clientX, y: e.clientY };
       container.setPointerCapture(e.pointerId);
     };
     const move = (e: PointerEvent) => {
-      if (!drag) return;
+      if (!drag || !e.isPrimary) return;
       orbit.ty -= (e.clientX - drag.x) * 0.42;
       orbit.tp = THREE.MathUtils.clamp(orbit.tp + (e.clientY - drag.y) * 0.3, -70, 65);
       drag = { x: e.clientX, y: e.clientY };
     };
-    const up = () => {
-      drag = null;
+    const up = (e: PointerEvent) => {
+      if (e.isPrimary) drag = null;
     };
     const reset = () => {
       orbit.ty = orbit.tp = 0;
@@ -219,9 +229,7 @@ export const ReleaseLabCanvas3D: React.FC = () => {
     container.addEventListener('dblclick', reset);
     // browsers only start audio from inside a gesture
     const unlock = () => {
-      const on = usePitchStore.getState().soundEnabled;
-      stadiumAudio.setEnabled(on);
-      if (on) stadiumAudio.unlock();
+      if (usePitchStore.getState().soundEnabled) stadiumAudio.unlock();
     };
     window.addEventListener('pointerup', unlock);
 
@@ -265,6 +273,7 @@ export const ReleaseLabCanvas3D: React.FC = () => {
       raf = requestAnimationFrame(frame);
       const raw = now - last;
       last = now;
+      if (gl.lost()) return;
       const dt = Math.min(0.05, raw / 1000);
       // keep it fluid on weaker phones
       slow += (Math.min(raw, 100) - slow) * 0.05;
@@ -370,7 +379,7 @@ export const ReleaseLabCanvas3D: React.FC = () => {
       shown = t;
       aim.lerp(aimTarget, cut ? 1 : 1 - Math.exp(-dt * 14));
       take.set({
-        t, flightMs: T, near: rig, far, aim, ball: ballAt, zone: stage.zoneCentre, aspect: camera.aspect, mirror,
+        t, flightMs: T, near: rig, far, aim, ball: ballAt, zone: stage.zoneCentre, aspect: camera.aspect, viewHeight, mirror,
         orbitYaw: orbit.yaw, orbitPitch: orbit.pitch, settle: catchAge >= 0 ? 1 - Math.exp(-catchAge * 2.6) : 0,
       });
       const { leave, reach, toCam } = take;
@@ -384,7 +393,7 @@ export const ReleaseLabCanvas3D: React.FC = () => {
       first = false;
 
       stage.update({
-        t, catchAge, now: now / 1000, camera, viewHeight: container.clientHeight || 1, target: [st.targetX, st.targetZ],
+        t, catchAge, now: now / 1000, camera, viewHeight, target: [st.targetX, st.targetZ],
       });
       if (t >= T) {
         pose.ballPos.x += stage.give.x * mirror;
@@ -502,10 +511,14 @@ export const ReleaseLabCanvas3D: React.FC = () => {
       ball.dispose();
       post.dispose();
       env.dispose();
-      renderer.dispose();
-      renderer.domElement.remove();
+      gl.close();
     };
-  }, []);
+  }, [generation, open]);
 
-  return <div ref={containerRef} className="canvas-root" aria-label="リリース瞬間の3Dビュー" role="img" />;
+  return (
+    <>
+      <div ref={containerRef} className="canvas-root" aria-label="リリース瞬間の3Dビュー" role="img" />
+      <GlNotice state={state} onRetry={rebuild} />
+    </>
+  );
 };

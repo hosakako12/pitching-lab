@@ -1,6 +1,6 @@
 // node scripts/shoot.mjs <url> <out-prefix> <shot> [<shot> ...]
-// Screenshots of the running app at 390x844 @2x through the Chrome DevTools protocol (no dependencies).
-// shot = name:key=value,key=value   e.g.  sweeper0:pitch=sweeper,t=0,view=fingers
+// Screenshots of the running app @2x through the Chrome DevTools protocol (no dependencies), 390x844 unless size is given.
+// shot = name:key=value,key=value   e.g.  sweeper0:pitch=sweeper,t=0,view=fingers,size=844x390
 import { spawn } from 'node:child_process';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -49,6 +49,8 @@ await sleep(3500);
 for (const s of shots) {
   const [name, args = ''] = s.split(':');
   const o = Object.fromEntries(args.split(',').filter(Boolean).map((a) => a.split('=')));
+  const [width, height] = (o.size ?? '390x844').split('x').map(Number);
+  await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 2, mobile: width < 1000 });
   const r = await send('Runtime.evaluate', {
     awaitPromise: true,
     returnByValue: true,
@@ -63,7 +65,16 @@ for (const s of shots) {
       g().setShowProfileSheet(o.sheet === 'profile'); g().setShowMovementMap(o.sheet === 'map');
       if (o.t !== undefined) { g().setReleasePlaying(false); g().setReleaseTimeMs(Number(o.t)); }
       await new Promise(r => setTimeout(r, Number(o.wait ?? 1100)));
-      return document.querySelector('.view')?.getBoundingClientRect().height + 'px view';
+      const box = (q) => document.querySelector(q).getBoundingClientRect();
+      const [v, d, deck] = [box('.view'), box('.device'), document.querySelector('.deck')];
+      // controls that stick out of the frame sideways, and text that is wider than its box
+      const out = [...document.querySelectorAll('.device button, .device p, .device span, .device dd, .device em')].filter((e) => {
+        if (e.closest('.pitches, .grip-row:not(.five)')) return false;
+        const b = e.getBoundingClientRect();
+        return b.width && (b.left < d.left - 0.5 || b.right > d.right + 0.5);
+      }).map((e) => (e.className || e.tagName) + ':' + e.textContent.slice(0, 12));
+      return 'view ' + Math.round(v.width) + 'x' + Math.round(v.height) + ' (' + Math.round((v.height / innerHeight) * 100) + '%), deck scrolls '
+        + (deck.scrollHeight - deck.clientHeight) + 'px, page overflow ' + (document.documentElement.scrollWidth - innerWidth) + 'px, outside: ' + JSON.stringify(out);
     })()`,
   });
   const shot = await send('Page.captureScreenshot', { format: 'png' });

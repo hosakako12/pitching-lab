@@ -4,24 +4,27 @@ import { stadiumAudio } from '../audio/pitchAudio';
 import { STRIKE_ZONE, Y_DECISION, Y_PLATE, sampleAtTime, sampleAtY } from '../sim/physics';
 import { resolveSeam, type PitchSimulationResult } from '../sim/pitchModel';
 import type { TrajectoryPoint, V3 } from '../sim/types';
-import { usePitchStore, type CameraView } from '../store/usePitchStore';
+import { usePitchStore } from '../store/usePitchStore';
 import { createBaseball } from './baseballMesh';
 import { PitchDirector } from './director';
-import { gripOrientation, ReleaseClip } from './releaseClip';
+import { fitFlightShot, type FlightShot } from './flightView';
+import { GlNotice } from './GlNotice';
+import { useGlStage } from './glStage';
+import { gripOrientation, mirrorBallAxis, ReleaseClip } from './releaseClip';
 import { createContactUniforms, Ribbon } from './shaders';
 import { createBackdrop, createSoftboxEnvironment, createStudioPost } from './studio';
 
 /** Statcast (x catcher's right, y toward the mound, z up) -> three.js */
 const toThree = (p: V3) => new THREE.Vector3(p[0], p[2], -p[1]);
 const BALL_SCALE = 0.075;
+/** Half width of the two paths (m) */
+const TRAIL_M = 0.022;
+const GHOST_M = 0.011;
+/** Smallest size on screen (CSS px): half width of the two paths, radius of the ball and of the arrival ring */
+const TRAIL_PX = 1.15;
+const GHOST_PX = 0.7;
+const BALL_PX = 4.5;
 const N = 90;
-
-function pose(view: CameraView, lefty: boolean) {
-  const m = lefty ? -1 : 1;
-  if (view === 'side') return { pos: [15.5 * m, 2.2, -8.6], look: [0, 1.15, -8.6], fov: 48 };
-  if (view === 'catcher') return { pos: [0.35 * m, 1.35, 3.4], look: [0, 1.0, -8], fov: 34 };
-  return { pos: [-0.9 * m, 2.5, -21.5], look: [0, 0.85, -2], fov: 17 };
-}
 
 function resample(path: TrajectoryPoint[]): THREE.Vector3[] {
   const T = path[path.length - 1].t;
@@ -31,17 +34,23 @@ function resample(path: TrajectoryPoint[]): THREE.Vector3[] {
 /** Trajectory in empty space: the pitch, and the same pitch with its spin removed. Nothing else. */
 export const TrajectoryCanvas3D: React.FC = () => {
   const ref = useRef<HTMLDivElement>(null);
+  const { state, generation, open, rebuild } = useGlStage();
   const sound = usePitchStore((s) => s.soundEnabled);
   useEffect(() => stadiumAudio.setEnabled(sound), [sound]);
+  useEffect(() => {
+    stadiumAudio.setCrowd(true);
+    return () => stadiumAudio.setCrowd(false);
+  }, []);
 
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
+    const gl = open(el);
+    if (!gl) return;
+    const { renderer } = gl;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     renderer.setPixelRatio(dpr);
     renderer.toneMapping = THREE.NoToneMapping;
-    el.appendChild(renderer.domElement);
     const scene = new THREE.Scene();
     const backdrop = createBackdrop();
     scene.add(backdrop);
@@ -51,7 +60,7 @@ export const TrajectoryCanvas3D: React.FC = () => {
     const key = new THREE.DirectionalLight('#fff1e2', 2.4);
     key.position.set(-4, 8, -12);
     scene.add(key);
-    const camera = new THREE.PerspectiveCamera(20, 1, 0.1, 80);
+    const camera = new THREE.PerspectiveCamera(20, 1, 0.1, 140);
 
     // graduated ground line: one short tick per metre, a longer one every five
     const pts: number[] = [0, 0, 0, 0, 0, -18];
@@ -69,8 +78,8 @@ export const TrajectoryCanvas3D: React.FC = () => {
     );
     scene.add(ground, zone);
 
-    const trail = new Ribbon(N, '#ff5a3c', 0.022, 0.95);
-    const ghost = new Ribbon(N, '#c9d2da', 0.011, 0.34);
+    const trail = new Ribbon(N, '#ff5a3c', TRAIL_M, 0.95);
+    const ghost = new Ribbon(N, '#c9d2da', GHOST_M, 0.34);
     for (const r of [trail, ghost]) {
       r.mesh.material.uniforms.uFlat.value = 1;
       scene.add(r.mesh);
@@ -83,10 +92,13 @@ export const TrajectoryCanvas3D: React.FC = () => {
 
     const ball = createBaseball(BALL_SCALE, createContactUniforms());
     scene.add(ball.group);
+    ball.ready.catch(() => el.setAttribute('data-error', 'ボールのモデルを読み込めませんでした'));
     const post = createStudioPost(renderer, scene, camera, 0.18);
+    let viewHeight = 1;
     const resize = () => {
       const w = Math.max(1, el.clientWidth);
       const h = Math.max(1, el.clientHeight);
+      viewHeight = h;
       camera.aspect = w / h;
       renderer.setSize(w, h);
       post.resize(w, h, dpr);
@@ -102,6 +114,8 @@ export const TrajectoryCanvas3D: React.FC = () => {
     const q0 = new THREE.Quaternion();
     const axis = new THREE.Vector3(1, 0, 0);
     let omega = 0;
+    let shot!: FlightShot;
+    let shotFor = '';
     const cam = { pos: new THREE.Vector3(), look: new THREE.Vector3(), fov: 0 };
     let raf = 0;
     let last = performance.now();
@@ -110,6 +124,7 @@ export const TrajectoryCanvas3D: React.FC = () => {
       raf = requestAnimationFrame(frame);
       const dt = Math.min(0.05, (now - last) / 1000);
       last = now;
+      if (gl.lost()) return;
       const st = usePitchStore.getState();
       const res = st.currentResult;
       const T = Math.max(0.25, res.flightTimeMs / 1000);
@@ -126,12 +141,10 @@ export const TrajectoryCanvas3D: React.FC = () => {
         axis.set(res.omegaWorld[0], res.omegaWorld[2], -res.omegaWorld[1]);
         omega = axis.length();
         if (omega > 1e-3) axis.multiplyScalar(1 / omega);
-        // same seam-to-axis relation as in the hand
+        // same seam-to-axis relation as in the hand; the clip is a right-hander's, a left-hander's ball is its mirror image
         const clip = new ReleaseClip(res);
-        q0.setFromUnitVectors(
-          clip.axis.clone().applyQuaternion(clip.sample(0, clip.createPose()).ballQ.clone().invert()),
-          axis,
-        );
+        const inBall = clip.axis.clone().applyQuaternion(clip.sample(0, clip.createPose()).ballQ.clone().invert());
+        q0.setFromUnitVectors(res.input.lefty ? mirrorBallAxis(inBall) : inBall, axis);
         if (!Number.isFinite(q0.x)) q0.copy(gripOrientation(res.input.seam, res.input.gripStyle));
       }
       if (st.throwId !== seenThrow) {
@@ -157,16 +170,29 @@ export const TrajectoryCanvas3D: React.FC = () => {
       ball.group.quaternion.setFromAxisAngle(axis, f.isCinematic ? omega * t * 0.25 : now * 0.0012).multiply(q0);
       trail.mesh.material.uniforms.uHead.value = f.isCinematic ? t / T : 1;
 
-      const g = pose(st.cameraView, res.input.lefty);
+      const want = [st.cameraView, res.input.lefty, res.input.alpha, camera.aspect, viewHeight].join();
+      if (want !== shotFor) {
+        shotFor = want;
+        shot = fitFlightShot(st.cameraView, res.input.lefty, toThree(res.trajectory[0].p), camera.aspect, viewHeight);
+      }
       const k = cam.fov === 0 ? 1 : 1 - Math.exp(-dt * 6);
-      cam.pos.lerp(new THREE.Vector3(...(g.pos as V3)), k);
-      cam.look.lerp(new THREE.Vector3(...(g.look as V3)), k);
-      cam.fov += (g.fov - cam.fov) * k;
+      cam.pos.lerp(shot.pos, k);
+      cam.look.lerp(shot.look, k);
+      cam.fov += (shot.fov - cam.fov) * k;
       camera.position.copy(cam.pos);
       camera.fov = cam.fov;
       camera.updateProjectionMatrix();
       camera.lookAt(cam.look);
       dot.quaternion.copy(camera.quaternion);
+
+      // seen from far away the lines and the ball keep a readable size
+      const px = (2 * Math.tan((cam.fov * Math.PI) / 360)) / viewHeight;
+      const away = cam.pos.distanceTo(cam.look);
+      const least = (p: THREE.Vector3, radius: number) => Math.max(1, (BALL_PX * px * cam.pos.distanceTo(p)) / radius);
+      trail.mesh.material.uniforms.uPx.value = Math.max(0, TRAIL_PX * px - TRAIL_M / away);
+      ghost.mesh.material.uniforms.uPx.value = Math.max(0, GHOST_PX * px - GHOST_M / away);
+      ball.group.scale.setScalar(least(ball.group.position, BALL_SCALE));
+      dot.scale.setScalar(least(dot.position, 0.037));
       post.render(now / 1000);
     };
     raf = requestAnimationFrame(frame);
@@ -177,13 +203,21 @@ export const TrajectoryCanvas3D: React.FC = () => {
       stadiumAudio.stopPitch();
       trail.dispose();
       ghost.dispose();
+      for (const o of [ground, zone, gap, dot]) {
+        o.geometry.dispose();
+        o.material.dispose();
+      }
       ball.dispose();
       post.dispose();
       env.dispose();
-      renderer.dispose();
-      renderer.domElement.remove();
+      gl.close();
     };
-  }, []);
+  }, [generation, open]);
 
-  return <div ref={ref} className="canvas-root" aria-label="弾道の3Dビュー" role="img" onDoubleClick={() => usePitchStore.getState().throwCurrentPitch(false)} />;
+  return (
+    <>
+      <div ref={ref} className="canvas-root still" aria-label="弾道の3Dビュー" role="img" onDoubleClick={() => usePitchStore.getState().throwCurrentPitch(false)} />
+      <GlNotice state={state} onRetry={rebuild} />
+    </>
+  );
 };

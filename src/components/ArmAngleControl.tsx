@@ -47,13 +47,28 @@ export const ArmAngleControl: React.FC = () => {
       <svg
         ref={svg}
         viewBox="0 0 124 124"
+        role="slider"
+        tabIndex={0}
+        aria-label="腕の角度"
+        aria-valuemin={A[0]}
+        aria-valuemax={A[1]}
+        aria-valuenow={alpha}
+        aria-valuetext={`${alpha}度`}
+        onKeyDown={(e) => {
+          const d = e.key === 'ArrowUp' || e.key === 'ArrowRight' ? 1 : e.key === 'ArrowDown' || e.key === 'ArrowLeft' ? -1 : 0;
+          if (!d) return;
+          e.preventDefault();
+          setInputPartial({ alpha: alpha + d * (e.shiftKey ? 5 : 1) }, false);
+        }}
         onPointerDown={(e) => {
+          if (!e.isPrimary) return;
           e.currentTarget.setPointerCapture(e.pointerId);
           setDragging(true);
           update(e.clientX, e.clientY);
         }}
-        onPointerMove={(e) => e.buttons > 0 && update(e.clientX, e.clientY)}
-        onPointerUp={() => {
+        onPointerMove={(e) => e.isPrimary && e.buttons > 0 && update(e.clientX, e.clientY)}
+        onPointerUp={(e) => {
+          if (!e.isPrimary) return;
           setDragging(false);
           if (moved.current) throwCurrentPitch(true);
           moved.current = false;

@@ -430,6 +430,12 @@ export function seamPoint(t: number, out = new THREE.Vector3()): THREE.Vector3 {
   const z = 2 * Math.sqrt(SA * SB) * Math.sin(2 * t);
   return out.set(x, z, -y).normalize();
 }
+/**
+ * Spin axis (ball space) of a left-hander's ball, from that of the mirrored right-hander. The seam curve is its own
+ * mirror image in the plane x = -z, so the mirrored ball is the same ball, turning about the reflected pseudovector.
+ */
+export const mirrorBallAxis = (a: THREE.Vector3): THREE.Vector3 => a.set(a.z, -a.y, a.x);
+
 const SEAM: THREE.Vector3[] = Array.from({ length: 360 }, (_, i) => seamPoint((i / 360) * Math.PI * 2));
 
 const sph = (az: number, el: number) =>
@@ -869,7 +875,10 @@ const FINGER_JA: Record<FingerId, string> = {
   thumb: '親指', index: '人差し指', middle: '中指', ring: '薬指', pinky: '小指',
 };
 
-/** One sentence: last finger -> direction it drags the seam -> what the ball does. */
+/**
+ * One sentence: last finger -> direction it drags the seam -> what the ball does. Both the clip (canonical
+ * right-hander, +X = arm side) and hbCm are arm-side positive, so the wording holds for either hand.
+ */
 export function describeRelease(clip: ReleaseClip, res: PitchSimulationResult): { cause: string; effect: string } {
   const f = clip.last.force.clone().normalize();
   const parts: Array<[number, string]> = [
@@ -882,7 +891,7 @@ export function describeRelease(clip: ReleaseClip, res: PitchSimulationResult): 
   const h = Math.abs(Math.round(res.hbCm));
   const v = Math.round(res.ivbCm);
   const effect =
-    h > Math.abs(v) ? `${side}へ ${h} cm 曲がる` : v >= 0 ? `${v} cm ホップする` : `${-v} cm 沈む`;
+    h <= 1 && Math.abs(v) <= 1 ? 'ほとんど曲がらない' : h > Math.abs(v) ? `${side}へ ${h} cm 曲がる` : v >= 0 ? `${v} cm ホップする` : `${-v} cm 沈む`;
   return { cause: `${FINGER_JA[clip.last.id]}が最後に縫い目を${dir.map((p) => p[1]).join('・')}へ切る`, effect };
 }
 

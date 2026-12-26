@@ -4,11 +4,14 @@ import { fingerJoints, gripContacts, gripOrientation, ReleaseClip, seamPoint } f
 import { simulateBreakingPitch, type GripStyleId, type SeamGripId } from '../sim/pitchModel';
 import { FINGER_ORDER } from '../sim/releaseKinematics';
 
+/** Everything is worked out for a right hand; a left hand is its mirror image, as in the 3-D view. */
+const MIRROR = 'scale(-1 1)';
+
 /** Looking down on the fingertips, the way a pitcher checks the grip. */
 const VIEW = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), (40 * Math.PI) / 180);
 
 /** Seams under the finger pads, projected from the very same seam curve and contact points the 3-D hand uses. */
-export const SeamDiagram: React.FC<{ seam: SeamGripId; gripStyle: GripStyleId }> = ({ seam, gripStyle }) => {
+export const SeamDiagram: React.FC<{ seam: SeamGripId; gripStyle: GripStyleId; lefty: boolean }> = ({ seam, gripStyle, lefty }) => {
   const d = useMemo(() => {
     const q = gripOrientation(seam, gripStyle).clone().premultiply(VIEW);
     const N = 432;
@@ -41,6 +44,7 @@ export const SeamDiagram: React.FC<{ seam: SeamGripId; gripStyle: GripStyleId }>
   }, [seam, gripStyle]);
   return (
     <svg viewBox="-33 -33 66 66" aria-hidden="true">
+      <g transform={lefty ? MIRROR : undefined}>
       <circle r="30" className="gd-ball" />
       <path d={d.line} className="gd-seam" />
       <path d={d.ticks} className="gd-stitch" />
@@ -56,6 +60,7 @@ export const SeamDiagram: React.FC<{ seam: SeamGripId; gripStyle: GripStyleId }>
           className="gd-pad"
         />
       ))}
+      </g>
     </svg>
   );
 };
@@ -96,7 +101,7 @@ function handLimbs(gripStyle: GripStyleId) {
 }
 
 /** Hand on the ball, drawn from the pose of the 3-D hand. The finger that leaves last is marked. */
-export const HandIcon: React.FC<{ gripStyle: GripStyleId }> = ({ gripStyle }) => {
+export const HandIcon: React.FC<{ gripStyle: GripStyleId; lefty: boolean }> = ({ gripStyle, lefty }) => {
   const { back, front } = handLimbs(gripStyle);
   const draw = (l: Limb) => (
     <g key={l.id}>
@@ -105,10 +110,12 @@ export const HandIcon: React.FC<{ gripStyle: GripStyleId }> = ({ gripStyle }) =>
     </g>
   );
   return (
-    <svg viewBox="-34 -27 72 72" aria-hidden="true">
-      {back.map(draw)}
-      <circle r={0.0366 * K} className="gd-ball" />
-      {front.map(draw)}
+    <svg viewBox={lefty ? '-38 -27 72 72' : '-34 -27 72 72'} aria-hidden="true">
+      <g transform={lefty ? MIRROR : undefined}>
+        {back.map(draw)}
+        <circle r={0.0366 * K} className="gd-ball" />
+        {front.map(draw)}
+      </g>
     </svg>
   );
 };

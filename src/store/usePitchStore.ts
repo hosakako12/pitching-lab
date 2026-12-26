@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { quantizeMs } from '../render/flightTrack';
+import { T_MIN } from '../render/releaseClip';
 import {
   DEFAULT_PROFILE,
   PITCH_RECIPES,
@@ -11,6 +12,7 @@ import {
   type PitcherInput,
   type SeamGripId,
 } from '../sim/pitchModel';
+import { bounded, mergeInput, mergeProfile, TARGET_LIMITS } from '../sim/sanitize';
 
 export type CameraView = 'pitcher' | 'release' | 'catcher' | 'side' | 'batter';
 export type ReleaseCameraAngle = 'fingers' | 'behind' | 'side';
@@ -94,6 +96,19 @@ function computeResult(
   });
 }
 
+/**
+ * Where the replay stands after another pitch is chosen. Running: the one-take shot starts over from the layback.
+ * Paused: the inspected moment stays, and a pitch held in the mitt stays in the mitt whatever its flight time.
+ */
+function retime(
+  s: Pick<PitchStoreState, 'releasePlaying' | 'releaseTimeMs' | 'currentResult'>,
+  next: PitchSimulationResult,
+): { releaseTimeMs: number } {
+  if (s.releasePlaying) return { releaseTimeMs: T_MIN };
+  const caught = s.releaseTimeMs >= s.currentResult.flightTimeMs;
+  return { releaseTimeMs: caught ? next.flightTimeMs : quantizeMs(s.releaseTimeMs, next.flightTimeMs) };
+}
+
 const initialResult = computeResult(
   initialInput,
   DEFAULT_PROFILE,
@@ -132,7 +147,7 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
 
   setInputPartial: (patch, triggerThrow = false) => {
     const s = get();
-    const nextInput = { ...s.input, ...patch };
+    const nextInput = mergeInput(s.input, patch);
     const nextRes = computeResult(
       nextInput,
       s.profile,
@@ -153,8 +168,11 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
         ? {
             throwId: s.throwId + 1,
             history: [nextRes, ...s.history].slice(0, 24),
+            ...retime(s, nextRes),
           }
-        : {}),
+        : s.releasePlaying
+          ? {}
+          : retime(s, nextRes)),
     });
   },
 
@@ -164,7 +182,7 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
     const s = get();
     const nextInput: PitcherInput = {
       ...recipe.input,
-      alpha: s.input.alpha, // Keep current arm slot when trying a pitch recipe? Wait: keep recipe defaults EXCEPT lefty so it matches table cleanly, or preserve arm slot? Preserving lefty + setting recipe's alpha/psi/tau/seam/effort/grip ensures authentic recipe!
+      alpha: s.input.alpha, // the pitcher keeps the arm slot and the throwing hand
       lefty: s.input.lefty,
     };
     const nextRef = s.referenceLocked ? s.referencePitch : s.currentResult;
@@ -183,6 +201,7 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
       referencePitch: nextRef,
       throwId: s.throwId + 1,
       history: [nextRes, ...s.history].slice(0, 24),
+      ...retime(s, nextRes),
     });
   },
 
@@ -224,6 +243,7 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
       referencePitch: nextRef,
       currentResult: nextRes,
       throwId: s.throwId + 1,
+      ...retime(s, nextRes),
     });
   },
 
@@ -254,11 +274,14 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
       referencePitch: nextRef,
       currentResult: nextRes,
       throwId: s.throwId + 1,
+      ...retime(s, nextRes),
     });
   },
 
-  setTarget: (targetX, targetZ) => {
+  setTarget: (x, z) => {
     const s = get();
+    const targetX = bounded(x, TARGET_LIMITS.x, s.targetX);
+    const targetZ = bounded(z, TARGET_LIMITS.z, s.targetZ);
     const nextRes = computeResult(
       s.input,
       s.profile,
@@ -268,12 +291,12 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
       s.disableSswPreview,
       s.referencePitch,
     );
-    set({ targetX, targetZ, currentResult: nextRes });
+    set({ targetX, targetZ, currentResult: nextRes, ...(s.releasePlaying ? {} : retime(s, nextRes)) });
   },
 
   setProfile: (patch) => {
     const s = get();
-    const nextProfile = { ...s.profile, ...patch };
+    const nextProfile = mergeProfile(s.profile, patch);
     const nextRes = computeResult(
       s.input,
       nextProfile,
@@ -283,15 +306,25 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
       s.disableSswPreview,
       s.referencePitch,
     );
-    set({ profile: nextProfile, currentResult: nextRes });
+    set({ profile: nextProfile, currentResult: nextRes, ...(s.releasePlaying ? {} : retime(s, nextRes)) });
   },
 
   setCameraView: (cameraView) => set({ cameraView }),
   setReleaseCamAngle: (releaseCamAngle) => set({ releaseCamAngle }),
   setReleaseTimeMs: (releaseTimeMs) =>
-    set((s) => ({ releaseTimeMs: quantizeMs(releaseTimeMs, s.currentResult.flightTimeMs) })),
-  setReleasePlaying: (releasePlaying) => set({ releasePlaying }),
-  setActiveTab: (activeTab) => set({ activeTab }),
+    set((s) => (Number.isFinite(releaseTimeMs)
+      ? { releaseTimeMs: quantizeMs(releaseTimeMs, s.currentResult.flightTimeMs) }
+      : {})),
+  // pressing play on a caught ball starts the next replay at once
+  setReleasePlaying: (releasePlaying) =>
+    set((s) => ({
+      releasePlaying,
+      ...(releasePlaying && !s.releasePlaying && s.releaseTimeMs >= s.currentResult.flightTimeMs
+        ? { releaseTimeMs: T_MIN }
+        : {}),
+    })),
+  // a control that disappears under the finger never gets its pointerup
+  setActiveTab: (activeTab) => set({ activeTab, isDragging: false }),
   toggleSlowMo: () => set((s) => ({ slowMo: !s.slowMo, throwId: s.throwId + 1 })),
 
   setDisableSswPreview: (disableSswPreview) => {
@@ -306,7 +339,7 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
       disableSswPreview,
       s.referencePitch,
     );
-    set({ disableSswPreview, currentResult: nextRes });
+    set({ disableSswPreview, currentResult: nextRes, ...(s.releasePlaying ? {} : retime(s, nextRes)) });
   },
 
   toggleSound: () => set((s) => ({ soundEnabled: !s.soundEnabled })),
@@ -332,7 +365,7 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
       currentResult: nextRes,
       referencePitch: nextRef,
       throwId: s.throwId + 1,
-      ...(s.cameraView === 'release' ? { releaseTimeMs: -15, releasePlaying: true } : {}),
+      ...(s.cameraView === 'release' ? retime(s, nextRes) : {}),
       ...(saveToHistory ? { history: [nextRes, ...s.history].slice(0, 24) } : {}),
     });
   },

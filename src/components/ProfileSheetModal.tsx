@@ -1,12 +1,15 @@
 import React from 'react';
-import { X } from 'lucide-react';
+import { PROFILE_LIMITS } from '../sim/sanitize';
 import { usePitchStore } from '../store/usePitchStore';
+import { Sheet } from './Sheet';
 
 const PRESETS = [
   { label: '高校エース', vmax: 136, rpm0: 2050 },
   { label: 'プロ', vmax: 150, rpm0: 2300 },
   { label: 'MLB 剛腕', vmax: 162, rpm0: 2600 },
 ];
+const { vmax: V, rpm0: S } = PROFILE_LIMITS;
+const fill = (v: number, [a, b]: [number, number]) => ({ '--p': `${((v - a) / (b - a)) * 100}%` }) as React.CSSProperties;
 
 export const ProfileSheetModal: React.FC = () => {
   const show = usePitchStore((s) => s.showProfileSheet);
@@ -22,7 +25,7 @@ export const ProfileSheetModal: React.FC = () => {
   if (!show) return null;
 
   const seg = (label: string, items: Array<[string, boolean, () => void]>) => (
-    <div className="field">
+    <div className="field" role="group" aria-label={label}>
       <span>{label}</span>
       <div className="segment">
         {items.map(([t, on, go]) => (
@@ -35,44 +38,34 @@ export const ProfileSheetModal: React.FC = () => {
   );
 
   return (
-    <div className="sheet-back" onClick={() => setShow(false)}>
-      <div className="sheet" role="dialog" aria-modal="true" aria-label="設定" onClick={(e) => e.stopPropagation()}>
-        <header>
-          <h2>設定</h2>
-          <button type="button" className="icon" onClick={() => setShow(false)} aria-label="閉じる">
-            <X size={18} strokeWidth={1.6} />
-          </button>
-        </header>
-        {seg('投げる手', [['右', !lefty, toggleLefty], ['左', lefty, toggleLefty]])}
-        {seg('投手のレベル', PRESETS.map((p) => [
-          p.label,
-          profile.vmax === p.vmax && profile.rpm0 === p.rpm0,
-          () => setProfile({ vmax: p.vmax, rpm0: p.rpm0 }),
-        ]))}
-        <div className="power">
-          <label>
-            <span>直球の最速<b>{profile.vmax} km/h</b></span>
-            <input
-              type="range" min={120} max={168} value={profile.vmax}
-              style={{ '--p': `${((profile.vmax - 120) / 48) * 100}%` } as React.CSSProperties}
-              onChange={(e) => setProfile({ vmax: Number(e.target.value) })}
-            />
-          </label>
-          <label>
-            <span>直球の回転数<b>{profile.rpm0} rpm</b></span>
-            <input
-              type="range" min={1700} max={2900} step={25} value={profile.rpm0}
-              style={{ '--p': `${((profile.rpm0 - 1700) / 1200) * 100}%` } as React.CSSProperties}
-              onChange={(e) => setProfile({ rpm0: Number(e.target.value) })}
-            />
-          </label>
-        </div>
-        {seg('弾道の比べ方', [
-          ['同じ角度で投げ出す', mode === 'same_launch', () => setMode('same_launch')],
-          ['ゾーンに集める', mode === 'aim_zone', () => setMode('aim_zone')],
-        ])}
-        {seg('音', [['入', sound, toggleSound], ['切', !sound, toggleSound]])}
+    <Sheet title="設定" onClose={() => setShow(false)}>
+      {seg('投げる手', [['右', !lefty, toggleLefty], ['左', lefty, toggleLefty]])}
+      {seg('投手のレベル', PRESETS.map((p) => [
+        p.label,
+        profile.vmax === p.vmax && profile.rpm0 === p.rpm0,
+        () => setProfile({ vmax: p.vmax, rpm0: p.rpm0 }),
+      ]))}
+      <div className="power">
+        <label>
+          <span>直球の最速<b>{profile.vmax} km/h</b></span>
+          <input
+            type="range" min={V[0]} max={V[1]} value={profile.vmax} style={fill(profile.vmax, V)}
+            onChange={(e) => setProfile({ vmax: Number(e.target.value) })}
+          />
+        </label>
+        <label>
+          <span>直球の回転数<b>{profile.rpm0} rpm</b></span>
+          <input
+            type="range" min={S[0]} max={S[1]} step={25} value={profile.rpm0} style={fill(profile.rpm0, S)}
+            onChange={(e) => setProfile({ rpm0: Number(e.target.value) })}
+          />
+        </label>
       </div>
-    </div>
+      {seg('弾道の比べ方', [
+        ['同じ角度で投げ出す', mode === 'same_launch', () => setMode('same_launch')],
+        ['ゾーンに集める', mode === 'aim_zone', () => setMode('aim_zone')],
+      ])}
+      {seg('音', [['入', sound, toggleSound], ['切', !sound, toggleSound]])}
+    </Sheet>
   );
 };

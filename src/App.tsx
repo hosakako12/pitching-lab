@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { ScatterChart, SlidersHorizontal } from 'lucide-react';
 import { ArmAngleControl } from './components/ArmAngleControl';
+import { centreActive } from './components/centreActive';
 import { GripStyleSelector } from './components/GripStyleSelector';
 import { MovementPlotModal } from './components/MovementPlotModal';
 import { PowerGripControl } from './components/PowerGripControl';
@@ -38,13 +39,31 @@ export default function App() {
       r.psi === s.input.psi && r.tau === s.input.tau && r.seam === s.input.seam && r.gripStyle === s.input.gripStyle &&
       r.grip === s.input.grip && r.effort === s.input.effort,
   )?.id;
+  useEffect(() => centreActive(strip.current), [active]);
+
   useEffect(() => {
-    strip.current?.querySelector('.on')?.scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'smooth' });
-  }, [active]);
+    const onKey = (e: KeyboardEvent) => {
+      const st = usePitchStore.getState();
+      const modal = st.showMovementMap || st.showProfileSheet;
+      if (e.key === 'Escape' && modal) {
+        st.setShowMovementMap(false);
+        st.setShowProfileSheet(false);
+        return;
+      }
+      if (e.key !== ' ' || modal || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+      // a focused control keeps its own meaning of the space bar
+      if (e.target instanceof Element && e.target.closest('button, input, select, textarea, a, [role="slider"]')) return;
+      e.preventDefault();
+      if (st.cameraView === 'release') st.setReleasePlaying(!st.releasePlaying);
+      else st.throwCurrentPitch(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
 
   return (
     <div className="shell">
-      <main className="device">
+      <main className="device" inert={s.showMovementMap || s.showProfileSheet}>
         <section className="view">
           {release ? <ReleaseLabCanvas3D /> : <TrajectoryCanvas3D />}
 
@@ -133,6 +152,7 @@ export default function App() {
               className="switch"
               onClick={() => {
                 s.setCameraView(release ? 'pitcher' : 'release');
+                if (!release) s.setReleasePlaying(true);
                 s.throwCurrentPitch(false);
               }}
             >
@@ -141,41 +161,43 @@ export default function App() {
           </div>
         </section>
 
-        {release ? (
-          <ReleaseScrubberBar />
-        ) : (
-          <section className="timeline flight">
-            <p className="cause">{cur.insightJa}</p>
-            <button type="button" className="throw" onClick={() => s.throwCurrentPitch(true)}>
-              もう一球
-            </button>
-          </section>
-        )}
+        <div className="deck">
+          {release ? (
+            <ReleaseScrubberBar />
+          ) : (
+            <section className="timeline flight">
+              <p className="cause">{cur.insightJa}</p>
+              <button type="button" className="throw" onClick={() => s.throwCurrentPitch(true)}>
+                もう一球
+              </button>
+            </section>
+          )}
 
-        <div className="pitches" ref={strip} role="group" aria-label="球種">
-          {PITCH_RECIPES.map((r) => (
-            <button key={r.id} type="button" className={r.id === active ? 'on' : ''} onClick={() => s.applyRecipe(r.id)}>
-              {r.nameJa}
-            </button>
-          ))}
-        </div>
-
-        <section className="controls">
-          <div className="tabs" role="tablist">
-            {TABS.map(([id, l]) => (
-              <button key={id} type="button" role="tab" aria-selected={s.activeTab === id} className={s.activeTab === id ? 'on' : ''} onClick={() => s.setActiveTab(id)}>
-                {l}
+          <div className="pitches" ref={strip} role="group" aria-label="球種">
+            {PITCH_RECIPES.map((r) => (
+              <button key={r.id} type="button" className={r.id === active ? 'on' : ''} aria-pressed={r.id === active} onClick={() => s.applyRecipe(r.id)}>
+                {r.nameJa}
               </button>
             ))}
           </div>
-          <div className="panel">
-            {s.activeTab === 'grip' && <GripStyleSelector />}
-            {s.activeTab === 'seam' && <SeamGripSelector />}
-            {s.activeTab === 'wrist' && <WristPadControl />}
-            {s.activeTab === 'arm' && <ArmAngleControl />}
-            {s.activeTab === 'power' && <PowerGripControl />}
-          </div>
-        </section>
+
+          <section className="controls">
+            <div className="tabs" role="tablist">
+              {TABS.map(([id, l]) => (
+                <button key={id} type="button" role="tab" aria-selected={s.activeTab === id} className={s.activeTab === id ? 'on' : ''} onClick={() => s.setActiveTab(id)}>
+                  {l}
+                </button>
+              ))}
+            </div>
+            <div className="panel" role="tabpanel">
+              {s.activeTab === 'grip' && <GripStyleSelector />}
+              {s.activeTab === 'seam' && <SeamGripSelector />}
+              {s.activeTab === 'wrist' && <WristPadControl />}
+              {s.activeTab === 'arm' && <ArmAngleControl />}
+              {s.activeTab === 'power' && <PowerGripControl />}
+            </div>
+          </section>
+        </div>
       </main>
       <MovementPlotModal />
       <ProfileSheetModal />

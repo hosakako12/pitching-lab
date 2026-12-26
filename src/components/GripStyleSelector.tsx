@@ -1,16 +1,16 @@
 import React, { useEffect, useRef } from 'react';
 import { GRIP_STYLE_LIST, GRIP_STYLES, resolveGripStyle } from '../sim/pitchModel';
 import { usePitchStore } from '../store/usePitchStore';
+import { centreActive } from './centreActive';
 import { HandIcon } from './gripDiagrams';
 
 /** How the hand holds the ball. Combines freely with the seam placement of the next tab. */
 export const GripStyleSelector: React.FC = () => {
   const style = usePitchStore((s) => resolveGripStyle(s.input));
+  const lefty = usePitchStore((s) => s.input.lefty);
   const setGripStyle = usePitchStore((s) => s.setGripStyle);
   const row = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    row.current?.querySelector('.on')?.scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'smooth' });
-  }, [style]);
+  useEffect(() => centreActive(row.current), [style]);
   const spec = GRIP_STYLES[style];
 
   return (
@@ -26,7 +26,7 @@ export const GripStyleSelector: React.FC = () => {
             className={`grip ${g.id === style ? 'on' : ''}`}
             onClick={() => setGripStyle(g.id)}
           >
-            <HandIcon gripStyle={g.id} />
+            <HandIcon gripStyle={g.id} lefty={lefty} />
             <span>{g.shortJa}</span>
           </button>
         ))}

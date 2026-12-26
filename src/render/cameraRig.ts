@@ -64,7 +64,18 @@ export function playbackRate(t: number, flightMs?: number): number {
   const flight = 375 - 160 * linger + 50 * s(u, 0.84, 1);
   return release + (flight - release) * s(t, 12, 40);
 }
-export const frameWidth = (aspect: number) => Math.max(1, 0.8 / aspect);
+/** Height of the 3-D view the shot was composed for, and how much of it the read-outs cover (CSS px). */
+const VIEW_PX = 465;
+const READOUT_PX = 190;
+/**
+ * How far the lens steps back from the composed distance: for a narrow frame so nothing is lost at the sides, and for
+ * a low one (a phone on its side) because the read-outs keep their size and leave less of the height to the subject.
+ */
+export const frameWidth = (aspect: number, viewHeight = VIEW_PX) => {
+  const clear = 1 - READOUT_PX / Math.max(VIEW_PX * 0.5, viewHeight);
+  const low = THREE.MathUtils.clamp((1 - READOUT_PX / VIEW_PX) / clear, 1, 1.4);
+  return Math.max(1, 0.8 / aspect) * low;
+};
 
 /** Where the one-take shot ends: the plate, the mitt and the break fill the frame. */
 export interface FlightRig {
@@ -111,6 +122,8 @@ export interface TakeInput {
   ball: THREE.Vector3;
   zone: THREE.Vector3;
   aspect: number;
+  /** height of the 3-D view (CSS px) */
+  viewHeight?: number;
   /** -1 for a left-hander */
   mirror: number;
   orbitYaw?: number;
@@ -139,7 +152,7 @@ export class Take {
     const line = (Math.atan2(-i.zone.x, -i.zone.z) * 180) / Math.PI;
     lensDirection(mix(near.yaw, far.yaw) * i.mirror + line * this.reach + (i.orbitYaw ?? 0),mix(near.pitch, far.pitch) + (i.orbitPitch ?? 0), this.toCam);
     const dist = mix(near.dist, far.dist * (1 - 0.05 * (i.settle ?? 0)));
-    this.pos.copy(this.view).addScaledVector(this.toCam, dist * frameWidth(i.aspect));
+    this.pos.copy(this.view).addScaledVector(this.toCam, dist * frameWidth(i.aspect, i.viewHeight));
     this.fov = mix(FOV, far.fov);
     return this;
   }

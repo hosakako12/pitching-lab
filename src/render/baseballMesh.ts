@@ -8,6 +8,9 @@ function loadGeometry() {
   geometry ??= new GLTFLoader().loadAsync(`${import.meta.env.BASE_URL}assets/ball.glb`).then((g) => {
     const pick = (name: string) => (g.scene.getObjectByName(name) as THREE.Mesh).geometry;
     return { leather: pick('leather'), thread: pick('thread') };
+  }).catch((e: unknown) => {
+    geometry = null; // a dropped connection must not spoil the next attempt
+    throw e;
   });
   return geometry;
 }
@@ -29,6 +32,8 @@ export function createBaseball(radius: number, contacts: ContactUniforms) {
     group,
     ready,
     dispose: () => {
+      // frees this renderer's buffers; the shared vertex data stays for the next view
+      for (const m of group.children) (m as THREE.Mesh).geometry.dispose();
       leather.dispose();
       thread.dispose();
     },
