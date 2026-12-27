@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { ScatterChart, SlidersHorizontal } from 'lucide-react';
 import { ArmAngleControl } from './components/ArmAngleControl';
-import { BullpenAim, BullpenBar, BullpenLog, RecipeDeltaStrip } from './components/BullpenPanels';
+import { BullpenAim, BullpenBar, BullpenCallout, BullpenLog, RecipeDeltaStrip } from './components/BullpenPanels';
 import { centreActive } from './components/centreActive';
 import { signed } from './components/format';
 import { GripStyleSelector } from './components/GripStyleSelector';
@@ -64,7 +64,8 @@ export default function App() {
       const own = st.cameraView === 'bullpen' ? 'button, a' : 'button, input, select, textarea, a, [role="slider"]';
       if (e.target instanceof Element && e.target.closest(own)) return;
       e.preventDefault();
-      if (st.cameraView === 'bullpen') st.throwBullpen();
+      // in the bullpen: throw, then release on the timing ring
+      if (st.cameraView === 'bullpen') st.bullpenAction();
       else if (st.cameraView === 'release') st.setReleasePlaying(!st.releasePlaying);
       else st.throwCurrentPitch(false);
     };
@@ -105,6 +106,7 @@ export default function App() {
           </header>
 
           {bullpen && <BullpenLog />}
+          {bullpen && <BullpenCallout />}
 
           <div className={`readout ${bullpen ? 'aiming' : ''}`}>
             {bullpen ? (

@@ -1,6 +1,6 @@
 import * as THREE from 'three';
-import { TARGET_BOUNDS } from '../sim/bullpen';
-import { Y_PLATE } from '../sim/physics';
+import { TARGET_BOUNDS, TIMING } from '../sim/bullpen';
+import { MOUND_RUBBER_Y, Y_PLATE } from '../sim/physics';
 
 /** Seen from behind the mound, looking at the catcher: the pitcher's right (-x) is on the right of the screen. */
 export interface BullpenShot {
@@ -11,9 +11,22 @@ export interface BullpenShot {
 
 /** Room the glove needs around the spot it is held at (m). */
 const MITT_M = 0.13;
-/** A centre-field lens: a little above the pitcher's eye, far enough back that the zone reads as a flat target. */
-const EYE_M = 2.4;
-export const CAMERA_FROM_PLATE_M = 34;
+/**
+ * The ProSpi pitching camera: a little over 4 m behind the rubber and above the pitcher's cap, looking down the line
+ * to the plate. From up here the whole figure stays under the zone: the top of the cap sits below the plate on screen.
+ */
+export const CAMERA_POS = Object.freeze(new THREE.Vector3(0, 2.62, -MOUND_RUBBER_Y - 4.26));
+export const CAMERA_FROM_PLATE_M = -Y_PLATE - CAMERA_POS.z;
+/** Gap (CSS px) between the top of the reach and the top of the free band. */
+const TOP_GAP_PX = 6;
+/**
+ * Share of the free band the aimable reach fills from top to bottom; the rest, below it, shows the pitcher. A tall
+ * phone view gives the zone more of its height, a wide one keeps more of the pitcher, and a short band (a phone on its
+ * side, a small screen) gives the zone what it needs to stay aimable.
+ */
+export function reachShare(aspect: number, bandPx: number): number {
+  return THREE.MathUtils.clamp(0.5 - 0.12 * aspect, 0.34, 0.44) + THREE.MathUtils.clamp((260 - bandPx) / 300, 0, 0.3);
+}
 
 /**
  * Part of the frame the read-outs leave free (normalised device coordinates): the title and legend above, the aimed
@@ -51,28 +64,37 @@ export function bullpenLandmarks(arrivals: Array<[number, number]> = []): THREE.
 const probe = new THREE.PerspectiveCamera(10, 1, 0.1, 200);
 const q = new THREE.Vector3();
 
-/** Frames the landmarks as large as the free part of the view allows, from straight behind the mound. */
+/**
+ * Frames the landmarks from the ProSpi camera behind the pitcher, straight down the line to the plate: the reach fills
+ * its share of the free band just under its top, and the pitcher stands in the rest, below the zone.
+ */
 export function fitBullpenShot(landmarks: THREE.Vector3[], aspect: number, viewHeight: number): BullpenShot {
   const band = bullpenBand(viewHeight);
-  const mid = (band.top + band.bottom) / 2;
-  const shot = { pos: new THREE.Vector3(0, EYE_M, -Y_PLATE - CAMERA_FROM_PLATE_M), look: new THREE.Vector3(0, 0.7, -Y_PLATE), fov: 10 };
+  const hi = band.top - (2 * TOP_GAP_PX) / viewHeight;
+  const lo = hi - reachShare(aspect, ((band.top - band.bottom) * viewHeight) / 2) * (band.top - band.bottom);
+  const mid = (hi + lo) / 2;
+  const shot = { pos: CAMERA_POS.clone(), look: new THREE.Vector3(0, 1.1, -Y_PLATE), fov: 20 };
   const reach = shot.look.z - shot.pos.z;
   probe.aspect = aspect;
-  let tan = 0.03;
-  for (let i = 0; i < 12; i++) {
+  let tan = 0.15;
+  for (let i = 0; i < 16; i++) {
     probe.fov = (Math.atan(tan) * 360) / Math.PI;
     probe.position.copy(shot.pos);
     probe.lookAt(shot.look);
     probe.updateProjectionMatrix();
     probe.updateMatrixWorld();
-    const box = new THREE.Box2();
+    let x = 0;
+    let y0 = Infinity;
+    let y1 = -Infinity;
     for (const p of landmarks) {
       q.copy(p).project(probe);
-      box.expandByPoint(new THREE.Vector2(q.x, q.y));
+      x = Math.max(x, Math.abs(q.x));
+      y0 = Math.min(y0, q.y);
+      y1 = Math.max(y1, q.y);
     }
-    shot.look.x -= ((box.min.x + box.max.x) / 2) * reach * tan * aspect;
-    shot.look.y += ((box.min.y + box.max.y) / 2 - mid) * reach * tan;
-    tan *= Math.max((box.max.x - box.min.x) / (2 * band.side), (box.max.y - box.min.y) / (band.top - band.bottom));
+    // the lens stays on the line from the rubber to the plate; it only tilts and zooms
+    shot.look.y += ((y0 + y1) / 2 - mid) * reach * tan;
+    tan *= Math.max(x / band.side, (y1 - y0) / (hi - lo));
   }
   tan *= 1.004; // the last step of the fit is still a hair short
   shot.fov = (Math.atan(tan) * 360) / Math.PI;
@@ -250,6 +272,17 @@ export function captionOffset(
   }
   return { x: best[0], y: best[1] };
 }
+
+/** Timing ring (CSS px): radius of the fixed target ring, and how many of it the outer ring starts wider. */
+export const RING_PX = 22;
+export const RING_SPAN = 3.2;
+
+/**
+ * Radius (CSS px) of the shrinking ring at moment `u` of the delivery: RING_SPAN rings wider when it appears at
+ * TIMING.open, on the target ring at TIMING.perfect, and still closing in during the grace up to the release.
+ */
+export const ringRadius = (u: number) =>
+  Math.max(0, RING_PX * (1 + (RING_SPAN * (TIMING.perfect - u)) / (TIMING.perfect - TIMING.open)));
 
 /** Seconds on screen from hand to glove: slower pitches really take longer to arrive. */
 export const screenFlight = (flightMs: number) => THREE.MathUtils.clamp((flightMs / 1000) * 1.32, 0.55, 0.75);

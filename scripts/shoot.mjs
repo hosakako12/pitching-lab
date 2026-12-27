@@ -64,7 +64,16 @@ for (const s of shots) {
       if (o.tab) g().setActiveTab(o.tab);
       g().setShowProfileSheet(o.sheet === 'profile'); g().setShowMovementMap(o.sheet === 'map');
       if (o.t !== undefined) { g().setReleasePlaying(false); g().setReleaseTimeMs(Number(o.t)); }
+      if (o.tx !== undefined) g().setTarget(Number(o.tx), Number(o.tz ?? 0.78));
+      if (o.timing !== undefined) g().setBullpenTimingOn(o.timing === '1');
+      if (o.alpha !== undefined) g().setInputPartial({ alpha: Number(o.alpha) });
       await new Promise(r => setTimeout(r, Number(o.wait ?? 1100)));
+      // bullpen: start the delivery, tap the release after tap= ms, and shoot act= ms after the start
+      if (o.act !== undefined) {
+        g().bullpenAction();
+        if (o.tap !== undefined) setTimeout(() => g().bullpenAction(), Number(o.tap));
+        await new Promise(r => setTimeout(r, Number(o.act)));
+      }
       const box = (q) => document.querySelector(q).getBoundingClientRect();
       const [v, d, deck] = [box('.view'), box('.device'), document.querySelector('.deck')];
       // controls that stick out of the frame sideways, and text that is wider than its box

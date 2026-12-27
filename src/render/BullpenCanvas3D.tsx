@@ -2,23 +2,27 @@ import React, { useEffect, useRef } from 'react';
 import * as THREE from 'three';
 import { stadiumAudio } from '../audio/pitchAudio';
 import {
-  AIM_MODE_COPY, arrivalHeight, insideSign, MAX_THROWS, TARGET_HOME, type BreakPreview, type BullpenThrow,
+  AIM_MODE_COPY, arrivalHeight, insideSign, MAX_THROWS, TARGET_HOME, TIMING, timingWindow, WINDUP_MS, type BreakPreview,
+  type BullpenThrow, type TimingResult,
 } from '../sim/bullpen';
 import { BALL_RADIUS_M, sampleAtTime, STRIKE_ZONE, Y_PLATE } from '../sim/physics';
-import type { PitchSimulationResult } from '../sim/pitchModel';
-import { selectBreakPreview, selectGhostPreview, usePitchStore } from '../store/usePitchStore';
+import { toRelease, type PitcherInput, type PitcherBaseProfile, type PitchSimulationResult } from '../sim/pitchModel';
+import { bullpenClock, selectBreakPreview, selectGhostPreview, usePitchStore, type BullpenPhase } from '../store/usePitchStore';
 import { createBaseball } from './baseballMesh';
+import { createBullpenField } from './bullpenField';
+import { BullpenPlayers } from './bullpenPlayers';
 import {
-  bullpenBandPx, bullpenLandmarks, captionOffset, fitBullpenShot, flightWarp, placeLabels, screenFlight, traceArrow,
-  type ArrowTrace, type BullpenShot, type LabelBox, type ScreenPoint,
+  bullpenBandPx, bullpenLandmarks, captionOffset, fitBullpenShot, flightWarp, placeLabels, RING_PX, RING_SPAN, ringRadius,
+  screenFlight, traceArrow, type ArrowTrace, type BullpenShot, type LabelBox, type ScreenPoint,
 } from './bullpenView';
 import { mittRecoil } from './cameraRig';
 import { Hairlines, loadMitt, loop } from './catcherStage';
 import { GlNotice } from './GlNotice';
 import { useGlStage } from './glStage';
+import { DELIVERY, PitcherRig } from './pitcherRig';
 import { createContactUniforms, createMittMaterial, Ribbon } from './shaders';
 import { resample, toThree, worldSpin } from './statcastScene';
-import { createBackdrop, createSoftboxEnvironment, createStudioPost } from './studio';
+import { createSoftboxEnvironment, createStudioPost } from './studio';
 
 const s = THREE.MathUtils.smoothstep;
 const N = 90;
@@ -29,9 +33,14 @@ const BALL_PX = 4.5;
 const MARK_PX = 5;
 const LABEL_GAP_PX = 2;
 const LABEL_FONT_PX = 12;
-/** A finger that starts this close to the glove (CSS px) carries it along; elsewhere the glove jumps to the finger. */
-const GRAB_PX = 44;
+/** Radius of the aiming cursor (CSS px). */
+const CURSOR_PX = 11;
+/** A finger that moves less than this (CSS px) taps; more, it drags the cursor along from where it was. */
 const TAP_PX = 6;
+
+const RING_MAX_PX = RING_PX * (RING_SPAN + 1.6);
+/** Colours of a grade. */
+const GRADE_COLOR: Record<TimingResult['grade'], string> = { best: '#ffd34d', nice: '#7fd8ff', miss: '#ff5a3c' };
 
 const KEYS: Record<string, [number, number]> = { ArrowLeft: [1, 0], ArrowRight: [-1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] };
 
@@ -329,11 +338,88 @@ class BreakArrow {
   }
 }
 
-/** Bullpen seen from behind the mound: aim the glove by hand, throw, and compare the pitches of the session. */
+/**
+ * The ProSpi timing ring at the target: a fixed white ring with a golden sweet band, and an outer ring that closes in
+ * on it with the delivery. Drawn in CSS px on a quad that faces the lens.
+ */
+class TimingRing {
+  readonly mesh: THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial>;
+  constructor() {
+    this.mesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(2, 2),
+      new THREE.ShaderMaterial({
+        transparent: true, depthTest: false, depthWrite: false,
+        uniforms: {
+          uMax: { value: RING_MAX_PX }, uR0: { value: RING_PX }, uR: { value: RING_MAX_PX },
+          uBest: { value: new THREE.Vector2(RING_PX - 2, RING_PX + 2) }, uNice: { value: new THREE.Vector2(RING_PX - 6, RING_PX + 6) },
+          uOuter: { value: new THREE.Color('#ffffff') }, uA: { value: 0 },
+          uFlashR: { value: 0 }, uFlashA: { value: 0 }, uFlash: { value: new THREE.Color('#ffd34d') },
+        },
+        vertexShader: 'varying vec2 vP; void main(){ vP = position.xy; gl_Position = projectionMatrix*modelViewMatrix*vec4(position,1.); }',
+        fragmentShader: /* glsl */ `
+          varying vec2 vP;
+          uniform float uMax, uR0, uR, uA, uFlashR, uFlashA;
+          uniform vec2 uBest, uNice; uniform vec3 uOuter, uFlash;
+          float band(float d, float r, float w){ return 1. - smoothstep(w*.5 - .75, w*.5 + .75, abs(d - r)); }
+          void main(){
+            float d = length(vP) * uMax;
+            vec4 c = vec4(0.);
+            // sweet spots: the nice band faint, the best band gold
+            float nice = smoothstep(uNice.x - 1., uNice.x, d) * (1. - smoothstep(uNice.y, uNice.y + 1., d));
+            float best = smoothstep(uBest.x - 1., uBest.x, d) * (1. - smoothstep(uBest.y, uBest.y + 1., d));
+            c = mix(c, vec4(1., 1., 1., .1), nice);
+            c = mix(c, vec4(1., .83, .3, .42), best);
+            // dark halos under the rings, then the rings
+            float halo = max(band(d, uR0, 6.), band(d, uR, 6.5));
+            c = mix(c, vec4(.03, .035, .04, .55), halo * (1. - best * .6));
+            c = mix(c, vec4(1., 1., 1., .96), band(d, uR0, 2.2));
+            c = mix(c, vec4(uOuter, 1.), band(d, uR, 3.) * step(.5, uR));
+            c = mix(c, vec4(uFlash, uFlashA), band(d, uFlashR, 4.) * step(.001, uFlashA));
+            gl_FragColor = vec4(c.rgb, c.a * uA);
+          }`,
+      }),
+    );
+    this.mesh.renderOrder = 14;
+    this.mesh.frustumCulled = false;
+    this.mesh.visible = false;
+  }
+  get u() {
+    return this.mesh.material.uniforms;
+  }
+  dispose() {
+    this.mesh.geometry.dispose();
+    this.mesh.material.dispose();
+  }
+}
+
+/** Where the simulation lets the ball go (scene frame), remembered per setup and per thrown pitch. */
+const releaseMemo = new WeakMap<object, THREE.Vector3>();
+function releaseOf(input: PitcherInput, profile: PitcherBaseProfile): THREE.Vector3 {
+  let r = releaseMemo.get(input);
+  if (!r) {
+    r = toThree(toRelease(input, profile).posWorld);
+    releaseMemo.set(input, r);
+  }
+  return r;
+}
+function releaseOfPitch(res: PitchSimulationResult): THREE.Vector3 {
+  let r = releaseMemo.get(res);
+  if (!r) {
+    r = toThree(res.release.posWorld);
+    releaseMemo.set(res, r);
+  }
+  return r;
+}
+
+/**
+ * The bullpen as ProSpi shows it: from behind the pitcher on the mound, the catcher and the batter beyond. Aim the
+ * glove, throw, release on the timing ring and compare the pitches of the session.
+ */
 export const BullpenCanvas3D: React.FC = () => {
   const ref = useRef<HTMLDivElement>(null);
   const { state, generation, open, rebuild } = useGlStage();
   const sound = usePitchStore((st) => st.soundEnabled);
+  const phase = usePitchStore((st) => st.bullpenPhase);
   useEffect(() => stadiumAudio.setEnabled(sound), [sound]);
 
   useEffect(() => {
@@ -347,37 +433,54 @@ export const BullpenCanvas3D: React.FC = () => {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     renderer.setPixelRatio(dpr);
     renderer.toneMapping = THREE.NoToneMapping;
+    const fail = (what: string) => el.setAttribute('data-error', what);
 
     const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(10, 1, 0.5, 140);
-    const backdrop = createBackdrop();
-    scene.add(backdrop);
-    // the studio is lit for a lens that looks along -z; this one looks along +z
+    const camera = new THREE.PerspectiveCamera(16, 1, 0.3, 400);
+
+    // --- the ballpark at night: field, mound, wall, stands and sky, lit by the banks of lights
+    const field = createBullpenField();
+    scene.add(field.group);
     const env = createSoftboxEnvironment(renderer);
     scene.environment = env.texture;
     scene.environmentRotation.set(0, Math.PI, 0);
-    scene.environmentIntensity = 0.7;
-    const key = new THREE.DirectionalLight('#fff1e2', 1.6);
-    key.position.set(5, 8, -12);
+    scene.environmentIntensity = 0.32;
+    const sky = new THREE.HemisphereLight('#9fb4dc', '#26341f', 0.75);
+    // lights behind the camera on the pitcher's back, and a rim from the bank over the plate
+    const key = new THREE.DirectionalLight('#fff3e4', 2.1);
+    key.position.set(-8, 20, -42);
+    const rim = new THREE.DirectionalLight('#dfe8ff', 1.3);
+    rim.position.set(9, 16, 24);
     const spot = new THREE.SpotLight('#fff0df', 11, 7, 0.24, 1, 2);
-    scene.add(key, spot, spot.target);
+    scene.add(sky, key, rim, spot, spot.target);
 
-    // --- plate and strike zone: nothing else on the ground
+    // --- the pitcher on the mound, the catcher and the batter
+    const rig = new PitcherRig();
+    scene.add(rig.root);
+    const players = new BullpenPlayers(fail);
+    scene.add(players.group);
+
+    // --- plate and strike zone
     const v3 = (x: number, y: number, z = -Y_PLATE) => new THREE.Vector3(x, y, z);
     const { halfWidth: hw, zBottom: z0, zTop: z1 } = STRIKE_ZONE;
-    const plate = new Hairlines(1.4, '#eef1f4');
-    plate.set(loop([v3(-hw, 0), v3(hw, 0), v3(hw, 0, -hw), v3(0, 0, 0), v3(-hw, 0, -hw)]));
-    plate.alpha(0.6);
-    const zone = new Hairlines(1.4, '#ffffff');
+    const zone = new Hairlines(1.6, '#ffffff');
     zone.set(loop([v3(-hw, z0), v3(hw, z0), v3(hw, z1), v3(-hw, z1)]));
-    zone.alpha(0.8);
+    zone.alpha(0.92);
     const cells = new Hairlines(1, '#ffffff');
     cells.set([1, 2].flatMap((i) => {
       const x = -hw + (2 * hw * i) / 3;
       const y = z0 + ((z1 - z0) * i) / 3;
       return [v3(x, z0), v3(x, z1), v3(-hw, y), v3(hw, y)];
     }));
-    cells.alpha(0.2);
+    cells.alpha(0.4);
+    // a faint glass over the zone so its grid reads against the catcher and the wall
+    const pane = new THREE.Mesh(
+      new THREE.PlaneGeometry(2 * hw, z1 - z0),
+      new THREE.MeshBasicMaterial({ color: '#c8d4ff', transparent: true, opacity: 0.07, depthWrite: false }),
+    );
+    pane.position.set(0, (z0 + z1) / 2, -Y_PLATE);
+    pane.rotation.y = Math.PI;
+    pane.renderOrder = 4;
 
     // --- which side is inside for the batter, beside the plate
     const SIDE_X = hw + 0.15;
@@ -387,13 +490,13 @@ export const BullpenCanvas3D: React.FC = () => {
     inside.set('内角');
     outside.set('外角');
 
-    // --- the cursor: crosshair in the pocket, with what it stands for
+    // --- the cursor: crosshair in the pocket (unit radius, scaled to CURSOR_PX), with what it stands for
     const circle = (r: number, n = 40) =>
       loop(Array.from({ length: n }, (_, i) => v3(r * Math.cos((i / n) * 2 * Math.PI), r * Math.sin((i / n) * 2 * Math.PI), 0)));
     const cursor = new Hairlines(1.4, '#ffffff', false);
     cursor.set([
-      ...circle(0.052),
-      ...[[1, 0], [-1, 0], [0, 1], [0, -1]].flatMap(([x, y]) => [v3(x * 0.03, y * 0.03, 0), v3(x * 0.082, y * 0.082, 0)]),
+      ...circle(1),
+      ...[[1, 0], [-1, 0], [0, 1], [0, -1]].flatMap(([x, y]) => [v3(x * 0.55, y * 0.55, 0), v3(x * 1.55, y * 1.55, 0)]),
     ]);
     cursor.mesh.renderOrder = 10;
     const caption = new Tag(11, 600);
@@ -409,10 +512,12 @@ export const BullpenCanvas3D: React.FC = () => {
     let arrowColor = '';
     const ARROW_LOOK = { width: 3, head: 13, headHalf: 7, dot: 3.5, alpha: 0.95, haloAlpha: 0.5 };
     const GHOST_LOOK = { width: 1.8, head: 10, headHalf: 5.5, dot: 2.5, alpha: 0.4, haloAlpha: 0 };
-    /** radius of the predicted-arrival ring (CSS px) and of the cursor ring (m) */
+    /** radius of the predicted-arrival ring (CSS px) */
     const LANDING_PX = 8;
-    const CURSOR_R = 0.052;
     const arrowGaps = { startGap: 0, endGap: 0 };
+
+    // --- the timing ring
+    const ring = new TimingRing();
 
     // --- the pitches of the session: newest first
     const trails = Array.from({ length: MAX_THROWS }, () => new Ribbon(N, '#ff5a3c', 0));
@@ -422,7 +527,7 @@ export const BullpenCanvas3D: React.FC = () => {
     }
     const marks = Array.from({ length: MAX_THROWS }, () => new Marker());
     scene.add(
-      plate.mesh, zone.mesh, cells.mesh, cursor.mesh, inside.sprite, outside.sprite, caption.sprite, landing.mesh,
+      zone.mesh, cells.mesh, pane, cursor.mesh, inside.sprite, outside.sprite, caption.sprite, landing.mesh, ring.mesh,
       ...ghost.meshes, ...arrow.meshes,
       ...trails.map((r) => r.mesh), ...marks.flatMap((m) => [m.ring, m.label]),
     );
@@ -436,13 +541,13 @@ export const BullpenCanvas3D: React.FC = () => {
     scene.add(stand);
     loadMitt(mittMaterial).then((o) => {
       if (!disposed) mitt.add(o);
-    }).catch(() => el.setAttribute('data-error', 'ミットのモデルを読み込めませんでした'));
+    }).catch(() => fail('ミットのモデルを読み込めませんでした'));
     const ball = createBaseball(BALL_RADIUS_M, createContactUniforms());
     ball.group.visible = false;
     scene.add(ball.group);
-    ball.ready.catch(() => el.setAttribute('data-error', 'ボールのモデルを読み込めませんでした'));
+    ball.ready.catch(() => fail('ボールのモデルを読み込めませんでした'));
 
-    const post = createStudioPost(renderer, scene, camera, 0.16);
+    const post = createStudioPost(renderer, scene, camera, 0.24);
     let viewHeight = 1;
     let viewWidth = 1;
     const resize = () => {
@@ -453,42 +558,45 @@ export const BullpenCanvas3D: React.FC = () => {
       camera.aspect = w / h;
       renderer.setSize(w, h);
       post.resize(w, h, dpr);
-      (backdrop.material as THREE.ShaderMaterial).uniforms.uAspect.value = w / h;
     };
     const ro = new ResizeObserver(resize);
     ro.observe(el);
     resize();
 
     // --- aiming: the finger is projected onto the front of the plate, through a lens without sway
-    const lens = new THREE.PerspectiveCamera(10, 1, 0.5, 140);
+    const lens = new THREE.PerspectiveCamera(16, 1, 0.3, 400);
     const ray = new THREE.Raycaster();
     const front = new THREE.Plane(new THREE.Vector3(0, 0, 1), Y_PLATE);
     const hit = new THREE.Vector3();
+    const ndc = new THREE.Vector2();
     const cast = (e: { clientX: number; clientY: number }): [number, number] | null => {
       const b = el.getBoundingClientRect();
-      ray.setFromCamera(new THREE.Vector2(((e.clientX - b.left) / b.width) * 2 - 1, 1 - ((e.clientY - b.top) / b.height) * 2), lens);
+      ray.setFromCamera(ndc.set(((e.clientX - b.left) / b.width) * 2 - 1, 1 - ((e.clientY - b.top) / b.height) * 2), lens);
       return ray.ray.intersectPlane(front, hit) ? [hit.x, hit.y] : null;
     };
     const aim = (x: number, z: number) => usePitchStore.getState().setTarget(x, z);
-    let drag: { x: number; y: number; dx: number; dz: number; moved: boolean } | null = null;
+    /**
+     * A tap puts the cursor where it lands; a drag carries the cursor along from where it was, so the finger never
+     * hides the small zone. While the timing ring runs, any tap on the view is the release.
+     */
+    let drag: { x: number; y: number; from: [number, number]; at: [number, number]; moved: boolean } | null = null;
     const down = (e: PointerEvent) => {
       if (!e.isPrimary || e.button !== 0) return;
+      const st = usePitchStore.getState();
+      if (st.bullpenPhase === 'timing') {
+        st.bullpenAction();
+        return;
+      }
       const p = cast(e);
       if (!p) return;
-      const { targetX, targetZ } = usePitchStore.getState();
-      const m = v3(targetX, targetZ).project(lens);
-      const b = el.getBoundingClientRect();
-      const off = Math.hypot(((m.x + 1) / 2) * b.width - (e.clientX - b.left), ((1 - m.y) / 2) * b.height - (e.clientY - b.top));
-      const carry = off < GRAB_PX;
-      drag = { x: e.clientX, y: e.clientY, dx: carry ? targetX - p[0] : 0, dz: carry ? targetZ - p[1] : 0, moved: false };
-      if (!carry) aim(...p);
+      drag = { x: e.clientX, y: e.clientY, from: [st.targetX, st.targetZ], at: p, moved: false };
       el.setPointerCapture(e.pointerId);
     };
     const move = (e: PointerEvent) => {
       if (!drag || !e.isPrimary) return;
       drag.moved ||= Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > TAP_PX;
       const p = drag.moved && cast(e);
-      if (p) aim(p[0] + drag.dx, p[1] + drag.dz);
+      if (p) aim(drag.from[0] + p[0] - drag.at[0], drag.from[1] + p[1] - drag.at[1]);
     };
     const up = (e: PointerEvent) => {
       if (!drag || !e.isPrimary) return;
@@ -523,9 +631,8 @@ export const BullpenCanvas3D: React.FC = () => {
 
     // --- state of the show
     let listed: BullpenThrow[] | null = null;
-    /** the pitch in the air or in the glove, and the seconds since it left the hand */
+    /** the pitch in the air or in the glove */
     let live: BullpenThrow | null = null;
-    let age = 0;
     let caught = false;
     /** the setup on screen when the pitch was caught: changing it brings the next ball at once */
     let heldWith: PitchSimulationResult | null = null;
@@ -535,15 +642,22 @@ export const BullpenCanvas3D: React.FC = () => {
     const axis = new THREE.Vector3(1, 0, 0);
     const q0 = new THREE.Quaternion();
     const goal = new THREE.Vector3();
+    const tmp = new THREE.Vector3();
     const glove = new THREE.Vector3(TARGET_HOME[0], TARGET_HOME[1], -Y_PLATE);
     let shot!: BullpenShot;
     let shotFor = '';
     /** the hand, cursor and mode the numbers were last laid out around */
     let layoutFor = '';
     const cam: BullpenShot = { pos: new THREE.Vector3(), look: new THREE.Vector3(), fov: 0 };
+    /** the phase seen last frame, the moment of the delivery the pitcher was at, and the tap the ring last showed */
+    let lastPhase: BullpenPhase | null = null;
+    let pitcherU = 0;
+    let shownTap: TimingResult | null = null;
+    let flash = 1;
+    let flashR = RING_PX;
 
     // --- numbers of the markers: laid out once per framing, on the screen the lens settles on
-    const settled = new THREE.PerspectiveCamera(10, 1, 0.5, 140);
+    const settled = new THREE.PerspectiveCamera(16, 1, 0.3, 400);
     const onScreen = (p: THREE.Vector3): ScreenPoint => {
       const q = p.clone().project(settled);
       return { x: (q.x * viewWidth) / 2, y: (q.y * viewHeight) / 2 };
@@ -581,7 +695,8 @@ export const BullpenCanvas3D: React.FC = () => {
         const p = path(resample(t.result.trajectory, N));
         r.update((k, _, out) => out.copy(p[k]));
         r.mesh.material.uniforms.uC.value.set(t.result.pitchColor);
-        r.mesh.material.uniforms.uA.value = i === 0 ? 1.5 : 0.55 - 0.07 * i;
+        // older paths stay faint: they cross the pitcher on their way in
+        r.mesh.material.uniforms.uA.value = i === 0 ? 1.5 : 0.3 - 0.04 * i;
         r.mesh.material.uniforms.uHead.value = 1;
         marks[i].set(t, i === 0 ? 1 : 0.85 - 0.07 * i);
       });
@@ -594,9 +709,12 @@ export const BullpenCanvas3D: React.FC = () => {
       const dt = Math.min(0.05, (now - last) / 1000);
       last = now;
       if (gl.lost()) return;
+      const clock = bullpenClock();
       const st = usePitchStore.getState();
       const res = st.currentResult;
       const { lefty } = res.input;
+      const phaseNow = st.bullpenPhase;
+      const lock = st.bullpenLock;
 
       // --- a new pitch, or a cleared session
       let relayout = false;
@@ -604,15 +722,37 @@ export const BullpenCanvas3D: React.FC = () => {
         const first = listed === null;
         const top = st.bullpenThrows[0] ?? null;
         list(st.bullpenThrows);
-        live = first ? null : top;
-        age = 0;
+        live = first || top === live ? live : top;
         caught = false;
         relayout = true;
       }
 
-      // --- clock
+      // --- the delivery: set, windup and release on the store's clock, then the follow-through
+      if (phaseNow !== lastPhase) {
+        if (phaseNow === 'timing') {
+          rig.crossfade(calm ? 0.06 : 0.16);
+          live = null;
+          shownTap = null;
+          flash = 1;
+        } else if (phaseNow === 'aiming' && lastPhase !== null && pitcherU > 0) {
+          rig.crossfade(calm ? 0.15 : 0.55);
+        }
+        lastPhase = phaseNow;
+      }
+      if (phaseNow === 'timing') pitcherU = THREE.MathUtils.clamp((clock - st.bullpenWindupAt) / WINDUP_MS, 0, 1);
+      else if (phaseNow === 'flight' || phaseNow === 'result') {
+        pitcherU = Math.min(DELIVERY.finish, 1 + (clock - st.bullpenLaunchAt) / WINDUP_MS);
+      } else pitcherU = 0;
+      // the pitcher throws what the delivery locked; after the release, the pitch that left his hand
+      const thrownInput = phaseNow === 'timing' && lock ? lock.input : live && phaseNow !== 'aiming' ? live.result.input : res.input;
+      const release = phaseNow === 'timing' && lock
+        ? releaseOf(lock.input, lock.profile)
+        : live && phaseNow !== 'aiming' ? releaseOfPitch(live.result) : releaseOf(res.input, st.profile);
+      rig.update(pitcherU, release, thrownInput.alpha, thrownInput.lefty, dt, now / 1000, calm ? 0 : 1);
+
+      // --- clock of the flight: from the moment the ball left the hand
+      const age = live ? Math.max(0, (clock - st.bullpenLaunchAt) / 1000) : 0;
       const dur = live ? screenFlight(live.result.flightTimeMs) : 1;
-      if (live) age += dt;
       const u = live ? Math.min(1, age / dur) : 0;
       const w = flightWarp(u);
       const flying = !!live && u < 1;
@@ -620,11 +760,11 @@ export const BullpenCanvas3D: React.FC = () => {
       if (live && !flying && !caught) {
         caught = true;
         heldWith = res;
-        if (st.soundEnabled) stadiumAudio.playCatch(live.result.release.kmh);
+        if (st.soundEnabled && since < 0.25) stadiumAudio.playCatch(live.result.release.kmh);
       }
       if (live && (since > HOLD || (since > 0.4 && (drag?.moved || res !== heldWith)))) live = null;
 
-      // --- lens: the zone and what has been thrown, nothing else
+      // --- lens: behind the pitcher, framing the zone and what has been thrown
       const want = [camera.aspect, viewHeight, viewWidth, ...st.bullpenThrows.map((t) => t.n)].join();
       if (want !== shotFor) {
         shotFor = want;
@@ -634,7 +774,7 @@ export const BullpenCanvas3D: React.FC = () => {
       caption.set(AIM_MODE_COPY[st.bullpenAimMode].cursorJa);
 
       // --- break preview: follows the pitch, grip and sliders in about 140 ms, steps aside while a ball is out
-      const ready = !live;
+      const ready = !live && phaseNow === 'aiming';
       const follow = calm ? 1 : 1 - Math.exp(-dt / ARROW_TAU);
       const fade = calm ? 1 : 1 - Math.exp(-dt * 12);
       arrow.follow(selectBreakPreview(st), st.targetX, st.targetZ, follow, fade, ready);
@@ -682,15 +822,17 @@ export const BullpenCanvas3D: React.FC = () => {
 
       // --- inside and outside for the batter on the pitcher's own side
       const sx = insideSign(lefty) * SIDE_X;
-      inside.sprite.position.copy(v3(sx, SIDE_Y));
-      outside.sprite.position.copy(v3(-sx, SIDE_Y));
+      inside.sprite.position.set(sx, SIDE_Y, -Y_PLATE);
+      outside.sprite.position.set(-sx, SIDE_Y, -Y_PLATE);
       inside.scale(plateM);
       outside.scale(plateM);
 
-      // --- glove: waits on the cursor, reads the break, gives with the ball
+      // --- glove: waits on the (locked) target, reads the break, gives with the ball
+      const tx = phaseNow === 'timing' && lock ? lock.targetX : st.targetX;
+      const tz = phaseNow === 'timing' && lock ? lock.targetZ : st.targetZ;
       const read = live ? s(w, 0.5, 0.97) : 0;
-      if (live) goal.set(live.targetX, live.targetZ, -Y_PLATE).lerp(v3(live.arrivalX, live.arrivalZ), read);
-      else goal.set(st.targetX, st.targetZ, -Y_PLATE);
+      if (live) goal.set(live.targetX, live.targetZ, -Y_PLATE).lerp(tmp.set(live.arrivalX, live.arrivalZ, -Y_PLATE), read);
+      else goal.set(tx, tz, -Y_PLATE);
       const reach = live ? THREE.MathUtils.clamp(-(live.arrivalX - live.targetX), -0.8, 0.8) * read : 0;
       const low = (1 - s(goal.y, 0.04, 0.42)) * (live ? read : 1);
       if (!live && !calm) goal.y += 0.004 * Math.sin(now * 0.0019);
@@ -702,15 +844,51 @@ export const BullpenCanvas3D: React.FC = () => {
       mitt.scale.set(1 - 0.06 * grab, 1, 1 + 0.05 * grab);
       spot.position.set(glove.x + 0.9, glove.y + 1.5, glove.z - 1.5);
       spot.target.position.copy(glove);
+      players.update(stand.position, glove.x, cam.pos, lefty);
 
-      cursor.mesh.position.set(st.targetX, st.targetZ, -Y_PLATE);
+      cursor.mesh.position.set(tx, tz, -Y_PLATE);
+      cursor.mesh.scale.setScalar(CURSOR_PX * plateM);
       cursor.mat.color.set(drag ? '#ff5a3c' : '#ffffff');
-      cursor.alpha(drag ? 1 : live ? 0.4 : 0.85);
+      cursor.alpha(drag ? 1 : live || phaseNow === 'timing' ? 0.4 : 0.9);
       // the caption rides beside the glove, off the top of the reach and off the arrow (screen right is the world's -x)
       caption.scale(plateM);
       caption.sprite.position.set(st.targetX - captionAt.x * plateM, st.targetZ + captionAt.y * plateM, -Y_PLATE);
-      caption.sprite.material.opacity = live ? 0 : drag ? 1 : 0.85;
-      caption.sprite.visible = !live;
+      caption.sprite.material.opacity = drag ? 1 : 0.85;
+      caption.sprite.visible = ready;
+
+      // --- the timing ring: closes on the target from the stride to the release; a tap freezes and colours it
+      const ringOn = phaseNow === 'timing' && !!lock?.timingOn;
+      const tap = st.bullpenTap;
+      if (ringOn && tap && tap !== shownTap) {
+        shownTap = tap;
+        flash = 0;
+        flashR = ringRadius(TIMING.perfect + (tap.offset ?? 0));
+      }
+      if (!ringOn && phaseNow !== 'flight') shownTap = null;
+      flash = Math.min(1, flash + dt / (calm ? 0.2 : 0.45));
+      const appear = ringOn ? s(pitcherU, TIMING.open - 0.04, TIMING.open + 0.04) : 0;
+      const after = shownTap ? 1 - s(flash, 0.35, 1) : 0;
+      const ringA = Math.max(ringOn && !shownTap ? appear : 0, after);
+      ring.mesh.visible = ringA > 0.004;
+      if (ring.mesh.visible) {
+        const grip = lock?.input.grip ?? res.input.grip;
+        const effort = lock?.input.effort ?? res.input.effort;
+        const win = timingWindow(grip, effort);
+        const uR = ring.u;
+        uR.uA.value = ringA;
+        uR.uBest.value.set(ringRadius(TIMING.perfect + win.best), ringRadius(TIMING.perfect - win.best));
+        uR.uNice.value.set(ringRadius(TIMING.perfect + win.nice), ringRadius(TIMING.perfect - win.nice));
+        const r = shownTap ? flashR : ringRadius(pitcherU);
+        uR.uR.value = r;
+        const off = pitcherU - TIMING.perfect;
+        uR.uOuter.value.set(shownTap ? GRADE_COLOR[shownTap.grade] : Math.abs(off) <= win.best ? GRADE_COLOR.best : off > win.nice ? GRADE_COLOR.miss : '#ffffff');
+        uR.uFlash.value.set(shownTap ? GRADE_COLOR[shownTap.grade] : '#ffffff');
+        uR.uFlashR.value = flashR + (shownTap ? flash * RING_PX * 1.4 : 0);
+        uR.uFlashA.value = shownTap ? 1 - flash : 0;
+        ring.mesh.position.set(tx, tz, -Y_PLATE);
+        ring.mesh.quaternion.copy(camera.quaternion);
+        ring.mesh.scale.setScalar(RING_MAX_PX * plateM);
+      }
 
       // --- the preview arrows, laid out at the cursor in the pitch's colour
       if (res.pitchColor !== arrowColor) {
@@ -718,19 +896,25 @@ export const BullpenCanvas3D: React.FC = () => {
         arrow.core.mesh.material.uniforms.uC.value.set(arrowColor);
         landing.mat.color.set(arrowColor);
       }
+      const cursorR = CURSOR_PX * plateM;
       // same_launch starts at the edge of the cursor ring and ends at the predicted-arrival ring; aim_zone ends at the mitt
-      arrowGaps.startGap = aimZone ? 0 : CURSOR_R + 2 * plateM;
-      arrowGaps.endGap = aimZone ? CURSOR_R + plateM : (LANDING_PX + 2) * plateM;
+      arrowGaps.startGap = aimZone ? 0 : cursorR + 2 * plateM;
+      arrowGaps.endGap = aimZone ? cursorR + plateM : (LANDING_PX + 2) * plateM;
       ghost.draw(st.targetX, st.targetZ, plateM, arrowGaps, GHOST_LOOK);
       arrow.draw(st.targetX, st.targetZ, plateM, arrowGaps, ARROW_LOOK);
-      const ring = !aimZone && !arrow.clipped && arrow.trace.length > CURSOR_R ? arrow.shown : 0;
-      landing.alpha(ring * 0.95);
+      const ringShown = !aimZone && !arrow.clipped && arrow.trace.length > cursorR ? arrow.shown : 0;
+      landing.alpha(ringShown * 0.95);
       landing.mesh.position.set(st.targetX + rel[4], st.targetZ + rel[5], -Y_PLATE);
       landing.mesh.scale.setScalar(LANDING_PX * plateM);
 
-      // --- ball: only in the air and in the glove. At rest it would float where no pitcher stands
-      ball.group.visible = !!live;
-      if (live) {
+      // --- ball: in the pitcher's hand through the delivery, then in the air and in the glove
+      const inHand = phaseNow === 'timing';
+      ball.group.visible = inHand || !!live;
+      if (inHand) {
+        ball.group.position.copy(rig.ball);
+        ball.group.quaternion.copy(q0);
+        ball.group.scale.setScalar(1);
+      } else if (live) {
         if (live.result !== spinFor) {
           spinFor = live.result;
           omega = worldSpin(live.result, axis, q0);
@@ -751,6 +935,8 @@ export const BullpenCanvas3D: React.FC = () => {
         r.mesh.material.uniforms.uPx.value = (i === 0 ? 1.5 : 1) * px;
       });
       trails[0].mesh.material.uniforms.uHead.value = live ? w : 1;
+      // the newest path is hidden while the next delivery is under way
+      trails[0].mesh.visible = !!listed?.[0] && phaseNow !== 'timing';
       if (listed?.[0]) marks[0].show((live ? s(w, 0.95, 1) : 1) > 0.01);
       const pulse = since >= 0 ? Math.exp(-since * 7) : 0;
       marks.forEach((m, i) => m.update(plateM, camera, i === 0 ? 1.25 + pulse : 1));
@@ -771,12 +957,17 @@ export const BullpenCanvas3D: React.FC = () => {
       el.removeEventListener('keydown', nudge);
       window.removeEventListener('pointerup', unlock);
       window.removeEventListener('keydown', unlock);
-      for (const o of [plate, zone, cells, cursor, inside, outside, caption, landing, arrow, ghost, ...trails, ...marks, ball]) o.dispose();
+      for (const o of [zone, cells, cursor, inside, outside, caption, landing, arrow, ghost, ring, ...trails, ...marks, ball, rig, players, field]) o.dispose();
+      pane.geometry.dispose();
+      pane.material.dispose();
       mitt.traverse((o) => {
         if (o instanceof THREE.Mesh) o.geometry.dispose();
       });
       mittMaterial.dispose();
       spot.dispose();
+      key.dispose();
+      rim.dispose();
+      sky.dispose();
       post.dispose();
       env.dispose();
       gl.close();
@@ -787,10 +978,10 @@ export const BullpenCanvas3D: React.FC = () => {
     <>
       <div
         ref={ref}
-        className="canvas-root aim"
+        className={`canvas-root aim ${phase === 'timing' ? 'release' : ''}`}
         role="group"
         tabIndex={0}
-        aria-label="投球練習の3Dビュー。ドラッグか矢印キーでミットを動かし、スペースキーで投げます"
+        aria-label="投球練習の3Dビュー。タップかドラッグでミットを動かし、スペースキーで投げます。投球モーション中はタップかスペースキーでリリースします"
       />
       <GlNotice state={state} onRetry={rebuild} />
     </>

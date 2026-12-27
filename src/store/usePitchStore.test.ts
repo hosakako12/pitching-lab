@@ -1,9 +1,10 @@
-import { beforeEach, describe, expect, it } from 'vitest';
-import { recipeDelta } from '../sim/bullpen';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { recipeDelta, TIMING, WINDUP_MS } from '../sim/bullpen';
 import { INPUT_LIMITS, PITCH_RECIPES, simulateBreakingPitch, type GripStyleId, type SeamGripId } from '../sim/pitchModel';
 import { PROFILE_LIMITS } from '../sim/sanitize';
 import {
-  selectBaseResult, selectBreakPreview, selectGhostPreview, selectRecipeDelta, usePitchStore,
+  cancelBullpenTimer, RESULT_HOLD_MS, selectBaseResult, selectBreakPreview, selectGhostPreview, selectRecipeDelta,
+  usePitchStore,
 } from './usePitchStore';
 
 const initial = usePitchStore.getState();
@@ -133,6 +134,150 @@ describe('bullpen', () => {
     get().applyRecipe('curveball');
     get().setCameraView('release');
     expect(get().releaseTimeMs).toBe(get().currentResult.flightTimeMs);
+  });
+});
+
+describe('ProSpi 2-step pitching', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000_000);
+    get().setCameraView('bullpen');
+  });
+  afterEach(() => {
+    cancelBullpenTimer();
+    vi.useRealTimers();
+  });
+  const at = (u: number) => get().bullpenWindupAt + u * WINDUP_MS;
+
+  it('starts with the timing ring on and the pitcher set', () => {
+    expect(get().bullpenTimingOn).toBe(true);
+    expect(get().bullpenPhase).toBe('aiming');
+  });
+
+  it('投げる locks the course and starts the delivery; the ball leaves the hand at the end of it', () => {
+    get().setTarget(0.2, 0.5);
+    get().bullpenAction();
+    expect(get().bullpenPhase).toBe('timing');
+    expect(get().bullpenThrows).toEqual([]);
+    // the course is locked while the pitcher delivers
+    get().setTarget(-0.3, 1.2);
+    expect([get().targetX, get().targetZ]).toEqual([0.2, 0.5]);
+    get().bullpenTapRelease(at(TIMING.perfect));
+    expect(get().bullpenTap?.grade).toBe('best');
+    vi.advanceTimersByTime(WINDUP_MS);
+    const s = get();
+    expect(s.bullpenPhase).toBe('flight');
+    expect(s.bullpenLaunchAt).toBe(s.bullpenWindupAt + WINDUP_MS);
+    expect(s.bullpenThrows[0]).toMatchObject({ n: 1, targetX: 0.2, targetZ: 0.5 });
+    expect(s.bullpenThrows[0].timing?.grade).toBe('best');
+    expect(s.bullpenThrows[0].missCm).toBeLessThan(1);
+    expect(s.history[0]).toBe(s.bullpenThrows[0].result);
+  });
+
+  it('runs flight -> result -> aiming on its own, and a tap or a drag cuts the result short', () => {
+    get().bullpenAction();
+    vi.advanceTimersByTime(WINDUP_MS);
+    expect(get().bullpenPhase).toBe('flight');
+    vi.advanceTimersByTime(800);
+    expect(get().bullpenPhase).toBe('result');
+    vi.advanceTimersByTime(RESULT_HOLD_MS + 10);
+    expect(get().bullpenPhase).toBe('aiming');
+    // the next one: aiming during the result goes straight back to aiming
+    get().bullpenAction();
+    vi.advanceTimersByTime(WINDUP_MS + 800);
+    expect(get().bullpenPhase).toBe('result');
+    get().setTarget(0.1, 0.9);
+    expect(get().bullpenPhase).toBe('aiming');
+    expect([get().targetX, get().targetZ]).toEqual([0.1, 0.9]);
+    // and 投げる during a result starts the next delivery at once
+    get().bullpenAction();
+    vi.advanceTimersByTime(WINDUP_MS + 800);
+    get().bullpenAction();
+    expect(get().bullpenPhase).toBe('timing');
+  });
+
+  it('the primary action taps the release while the ring runs; only the first tap counts', () => {
+    get().bullpenAction();
+    vi.advanceTimersByTime(Math.round(TIMING.perfect * WINDUP_MS));
+    get().bullpenAction();
+    expect(get().bullpenPhase).toBe('timing');
+    expect(get().bullpenTap?.grade).toBe('best');
+    get().bullpenTapRelease(at(0.99));
+    expect(get().bullpenTap?.grade).toBe('best');
+  });
+
+  it('ignores a tap before the ring appears (the tap that threw), and grades early and late taps', () => {
+    get().bullpenAction();
+    get().bullpenTapRelease(at(0.05));
+    expect(get().bullpenTap).toBeNull();
+    get().bullpenTapRelease(at(0.45));
+    expect(get().bullpenTap).toMatchObject({ grade: 'miss', side: 'early' });
+    vi.advanceTimersByTime(WINDUP_MS);
+    expect(get().bullpenThrows[0].timing).toMatchObject({ grade: 'miss', side: 'early' });
+  });
+
+  it('no tap at all is a timeout: a miss', () => {
+    get().bullpenAction();
+    vi.advanceTimersByTime(WINDUP_MS);
+    expect(get().bullpenThrows[0].timing).toMatchObject({ grade: 'miss', side: 'timeout' });
+    expect(get().bullpenThrows[0].missCm).toBeGreaterThan(10);
+  });
+
+  it('タイミング 無: the pitcher still delivers, and every release is a best pitch without a second tap', () => {
+    get().setBullpenTimingOn(false);
+    get().setBullpenScatter(true);
+    get().bullpenAction();
+    expect(get().bullpenPhase).toBe('timing');
+    get().bullpenTapRelease(at(0.4)); // ignored without the ring
+    expect(get().bullpenTap).toBeNull();
+    vi.advanceTimersByTime(WINDUP_MS);
+    expect(get().bullpenThrows[0].timing?.grade).toBe('best');
+    expect(get().bullpenThrows[0].missCm).toBeLessThan(1);
+  });
+
+  it('throws the setup locked at the start, whatever the sliders do during the delivery', () => {
+    get().applyRecipe('curveball');
+    get().bullpenAction();
+    get().applyRecipe('fourSeam');
+    get().bullpenTapRelease(at(TIMING.perfect));
+    vi.advanceTimersByTime(WINDUP_MS);
+    expect(get().bullpenThrows[0].result.input.seam).toBe(PITCH_RECIPES.find((r) => r.id === 'curveball')!.input.seam);
+    expect(get().bullpenThrows[0].baseRecipeId).toBe('curveball');
+  });
+
+  it('keeps the throw history across deliveries: six newest, numbered', () => {
+    for (let i = 0; i < 8; i++) {
+      get().bullpenAction();
+      get().bullpenTapRelease(at(TIMING.perfect));
+      vi.advanceTimersByTime(WINDUP_MS + 800);
+      get().bullpenReady();
+    }
+    expect(get().bullpenThrows.map((t) => t.n)).toEqual([8, 7, 6, 5, 4, 3]);
+    expect(get().bullpenThrows.every((t) => t.timing?.grade === 'best')).toBe(true);
+    get().clearBullpenThrows();
+    expect(get().bullpenThrows).toEqual([]);
+    expect(get().bullpenPhase).toBe('aiming');
+  });
+
+  it('leaving the bullpen calls the delivery off', () => {
+    get().bullpenAction();
+    get().setCameraView('release');
+    expect(get().bullpenPhase).toBe('aiming');
+    vi.advanceTimersByTime(WINDUP_MS * 2);
+    expect(get().bullpenThrows).toEqual([]);
+  });
+
+  it('does nothing outside the bullpen, and nothing while the ball is in the air', () => {
+    get().setCameraView('release');
+    get().bullpenAction();
+    expect(get().bullpenPhase).toBe('aiming');
+    get().setCameraView('bullpen');
+    get().bullpenAction();
+    vi.advanceTimersByTime(WINDUP_MS);
+    expect(get().bullpenPhase).toBe('flight');
+    get().bullpenAction();
+    expect(get().bullpenPhase).toBe('flight');
+    expect(get().bullpenThrows).toHaveLength(1);
   });
 });
 

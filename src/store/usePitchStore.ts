@@ -13,12 +13,50 @@ import {
   type SeamGripId,
 } from '../sim/pitchModel';
 import {
-  addThrow, breakPreview, differsFromRecipe, matchingRecipeId, recipeDelta, recipeInput, TARGET_BOUNDS, TARGET_HOME,
-  throwBullpenPitch, type BreakPreview, type BullpenThrow, type RecipeDelta,
+  addThrow, BEST_TIMING, breakPreview, differsFromRecipe, evaluateTiming, matchingRecipeId, recipeDelta, recipeInput,
+  TARGET_BOUNDS, TARGET_HOME, throwBullpenPitch, TIMING, WINDUP_MS, type BreakPreview, type BullpenThrow, type RecipeDelta,
+  type TimingResult,
 } from '../sim/bullpen';
+import { screenFlight } from '../render/bullpenView';
 import { bounded, mergeInput, mergeProfile, TARGET_LIMITS } from '../sim/sanitize';
 
 export type CameraView = 'pitcher' | 'release' | 'bullpen' | 'catcher' | 'side' | 'batter';
+/**
+ * The ProSpi flow of one bullpen pitch: aim, then the delivery with the timing ring, the ball in the air, and the
+ * result held for a moment before the next one.
+ */
+export type BullpenPhase = 'aiming' | 'timing' | 'flight' | 'result';
+
+/** Milliseconds the result stays up before the pitcher sets again. */
+export const RESULT_HOLD_MS = 1300;
+
+/** What the delivery throws: fixed when it starts, whatever the hand does with the sliders meanwhile. */
+interface BullpenLock {
+  input: PitcherInput;
+  profile: PitcherBaseProfile;
+  aimMode: CompareMode;
+  targetX: number;
+  targetZ: number;
+  disableSsw: boolean;
+  scatter: boolean;
+  timingOn: boolean;
+  seed: number;
+  baseRecipeId: string;
+}
+
+/** Wall clock of the bullpen (ms). The 3-D view reads the same one to stay in step with the delivery. */
+export const bullpenClock = () => Date.now();
+
+let bullpenTimer: ReturnType<typeof setTimeout> | undefined;
+const schedule = (ms: number, fn: () => void) => {
+  clearTimeout(bullpenTimer);
+  bullpenTimer = setTimeout(fn, Math.max(0, ms));
+};
+/** Drops whatever the bullpen was waiting for. */
+export const cancelBullpenTimer = () => {
+  clearTimeout(bullpenTimer);
+  bullpenTimer = undefined;
+};
 export type ReleaseCameraAngle = 'fingers' | 'behind' | 'side';
 export type ControlTab = 'grip' | 'seam' | 'wrist' | 'arm' | 'power';
 
@@ -59,6 +97,16 @@ interface PitchStoreState {
   parkedTarget: [number, number];
   /** The recipe the current setup was built from: what grip, seam, twist and power are compared against */
   baseRecipeId: string;
+  /** Where the bullpen pitch stands: aiming, delivering (timing ring), in the air, or showing its result */
+  bullpenPhase: BullpenPhase;
+  /** The ProSpi timing ring: off, the pitcher still delivers but every release is a best pitch */
+  bullpenTimingOn: boolean;
+  /** bullpenClock() when the delivery started, and when its ball left the hand */
+  bullpenWindupAt: number;
+  bullpenLaunchAt: number;
+  /** The graded tap of the delivery under way, null before it */
+  bullpenTap: TimingResult | null;
+  bullpenLock: BullpenLock | null;
 
   // Actions
   setInputPartial: (patch: Partial<PitcherInput>, triggerThrow?: boolean) => void;
@@ -88,7 +136,20 @@ interface PitchStoreState {
   clearHistory: () => void;
   setBullpenAimMode: (mode: CompareMode) => void;
   setBullpenScatter: (on: boolean) => void;
-  throwBullpen: () => void;
+  setBullpenTimingOn: (on: boolean) => void;
+  /** Throws the setup at the cursor at once, without a delivery (the timing ring is skipped) */
+  throwBullpen: (timing?: TimingResult | null) => void;
+  /**
+   * The primary action (投げる / リリース, Space, a tap on the view while the ring runs): starts the delivery when
+   * aiming or showing a result, taps the release while delivering.
+   */
+  bullpenAction: (at?: number) => void;
+  /** A tap on the timing ring; taps before the ring appears or after a first tap do nothing */
+  bullpenTapRelease: (at?: number) => void;
+  /** The ball leaves the hand: called by the clock at the end of the delivery */
+  bullpenLaunch: () => void;
+  /** Back to aiming at once (the result is skipped) */
+  bullpenReady: () => void;
   clearBullpenThrows: () => void;
 }
 
@@ -179,6 +240,12 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
   bullpenThrows: [],
   parkedTarget: TARGET_HOME,
   baseRecipeId: PITCH_RECIPES[0].id,
+  bullpenPhase: 'aiming',
+  bullpenTimingOn: true,
+  bullpenWindupAt: 0,
+  bullpenLaunchAt: 0,
+  bullpenTap: null,
+  bullpenLock: null,
 
   setInputPartial: (patch, triggerThrow = false) => {
     const s = get();
@@ -326,7 +393,11 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
 
   setTarget: (x, z) => {
     const s = get();
-    const limits = s.cameraView === 'bullpen' ? TARGET_BOUNDS : TARGET_LIMITS;
+    const bullpen = s.cameraView === 'bullpen';
+    // the course is locked once the delivery starts; aiming again cuts a result short
+    if (bullpen && s.bullpenPhase === 'timing') return;
+    if (bullpen && s.bullpenPhase === 'result') s.bullpenReady();
+    const limits = bullpen ? TARGET_BOUNDS : TARGET_LIMITS;
     const targetX = bounded(x, limits.x, s.targetX);
     const targetZ = bounded(z, limits.z, s.targetZ);
     const nextRes = computeResult(
@@ -364,7 +435,12 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
     }
     const [targetX, targetZ] = s.parkedTarget;
     const parkedTarget: [number, number] = [s.targetX, s.targetZ];
-    const next = { cameraView, targetX, targetZ, parkedTarget, isDragging: false };
+    // a delivery under way is called off with the view
+    cancelBullpenTimer();
+    const next = {
+      cameraView, targetX, targetZ, parkedTarget, isDragging: false,
+      bullpenPhase: 'aiming' as const, bullpenTap: null, bullpenLock: null,
+    };
     const nextRes = recompute({ ...s, ...next });
     set({ ...next, currentResult: nextRes, ...(s.releasePlaying ? {} : retime(s, nextRes)) });
   },
@@ -464,28 +540,94 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
   setBullpenAimMode: (bullpenAimMode) =>
     set((s) => ({ bullpenAimMode, currentResult: recompute({ ...s, bullpenAimMode }) })),
   setBullpenScatter: (bullpenScatter) => set({ bullpenScatter }),
+  setBullpenTimingOn: (bullpenTimingOn) => set({ bullpenTimingOn }),
 
-  throwBullpen: () => {
+  throwBullpen: (timing = null) => {
     const s = get();
-    const thrown = throwBullpenPitch({
-      input: s.input,
-      profile: s.profile,
-      aimMode: s.bullpenAimMode,
-      targetX: s.targetX,
-      targetZ: s.targetZ,
-      disableSsw: s.disableSswPreview,
-      scatter: s.bullpenScatter,
-      seed: Math.floor(Math.random() * 2 ** 32),
-      prev: s.bullpenThrows[0],
-      baseRecipeId: s.baseRecipeId,
-    });
+    const thrown = throwBullpenPitch({ ...lockOf(s), prev: s.bullpenThrows[0], timing });
     set({
       bullpenThrows: addThrow(s.bullpenThrows, thrown),
       history: [thrown.result, ...s.history].slice(0, 24),
+      bullpenLaunchAt: bullpenClock(),
     });
   },
-  clearBullpenThrows: () => set({ bullpenThrows: [] }),
+
+  bullpenAction: (at = bullpenClock()) => {
+    const s = get();
+    if (s.cameraView !== 'bullpen') return;
+    if (s.bullpenPhase === 'timing') {
+      s.bullpenTapRelease(at);
+      return;
+    }
+    if (s.bullpenPhase === 'flight') return;
+    const lock = lockOf(s);
+    set({ bullpenPhase: 'timing', bullpenWindupAt: at, bullpenTap: null, bullpenLock: lock });
+    schedule(at + WINDUP_MS - bullpenClock(), () => get().bullpenLaunch());
+  },
+
+  bullpenTapRelease: (at = bullpenClock()) => {
+    const s = get();
+    const lock = s.bullpenLock;
+    if (s.bullpenPhase !== 'timing' || s.bullpenTap || !lock?.timingOn) return;
+    const u = (at - s.bullpenWindupAt) / WINDUP_MS;
+    // the tap that started the delivery, or a second one before the ring shows, is not a release
+    if (u < TIMING.open || u > TIMING.close) return;
+    set({ bullpenTap: evaluateTiming(u, lock.input.grip, lock.input.effort) });
+  },
+
+  bullpenLaunch: () => {
+    const s = get();
+    const lock = s.bullpenLock;
+    if (s.bullpenPhase !== 'timing' || !lock) return;
+    const timing = lock.timingOn ? s.bullpenTap ?? evaluateTiming(null, lock.input.grip, lock.input.effort) : BEST_TIMING;
+    const thrown = throwBullpenPitch({ ...lock, prev: s.bullpenThrows[0], timing });
+    const launchAt = s.bullpenWindupAt + WINDUP_MS;
+    set({
+      bullpenThrows: addThrow(s.bullpenThrows, thrown),
+      history: [thrown.result, ...s.history].slice(0, 24),
+      bullpenPhase: 'flight',
+      bullpenLaunchAt: launchAt,
+      bullpenTap: timing,
+      bullpenLock: null,
+    });
+    const caughtAt = launchAt + screenFlight(thrown.result.flightTimeMs) * 1000;
+    schedule(caughtAt - bullpenClock(), () => {
+      if (get().bullpenPhase !== 'flight') return;
+      set({ bullpenPhase: 'result' });
+      schedule(RESULT_HOLD_MS, () => {
+        if (get().bullpenPhase === 'result') get().bullpenReady();
+      });
+    });
+  },
+
+  bullpenReady: () => {
+    if (get().bullpenPhase === 'timing') return;
+    cancelBullpenTimer();
+    set({ bullpenPhase: 'aiming', bullpenLock: null });
+  },
+
+  clearBullpenThrows: () => {
+    const s = get();
+    if (s.bullpenPhase !== 'timing') cancelBullpenTimer();
+    set({ bullpenThrows: [], ...(s.bullpenPhase === 'timing' ? {} : { bullpenPhase: 'aiming' as const }) });
+  },
 }));
+
+/** The bullpen pitch as set up right now: what a delivery started now would throw. */
+function lockOf(s: PitchStoreState): BullpenLock {
+  return {
+    input: s.input,
+    profile: s.profile,
+    aimMode: s.bullpenAimMode,
+    targetX: s.targetX,
+    targetZ: s.targetZ,
+    disableSsw: s.disableSswPreview,
+    scatter: s.bullpenScatter,
+    timingOn: s.bullpenTimingOn,
+    seed: Math.floor(Math.random() * 2 ** 32),
+    baseRecipeId: s.baseRecipeId,
+  };
+}
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Derived views of the store. Each keeps its last answer, so a React selector gets the same object back until

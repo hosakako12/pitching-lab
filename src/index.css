@@ -281,8 +281,55 @@ button:focus-visible, [tabindex='0']:focus-visible, input:focus-visible {
   background: var(--t1);
   vertical-align: 1px;
 }
-.tools { display: flex; gap: 18px; }
-.bullpen .throw { padding: 15px 24px; border-radius: 26px; font-size: 15px; }
+.tools { display: flex; gap: 16px; }
+.bullpen .throw { padding: 15px 24px; border-radius: 26px; font-size: 15px; transition: background 0.15s, box-shadow 0.15s; }
+/* while the timing ring runs the action is the release: gold, and breathing with the ring */
+.bullpen .throw.release { background: #ffd34d; box-shadow: 0 0 0 3px rgba(255, 211, 77, 0.28), 0 0 22px rgba(255, 211, 77, 0.45); animation: release-pulse 0.6s ease-in-out infinite alternate; }
+.bullpen .throw[aria-disabled='true'] { opacity: 0.42; }
+@keyframes release-pulse { to { box-shadow: 0 0 0 6px rgba(255, 211, 77, 0.12), 0 0 30px rgba(255, 211, 77, 0.6); } }
+.canvas-root.aim.release, .canvas-root.aim.release:active { cursor: pointer; }
+
+/* timing grades */
+.grade.best { color: #ffd34d; }
+.grade.nice { color: #7fd8ff; }
+.grade.miss { color: var(--seam); }
+.log .grade { flex: none; width: 1.1em; text-align: center; font-size: 10px; }
+.result .grade { font-weight: 700; }
+
+/* the read-outs sit over the pitcher's back: a soft dark edge keeps them legible */
+.view:has(.canvas-root.aim) .readout, .view:has(.canvas-root.aim) .log, .view:has(.canvas-root.aim) .top {
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85), 0 0 10px rgba(0, 0, 0, 0.55);
+}
+
+/* the ProSpi call-out once the ball is in the glove */
+.callout {
+  left: 50%;
+  top: 60%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 10px 18px 9px;
+  border-radius: 14px;
+  background: rgba(8, 9, 10, 0.72);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14), 0 8px 26px rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  transform: translate(-50%, -50%);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  animation: callout-in 0.32s var(--ease) both;
+}
+.callout strong { font-size: 22px; font-weight: 800; font-style: italic; letter-spacing: 0.02em; line-height: 1.15; }
+.callout.best strong { color: #ffd34d; text-shadow: 0 0 14px rgba(255, 211, 77, 0.75), 0 0 2px #fff; }
+.callout.best { box-shadow: inset 0 0 0 1.5px rgba(255, 211, 77, 0.7), 0 0 34px rgba(255, 211, 77, 0.35); }
+.callout.nice strong { color: #7fd8ff; }
+.callout.miss strong { color: var(--seam); font-size: 18px; }
+.callout .call { font-size: 14px; font-weight: 600; }
+.callout .nums { font-size: 12px; color: var(--t2); }
+.callout .nums small { margin: 0 4px 0 1px; font-size: 10px; }
+.callout .nums em { margin-left: 6px; padding: 0 4px; border-radius: 4px; font-style: normal; font-size: 10.5px; color: var(--t1); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.3); }
+@keyframes callout-in { from { opacity: 0; transform: translate(-50%, -50%) scale(1.35); } }
 
 /* ---------- pitches ---------- */
 .pitches {
@@ -518,6 +565,14 @@ input[type='range']::-moz-range-thumb { width: 20px; height: 20px; border: 0; bo
   .angles .seg button { padding-inline: 8px; font-size: 11.5px; }
   .angles button { padding-inline: 8px; }
   .top p .vs .std { display: none; }
+  .tools { gap: 11px; }
+  .tools .quiet { font-size: 12px; }
+}
+/* a short view: the call-out shrinks to stay between the zone and the read-outs */
+@media (max-height: 700px) {
+  .callout { top: 62%; padding: 6px 12px 5px; }
+  .callout strong { font-size: 17px; }
+  .callout .nums { display: none; }
 }
 /* upright phones: the key stays a narrow column, well clear of the caption at the glove; the delta strip takes the place of rpm */
 @media (max-width: 479px) and (orientation: portrait) {

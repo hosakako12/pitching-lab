@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   addThrow, AIM_MODE_COPY, arrivalHeight, breakPreview, commandSigmaDeg, courseLabelJa, differsFromRecipe, gripNoteJa, HOP_SHARE,
   insideSign, launchError, matchingRecipeId, MAX_THROWS, PREVIEW_BOX, previewBend, recipeDelta, recipeInput, TARGET_BOUNDS,
-  throwBullpenPitch, type BreakPreview, type BullpenThrow,
+  throwBullpenPitch, type BreakPreview, type BullpenThrow, BEST_TIMING, evaluateTiming, HANG_SPOT, TIMING, timingError,
+  timingWindow, WINDUP_MS,
 } from './bullpen';
 import { BALL_RADIUS_M, STRIKE_ZONE } from './physics';
 import { PITCH_RECIPES, type PitcherInput } from './pitchModel';
@@ -386,5 +387,103 @@ describe('recipe and customisation', () => {
     expect(shallow).toMatchObject({ custom: true, gripJa: '浅め' });
     expect(seam).toMatchObject({ custom: true, gripJa: null });
     expect(throwBullpenPitch({ input: recipe('fourSeam'), ...heart })).toMatchObject({ baseRecipeId: null, custom: false, gripJa: null });
+  });
+});
+
+describe('ProSpi timing', () => {
+  const ff = recipe('fourSeam');
+  const calm = { grip: 0.7, effort: 0.875 };
+
+  it('grades a tap: best on the ring, nice a little off, a miss far off or without a tap', () => {
+    const w = timingWindow(calm.grip, calm.effort);
+    expect(evaluateTiming(TIMING.perfect, calm.grip, calm.effort)).toMatchObject({ grade: 'best', side: 'on', labelJa: 'BEST PITCH!!' });
+    expect(evaluateTiming(TIMING.perfect + w.best * 0.9, calm.grip, calm.effort).grade).toBe('best');
+    expect(evaluateTiming(TIMING.perfect - (w.best + w.nice) / 2, calm.grip, calm.effort)).toMatchObject({ grade: 'nice', side: 'early' });
+    expect(evaluateTiming(TIMING.perfect + (w.best + w.nice) / 2, calm.grip, calm.effort)).toMatchObject({ grade: 'nice', side: 'late' });
+    expect(evaluateTiming(TIMING.perfect - w.nice - 0.02, calm.grip, calm.effort)).toMatchObject({ grade: 'miss', side: 'early', labelJa: '失投（早すぎ）' });
+    expect(evaluateTiming(TIMING.close, calm.grip, calm.effort)).toMatchObject({ grade: 'miss', side: 'late', labelJa: '失投（遅すぎ）' });
+    expect(evaluateTiming(null, calm.grip, calm.effort)).toMatchObject({ grade: 'miss', side: 'timeout', offset: null });
+    expect(evaluateTiming(Number.NaN, calm.grip, calm.effort).side).toBe('timeout');
+  });
+
+  it('opens the ring with the stride, closes it before the release and lets a late tap count until then', () => {
+    expect(TIMING.open).toBeGreaterThan(0.15);
+    expect(TIMING.perfect).toBeGreaterThan(TIMING.open + 0.4);
+    expect(TIMING.perfect).toBeLessThan(TIMING.close);
+    const w = timingWindow(calm.grip, calm.effort);
+    // the whole nice window fits between the ring's first appearance and the release
+    expect(TIMING.perfect - w.nice).toBeGreaterThan(TIMING.open);
+    expect(TIMING.perfect + w.nice).toBeLessThan(TIMING.close);
+    // in milliseconds: a best window of a few frames either side, never a coin toss
+    expect(w.best * WINDUP_MS).toBeGreaterThan(30);
+    expect(w.best * WINDUP_MS).toBeLessThan(70);
+  });
+
+  it('gives a calm hand the friendliest best window; a sloppy grip or an all-out arm tightens it', () => {
+    const base = timingWindow(calm.grip, calm.effort);
+    for (const [grip, effort] of [[0.2, 0.875], [1, 0.875], [0.7, 1], [0.1, 1]]) {
+      const w = timingWindow(grip, effort);
+      expect(w.best).toBeLessThan(base.best);
+      expect(w.nice).toBeLessThan(base.nice);
+      expect(w.best).toBeGreaterThan(0.01);
+    }
+    // the tighter the command, the narrower
+    expect(timingWindow(0.1, 1).best).toBeLessThan(timingWindow(0.7, 1).best);
+  });
+
+  it('a best pitch has no command error at all, even with 実戦ブレ on', () => {
+    for (const seed of [1, 2, 3, 99]) {
+      const t = throwBullpenPitch({ input: ff, ...heart, scatter: true, seed, timing: BEST_TIMING });
+      expect(t.missCm).toBeLessThan(1);
+      expect(t.timing).toBe(BEST_TIMING);
+    }
+    expect(timingError(BEST_TIMING, 0.1, 1, false)).toEqual({ yawDeg: 0, pitchDeg: 0, hang: 0 });
+  });
+
+  it('nice: early sails high to the arm side, late pulls low to the glove side, more the farther off', () => {
+    const w = timingWindow(ff.grip, ff.effort);
+    for (const lefty of [false, true]) {
+      const input = { ...ff, lefty };
+      const arm = insideSign(lefty);
+      const at = (u: number) => throwBullpenPitch({ input, ...heart, seed: 5, timing: evaluateTiming(u, ff.grip, ff.effort) });
+      const early = at(TIMING.perfect - w.nice * 0.95);
+      const late = at(TIMING.perfect + w.nice * 0.95);
+      expect(early.timing?.grade).toBe('nice');
+      expect(early.arrivalZ).toBeGreaterThan(heart.targetZ + 0.02);
+      expect((early.arrivalX - heart.targetX) * arm).toBeGreaterThan(0);
+      expect(late.arrivalZ).toBeLessThan(heart.targetZ - 0.02);
+      expect((late.arrivalX - heart.targetX) * arm).toBeLessThan(0);
+      const slightly = at(TIMING.perfect - (w.best + 0.004));
+      expect(slightly.missCm).toBeLessThan(early.missCm);
+      expect(slightly.missCm).toBeGreaterThan(0.5);
+    }
+  });
+
+  it('a miss: early hangs toward the middle of the zone, late or no tap yanks it wide and low', () => {
+    const corner = { targetX: -0.2, targetZ: 0.5 };
+    const early = throwBullpenPitch({ input: ff, ...corner, seed: 3, timing: evaluateTiming(0.4, ff.grip, ff.effort) });
+    expect(early.timing?.grade).toBe('miss');
+    expect(Math.hypot(early.arrivalX - HANG_SPOT[0], early.arrivalZ - HANG_SPOT[1]))
+      .toBeLessThan(Math.hypot(corner.targetX - HANG_SPOT[0], corner.targetZ - HANG_SPOT[1]) * 0.6);
+    for (const timing of [evaluateTiming(TIMING.close, ff.grip, ff.effort), evaluateTiming(null, ff.grip, ff.effort)]) {
+      const late = throwBullpenPitch({ input: ff, ...heart, seed: 3, timing });
+      expect(late.missCm).toBeGreaterThan(15);
+      expect(late.arrivalZ).toBeLessThan(heart.targetZ);
+      // glove side for a right-hander is +x
+      expect(late.arrivalX).toBeGreaterThan(heart.targetX);
+    }
+  });
+
+  it('scales a miss with the command of the hand: a sloppy grip misses by more', () => {
+    const late = (grip: number) =>
+      throwBullpenPitch({ input: { ...ff, grip }, ...heart, seed: 7, timing: evaluateTiming(TIMING.close, grip, ff.effort) }).missCm;
+    expect(late(0.15)).toBeGreaterThan(late(0.7));
+  });
+
+  it('repeats a graded throw exactly for the same seed', () => {
+    const timing = evaluateTiming(0.8, ff.grip, ff.effort);
+    const a = throwBullpenPitch({ input: ff, ...heart, seed: 11, scatter: true, timing });
+    const b = throwBullpenPitch({ input: ff, ...heart, seed: 11, scatter: true, timing });
+    expect([a.arrivalX, a.arrivalZ]).toEqual([b.arrivalX, b.arrivalZ]);
   });
 });
