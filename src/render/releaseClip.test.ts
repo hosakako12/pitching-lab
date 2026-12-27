@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import {
-  GRIP_STYLE_LIST, PITCH_RECIPES, SEAM_ORIENTATION_LIST, simulateBreakingPitch, type PitcherInput,
+  GRIP_STYLE_LIST, PITCH_RECIPES, resolveGripStyle, SEAM_ORIENTATION_LIST, simulateBreakingPitch, type PitcherInput,
 } from '../sim/pitchModel';
 import type { FingerId } from '../sim/releaseKinematics';
 import { lensDirection, openDist, playbackRate, RIGS, trackAim } from './cameraRig';
@@ -10,7 +10,8 @@ import {
   fingerDistalSegment, fingerJoints, gripContacts, gripOrientation, gripPose, ReleaseClip, seamPoint,
 } from './releaseClip';
 
-const make = (id: string, input: PitcherInput) => ({ id, clip: new ReleaseClip(simulateBreakingPitch({ input })) });
+const make = (id: string, input: PitcherInput) => ({ id, input, clip: new ReleaseClip(simulateBreakingPitch({ input })) });
+const FINGER_IDS = ['thumb', 'index', 'middle', 'ring', 'pinky'] as const;
 /** The nine pitches, every grip style on every seam, and each style twisted to both ends of its range. */
 const clips = [
   ...PITCH_RECIPES.map((r) => make(r.id, { ...r.input, lefty: false })),
@@ -263,6 +264,64 @@ describe('Release choreography (skinned hand IK)', () => {
       }
     }
     expect(worst).toEqual({});
+  });
+
+  it('no swan neck, V-kinked middle joint or bent-back knuckle on a pad-gripping finger around the release', () => {
+    // joint angles are relative to the sculpted rest pose [MCP 20, PIP 30, DIP 18]
+    const bad: string[] = [];
+    const pose = clips[0].clip.createPose();
+    for (const { id, input, clip } of clips) {
+      const style = resolveGripStyle(input);
+      // the fork wedges the ball deep between two spread fingers: only the anatomical limits apply there
+      const pad = style !== 'split' && style !== 'deep';
+      for (let t = -2; t <= 3; t += 0.25) {
+        clip.sample(t, pose);
+        for (const f of ['index', 'middle'] as const) {
+          if (f === 'index' && style === 'spike') continue;
+          const [mcp, pip, dip] = pose.joints[f];
+          const at = `${id}/${f}@${t}: [${mcp.toFixed(1)}, ${pip.toFixed(1)}, ${dip.toFixed(1)}]`;
+          if (mcp < -32) bad.push(`${at} knuckle bent back past its range`);
+          if (dip < -20 || pip - dip > 65) bad.push(`${at} swan neck`);
+          if (pad && (mcp < -29 || pip > 36 || dip < -14 || pip - dip > 50)) bad.push(`${at} kinked`);
+        }
+      }
+    }
+    expect(bad).toEqual([]);
+  });
+
+  it('the thumb is not left jammed straight against its stops once it has let go', () => {
+    const bad: string[] = [];
+    for (const { id, clip } of clips) {
+      const [, mcp, ip] = clip.sample(2, clip.createPose()).joints.thumb;
+      // stops at -14 / -22 deg from the sculpted curve
+      if (mcp < -9 || ip < -14) bad.push(`${id}: ${mcp.toFixed(1)} / ${ip.toFixed(1)}`);
+    }
+    expect(bad).toEqual([]);
+  });
+
+  it('every joint moves smoothly through the release: no one-frame jump, no flick back and forth', () => {
+    const h = 0.25;
+    const bad: string[] = [];
+    for (const { id, clip } of clips) {
+      const q = Array.from({ length: 15 }, (_, i) => {
+        const p = clip.sample(-1.5 + i * h, clip.createPose());
+        return FINGER_IDS.map((f) => p.joints[f].slice());
+      });
+      for (let i = 1; i < q.length - 1; i++) {
+        const t = -1.5 + i * h;
+        FINGER_IDS.forEach((f, n) => {
+          for (let k = 0; k < 5; k++) {
+            // deg/ms on either side of the frame
+            const v0 = (q[i][n][k] - q[i - 1][n][k]) / h;
+            const v1 = (q[i + 1][n][k] - q[i][n][k]) / h;
+            const at = `${id}/${f}[${k}]@${t}: ${v0.toFixed(1)} -> ${v1.toFixed(1)} deg/ms`;
+            if (Math.abs(v1 - v0) > 32) bad.push(`${at} jump`);
+            if (v0 * v1 < 0 && Math.min(Math.abs(v0), Math.abs(v1)) > 4) bad.push(`${at} reversal`);
+          }
+        });
+      }
+    }
+    expect(bad).toEqual([]);
   });
 
   it('ball and joints move continuously through 0 ms and the spin axis is preserved', () => {

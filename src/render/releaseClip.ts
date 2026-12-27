@@ -344,9 +344,27 @@ export function fingerDistalSegment(id: FingerId, s: JointState, a: THREE.Vector
 
 const pA = new THREE.Vector3();
 const nA = new THREE.Vector3();
-const NRES = 13;
+const NRES = 16;
 /** Flesh between bone and skin (mm): [middle, distal] phalanx must stay this far off the ball */
 const FLESH = [8.5, 7.2];
+/**
+ * Comfortable range of [MCP, PIP, DIP] (deg, relative to the sculpted pose). Outside it the finger reads as bent
+ * backwards (swan neck, hyperextended thumb) or jack-knifed at the middle joint; the IK leaves it only as far as the
+ * contact really demands.
+ */
+const SOFT: Record<keyof typeof BOUNDS | 'folded', Array<[number, number]>> = {
+  finger: [[-16, 60], [-10, 28], [-14, 44]],
+  folded: [[-16, 60], [-10, 70], [-14, 44]],
+  spiked: [[-60, 66], [44, 55], [-14, 34]],
+  thumb: [[-24, 40], [-6, 50], [-10, 56]],
+};
+/**
+ * Weight of SOFT (per deg; 1 = 1 mm of contact error) while a finger presses on the ball, and once it has let go and
+ * no longer has to: the thumb, which the grip leaves at its stops, keeps more of its curve from the start.
+ */
+const SOFT_W = { finger: 0.05, thumb: 0.15, free: 0.3 };
+/** A finger that has let go keeps its flesh off the leather this much harder. */
+const FREE_FLESH_W = 3;
 let solvedCost = Infinity;
 /** Damped Gauss–Newton: pad on the target, pad normal into the ball, joints near a natural posture. */
 function solveFinger(
@@ -358,14 +376,20 @@ function solveFinger(
   init: JointState,
   iters: number,
   touch: Touch = 'pad',
+  ease = 0,
 ): JointState {
   const { p: local, n: localN } = CHAINS[id].touch[touch];
   const thumb = id === 'thumb';
   const onTip = touch === 'tip';
   const np = thumb ? 5 : 4;
   const bounds = thumb ? BOUNDS.thumb : onTip ? BOUNDS.spiked : BOUNDS.finger;
+  const soft = SOFT[thumb ? 'thumb' : onTip ? 'spiked' : prefer[1] > 30 ? 'folded' : 'finger'];
   const s = init.slice() as JointState;
-  const wn = thumb ? 0.005 : 0.004;                 // 1 rad of pad tilt ~ 4 mm of position error
+  // 1 rad of pad tilt ~ 4 mm of position error; a finger that has let go need not lie flat any more
+  const wn = (thumb ? 0.005 : 0.004) * (1 - 0.7 * ease);
+  const w0 = thumb ? SOFT_W.thumb : SOFT_W.finger;
+  const ws = w0 + (SOFT_W.free - w0) * ease;
+  const wf = 1 + (FREE_FLESH_W - 1) * ease;
   const residual = (q: JointState, r: number[]) => {
     fingerPoint(id, q, local, pA, nA, localN);
     r[0] = (pA.x - target.x) * 1000;
@@ -378,7 +402,9 @@ function solveFinger(
     // DIP follows PIP through the shared flexor tendon
     if (!thumb) r[8] = (q[2] - prefer[2] - 0.6 * (q[1] - prefer[1])) * 0.05;
     const g = boneGaps(id, q, centre, onTip);
-    for (let k = 0; k < 2; k++) r[11 + k] = Math.max(0, (onTip && k ? TIP_R * 1000 - 0.5 : FLESH[k]) - g[k] * 1000);
+    for (let k = 0; k < 2; k++) r[11 + k] = Math.max(0, (onTip && k ? TIP_R * 1000 - 0.5 : FLESH[k]) - g[k] * 1000) * wf;
+    // a joint bent backwards (or a middle joint jack-knifed) only as far as the contact really demands
+    for (let k = 0; k < 3; k++) r[13 + k] = Math.max(0, soft[k][0] - q[k], q[k] - soft[k][1]) * ws;
   };
   const r0 = new Array<number>(NRES).fill(0);
   const r1 = new Array<number>(NRES).fill(0);
@@ -562,8 +588,25 @@ const FOREARM = 0.25;
 const FINGER_SKIN = 0.0009;
 /** A finger that has let go glides this far off the leather while the ball is still in the hand. */
 const PEEL = 0.0012;
-/** Fastest return of a knuckle that made way for the ball (deg per STEP). */
-const RELAX = 5;
+/** A finger that let go relaxes its joints over EASE_MS, smoothed over a few frames so it never changes shape at once. */
+const EASE_MS = 3;
+const SMOOTH_PASSES = 2;
+/** A pad that let go is still carried along the seam, slowing over CARRY_MS, rather than stopping dead. */
+const CARRY_MS = 0.3;
+/** After 0 ms: the release velocity fades over COAST_MS, the hand relaxes into FOLLOW over FOLLOW_MS. */
+const COAST_MS = 0.35;
+const FOLLOW_MS = 2.8;
+/** The thumb has been free since about -1 ms: it is already on its way into the follow-through. */
+const THUMB_FOLLOW_MS = 1.8;
+/** Clearance for the departing ball is eased in over LEAD_MS ahead of need and given back over LAG_MS. */
+const LEAD_MS = 1.5;
+const LAG_MS = 3;
+/** A pad that let go is LIFT metres off the leather LIFT_MS after the release. */
+const LIFT = 0.0068;
+const LIFT_MS = 2.2;
+/** Bone-to-leather distance (m) a freed finger keeps: the flesh may give SQUASH while the ball rolls off it. */
+const BONE_MIN = 0.0064;
+const SQUASH = 0.0012;
 
 export class ReleaseClip {
   readonly axis = new THREE.Vector3();
@@ -718,11 +761,10 @@ export class ReleaseClip {
       const grips = !!this.n0[id];
       const flank = !grips && id === 'ring' && !!cradle;
       if (!grips && !flank) {
-        // the little finger folds in beside the ring finger
-        const ring = this.table.ring;
-        this.table[id] = ring.slice(0, AT_RELEASE + 1)
-          .map((s): JointState => [s[0] + 1, s[1] + 5, s[2] + 4, 4, 0]);
-        this.recoil(id);
+        // the little finger folds in beside the ring finger, and goes where it goes after the release
+        const beside = this.table.ring.map((s): JointState => [s[0] + 1, s[1] + 5, s[2] + 4, 4, 0]);
+        this.table[id] = beside.slice(0, AT_RELEASE + 1);
+        this.recoil(id, beside.slice(AT_RELEASE + 1));
         continue;
       }
       const touch: Touch = flank ? 'flank' : this.touch[id] ?? 'pad';
@@ -730,32 +772,43 @@ export class ReleaseClip {
         touch === 'tip' ? SPIKED : touch === 'edge' ? RINGED : grips && (id === 'ring' || id === 'pinky') ? [8, 14, 8, 0, 0] : NATURAL[id]
       ) as JointState;
       const row: JointState[] = new Array(AT_RELEASE + 1);
-      const prefer = natural.slice() as JointState;
-      let s = natural;
-      for (let i = AT_RELEASE; i >= 0; i--) {
+      let ease = 0;
+      const setup = (i: number) => {
         const t = GRIP_T + i * STEP;
-        const on = Math.min(t, this.rel[id]);
         if (flank) n.copy(sph(...cradle!));
-        else this.contactNormal(id, on, n);
+        // a pad that lets go does not stop dead on the seam: it is carried on a little as it peels away
+        else this.contactNormal(id, t <= this.rel[id] ? t : this.rel[id] + CARRY_MS * (1 - Math.exp((this.rel[id] - t) / CARRY_MS)), n);
         this.ballCentre(t, c);
         target.copy(c).addScaledVector(n, R - skin + (PEEL + skin) * smooth(0, 1.8, t - this.rel[id]));
-        // peak shear bends the last fingertip back against the seam
-        prefer[2] = natural[2] - (id === lastId ? 26 : 0) * smooth(-3.2, -0.4, t);
+        // a finger that has let go stops pressing: it no longer has to lie flat on the leather and eases its joints
+        ease = id === lastId ? 0 : smooth(0.6, EASE_MS, t - this.rel[id]);
+      };
+      let s = natural;
+      for (let i = AT_RELEASE; i >= 0; i--) {
+        setup(i);
         if (i === AT_RELEASE) {
           // several starting postures: the first solve must not end in a local minimum
           let best = Infinity;
           for (const [a, b, d] of [[0, 0, 0], [24, 26, 0], [-18, 34, -12], [30, -10, 14], [-20, 10, 24]]) {
             const seed: JointState = [natural[0] + a, natural[1] + b, natural[2], d, id === 'thumb' ? d : 0];
-            const r = solveFinger(id, target, n, c, prefer, seed, 30, touch);
+            const r = solveFinger(id, target, n, c, natural, seed, 30, touch, ease);
             if (solvedCost < best) {
               best = solvedCost;
               s = r;
             }
           }
         } else {
-          s = solveFinger(id, target, n, c, prefer, s, 7, touch);
+          s = solveFinger(id, target, n, c, natural, s, 7, touch, ease);
         }
         row[i] = s;
+      }
+      // a finger that has let go changes its shape over a few frames, never between two of them
+      const from = Math.max(1, Math.floor((this.rel[id] - GRIP_T) / STEP));
+      for (let pass = 0; id !== lastId && pass < SMOOTH_PASSES; pass++) {
+        const prev = row.map((q) => q.slice() as JointState);
+        for (let i = from; i < AT_RELEASE; i++) {
+          for (let k = 0; k < 5; k++) row[i][k] = (prev[i - 1][k] + 2 * prev[i][k] + prev[i + 1][k]) / 4;
+        }
       }
       this.table[id] = row;
       this.recoil(id);
@@ -763,15 +816,18 @@ export class ReleaseClip {
   }
 
   /**
-   * After 0 ms: carry on with the joint velocity of the release, relax into the follow-through, and yield
-   * just enough at the knuckle that the departing ball is never touched.
+   * After 0 ms: the joint velocity of the release dies away, the loaded fingers spring back into the relaxed
+   * follow-through, and the whole finger (never the knuckle alone, never past its anatomical range) eases off the
+   * departing ball just enough that it is never touched.
    */
-  private recoil(id: FingerId) {
+  private recoil(id: FingerId, follow?: JointState[]) {
     const row = this.table[id];
     const a = row[AT_RELEASE];
     const v = a.map((x, k) => clamp((x - row[AT_RELEASE - 1][k]) / STEP, -10, 10));
     const b = FOLLOW[id];
-    const open = id === 'thumb' ? 3 : 0;
+    const thumb = id === 'thumb';
+    // anatomical range of the free finger (a spiked finger unfolds from wherever the grip left it)
+    const lim = BOUNDS[thumb ? 'thumb' : 'finger'].map(([lo, hi], k) => [Math.min(lo, a[k]), Math.max(hi, a[k])]);
     const c = new THREE.Vector3();
     const skin = CHAINS[id].touch[this.touch[id] ?? 'pad'].p;
     const start = this.boneGaps(id, a, this.ballInHandSpace(0, c));
@@ -780,9 +836,11 @@ export class ReleaseClip {
     const ball: THREE.Vector3[] = [];
     for (let i = 1; i <= count; i++) {
       const t = i * STEP;
-      const u = smooth(0.2, 11, t);
-      base.push(a.map((x, k) => {
-        const coast = x + v[k] * t * Math.exp(-t / 0.9);
+      // the release velocity dies away without swinging back, while the hand relaxes into the follow-through
+      // a finger that was loaded springs back quickly; one that was only folded alongside drifts with the hand
+      const u = 1 - Math.exp(-((t / (thumb ? THUMB_FOLLOW_MS : this.n0[id] ? FOLLOW_MS : 2 * FOLLOW_MS)) ** 2));
+      base.push(follow ? (follow[i - 1].slice() as JointState) : a.map((x, k) => {
+        const coast = x + v[k] * COAST_MS * (1 - Math.exp(-t / COAST_MS));
         return coast + (b[k] - coast) * u;
       }) as JointState);
       ball.push(this.ballInHandSpace(t, new THREE.Vector3()));
@@ -794,30 +852,51 @@ export class ReleaseClip {
     };
     const pad0 = padGap(a, c);
     const grips = !!this.n0[id];
-    /** Smallest extra travel >= from (deg, sign = which way) that clears the ball at step i. */
-    const travel = (i: number, sign: number, from: number, pad: number) => {
+    const flesh = FLESH.map((x) => x / 1000);
+    const pose = (i: number, dir: number[], e: number, out: JointState) => {
+      for (let k = 0; k < 5; k++) out[k] = clamp(base[i][k] + dir[k] * e, lim[k][0], lim[k][1]);
+      return out;
+    };
+    /** Smallest travel >= from (deg along dir) that keeps the bones off the ball at step i. */
+    const travel = (i: number, dir: number[], from: number, pad: number) => {
       const t = (i + 1) * STEP;
-      for (let k = 0; k < 5; k++) probe[k] = base[i][k];
-      for (let e = from; e < 60; e += 0.5) {
-        probe[open] = base[i][open] + sign * e;
-        const g = this.boneGaps(id, probe, ball[i]);
-        const free = g.every((x, k) => x >= Math.min(start[k], 0.012) + 0.0009 * Math.min(t, 4));
-        if (free && (!grips || padGap(probe, ball[i]) >= pad)) return e;
+      for (let e = from; e < 60; e += 0.25) {
+        const g = this.boneGaps(id, pose(i, dir, e, probe), ball[i]);
+        // flesh may stay pressed only as far as it was at the release, and the ball keeps drawing away
+        const free = g.every((x, k) => x >= Math.max(BONE_MIN, Math.min(start[k], flesh[k]) - SQUASH) + 0.0009 * Math.min(t, 4));
+        if (free && (!grips || padGap(probe, ball[i]) >= Math.max(pad, LIFT * smooth(0, LIFT_MS, t)))) return e;
       }
       return 60;
     };
-    // straighten off the ball, or (folded fingers of a turned hand) tuck in under it: whichever is less
-    const plans = (grips ? [-1] : [-1, 1]).map((sign) => ({ sign, need: base.map((_, i) => travel(i, sign, 0, pad0)) }));
+    // straighten the whole finger off the ball, swing it out sideways, or (a folded finger of a turned hand)
+    // tuck it in underneath: whichever asks the least of the joints
+    const out = id === 'index' ? -1 : 1;
+    const dirs: number[][] = thumb
+      ? [[0, 0, 0, -1, 0], [0, 0, 0, 1, 0], [-0.4, -0.5, -0.6, -0.7, 0], [0, 0, 0, -0.7, 0.7]]
+      : [[-1, -0.5, -0.4, 0, 0], [-0.7, -0.35, -0.3, 0.6 * out, 0], [0, 0, 0, out, 0],
+        ...(grips ? [] : [[0.5, 1, 0.7, 0, 0], [0.4, 0.8, 0.6, 0.6 * out, 0]])];
     const sum = (x: number[]) => x.reduce((p, q) => p + q, 0);
-    const { sign, need } = plans.reduce((p, q) => (sum(q.need) < sum(p.need) ? q : p));
-    let gap = pad0;
-    let kept = 0;
-    for (let i = 0; i < count; i++) {
+    const plans = dirs.map((dir) => {
+      const need = base.map((_, i) => travel(i, dir, 0, pad0));
+      // a travel needed right after the release has to be covered at once: weigh it by the speed it takes
+      return { dir, need, cost: sum(need) + need.reduce((p, e, i) => Math.max(p, (e * LEAD_MS) / ((i + 1) * STEP)), 0) };
+    });
+    const { dir, need } = plans.reduce((p, q) => (q.cost < p.cost ? q : p));
+    // the travel is eased in from 0 ms and given back gradually: the finger leaves the ball, it does not jump
+    const plan = need.map((_, i) => {
+      const t = (i + 1) * STEP;
       let e = 0;
-      for (let j = 0; j < count; j++) e = Math.max(e, need[j] * (1 - smooth(0, 2.5, Math.abs(i - j) * STEP)));
-      // give the travel back gradually: once the ball is clear the knuckle relaxes, it does not snap
-      kept = travel(i, sign, Math.max(e, kept - RELAX), gap + 0.0001);
-      base[i][open] += sign * kept;
+      for (let j = 0; j < count; j++) {
+        const tj = (j + 1) * STEP;
+        const w = j >= i ? smooth(Math.max(0, tj - LEAD_MS), tj, t) : 1 - smooth(tj, tj + LAG_MS, t);
+        e = Math.max(e, need[j] * w);
+      }
+      return e;
+    });
+    let gap = pad0;
+    for (let i = 0; i < count; i++) {
+      const e = travel(i, dir, plan[i], gap + 0.0001);
+      pose(i, dir, e, base[i]);
       gap = padGap(base[i], ball[i]);
       row.push(base[i]);
     }
