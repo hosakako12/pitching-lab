@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
-  addThrow, arrivalHeight, commandSigmaDeg, courseLabelJa, launchError, MAX_THROWS, TARGET_BOUNDS, throwBullpenPitch,
-  type BullpenThrow,
+  addThrow, AIM_MODE_COPY, arrivalHeight, breakPreview, commandSigmaDeg, courseLabelJa, differsFromRecipe, gripNoteJa, HOP_SHARE,
+  insideSign, launchError, matchingRecipeId, MAX_THROWS, PREVIEW_BOX, previewBend, recipeDelta, recipeInput, TARGET_BOUNDS,
+  throwBullpenPitch, type BreakPreview, type BullpenThrow,
 } from './bullpen';
 import { BALL_RADIUS_M, STRIKE_ZONE } from './physics';
 import { PITCH_RECIPES, type PitcherInput } from './pitchModel';
@@ -167,8 +168,223 @@ describe('session', () => {
   });
 });
 
+describe('what the cursor means', () => {
+  it('inside is the arm side: the right of the screen for a right-hander, the left for a left-hander', () => {
+    // Statcast -x is the pitcher's right, which the bullpen lens shows on the right of the screen
+    expect(insideSign(false)).toBe(-1);
+    expect(insideSign(true)).toBe(1);
+    for (const lefty of [false, true]) {
+      expect(courseLabelJa(insideSign(lefty) * 0.16, 0.78, lefty)).toBe('内角');
+      expect(courseLabelJa(-insideSign(lefty) * 0.16, 0.78, lefty)).toBe('外角');
+    }
+  });
+
+  it('コース狙い names the cursor an aim and the distance a miss', () => {
+    const c = AIM_MODE_COPY.aim_zone;
+    expect(c.cursorJa).toBe('狙い');
+    expect(c.missJa(7)).toBe('狙いから 7 cm');
+  });
+
+  it('同じ投げ出し names the cursor where a four-seam would arrive, and the distance the break from it', () => {
+    const c = AIM_MODE_COPY.same_launch;
+    expect(c.cursorJa).toContain('直球');
+    expect(c.captionJa).toContain('直球');
+    expect(c.missJa(104)).toBe('直球の到達点から 104 cm 変化');
+    expect(c.missJa(104)).not.toContain('狙い');
+    // and that is what the cursor really is
+    const ff = throwBullpenPitch({ input: recipe('fourSeam'), aimMode: 'same_launch', targetX: 0.2, targetZ: 0.9 });
+    expect(ff.missCm).toBeLessThan(8);
+  });
+
+  it('each throw keeps the mode it was thrown in, so its read-out does not change with the switch', () => {
+    const t = throwBullpenPitch({ input: recipe('curveball'), aimMode: 'same_launch', ...heart });
+    expect(t.aimMode).toBe('same_launch');
+    expect(AIM_MODE_COPY[t.aimMode].missJa(Math.round(t.missCm))).toMatch(/^直球の到達点から \d+ cm 変化$/);
+  });
+
+  it('every mode explains itself in a line short enough for two lines on a phone', () => {
+    for (const c of Object.values(AIM_MODE_COPY)) {
+      expect(c.hintJa.length).toBeLessThanOrEqual(34);
+      expect(c.cursorJa.length).toBeLessThanOrEqual(7);
+    }
+  });
+});
+
 it('the cursor covers the zone and its chase area', () => {
   expect(TARGET_BOUNDS.x[1]).toBeGreaterThan(STRIKE_ZONE.halfWidth + 2 * BALL_RADIUS_M);
   expect(TARGET_BOUNDS.z[0]).toBeLessThan(STRIKE_ZONE.zBottom - 2 * BALL_RADIUS_M);
   expect(TARGET_BOUNDS.z[1]).toBeGreaterThan(STRIKE_ZONE.zTop + 2 * BALL_RADIUS_M);
+});
+
+describe('break preview', () => {
+  const preview = (id: string, aimMode: 'aim_zone' | 'same_launch', patch: Partial<PitcherInput> = {}, at = heart) =>
+    breakPreview({ input: recipe(id, patch), aimMode, ...at });
+
+  it.each([false, true])('コース狙い flows into the mitt, each pitch from its own side (lefty %s)', (lefty) => {
+    const arm = insideSign(lefty);
+    const [ff, sinker, sweeper, curve, split, change] = ['fourSeam', 'sinker', 'sweeper', 'curveball', 'splitter', 'changeup']
+      .map((id) => preview(id, 'aim_zone', { lefty }));
+    for (const p of [ff, sinker, sweeper, curve, split, change]) expect(p.to).toEqual([heart.targetX, heart.targetZ]);
+    // a four-seam: a short climb into the mitt
+    expect(ff.dz).toBeGreaterThan(0.04);
+    expect(ff.dz).toBeLessThan(0.2);
+    expect(Math.abs(ff.dx)).toBeLessThan(0.05);
+    // a sweeper: a wide sweep to the glove side
+    expect(-arm * sweeper.dx).toBeGreaterThan(0.4);
+    // a curve: a big drop, to the glove side
+    expect(curve.dz).toBeLessThan(-0.7);
+    expect(-arm * curve.dx).toBeGreaterThan(0.2);
+    // a sinker and a changeup: to the arm side and down; a splitter: down
+    for (const p of [sinker, change]) {
+      expect(arm * p.dx).toBeGreaterThan(0.1);
+      expect(p.dz).toBeLessThan(-0.1);
+    }
+    expect(split.dz).toBeLessThan(-0.2);
+    expect(Math.abs(split.dx)).toBeLessThan(Math.abs(split.dz) / 3);
+    // the tail is where the break started from: above the mitt for the drop, below it for the hop
+    expect(curve.from[1]).toBeGreaterThan(heart.targetZ);
+    expect(ff.from[1]).toBeLessThan(heart.targetZ);
+  });
+
+  it('同じ投げ出し flows from the mitt to the exact predicted arrival', () => {
+    for (const { id } of PITCH_RECIPES) {
+      for (const lefty of [false, true]) {
+        for (const at of [heart, { targetX: 0.3, targetZ: 1.1 }, { targetX: -0.3, targetZ: 0.4 }]) {
+          const p = preview(id, 'same_launch', { lefty }, at);
+          const t = throwBullpenPitch({ input: recipe(id, { lefty }), aimMode: 'same_launch', ...at });
+          expect(p.from).toEqual([at.targetX, at.targetZ]);
+          expect(p.landing[0]).toBeCloseTo(t.arrivalX, 9);
+          expect(p.landing[1]).toBeCloseTo(t.arrivalZ, 9);
+          if (!p.clipped) expect(p.to).toEqual(p.landing);
+        }
+      }
+    }
+  });
+
+  it('mirrors for a left-hander', () => {
+    for (const mode of ['aim_zone', 'same_launch'] as const) {
+      const r = preview('sweeper', mode);
+      const l = preview('sweeper', mode, { lefty: true });
+      expect(l.dx).toBeCloseTo(-r.dx, 6);
+      expect(l.dz).toBeCloseTo(r.dz, 6);
+      expect(l.bend[0]).toBeCloseTo(-r.bend[0], 6);
+    }
+  });
+
+  it('a change of grip, seam or twist moves the arrow', () => {
+    const moved = (a: BreakPreview, b: BreakPreview) => Math.hypot(a.dx - b.dx, a.dz - b.dz);
+    for (const mode of ['aim_zone', 'same_launch'] as const) {
+      const std = preview('fourSeam', mode);
+      const shallow = preview('fourSeam', mode, { gripStyle: 'shallow' });
+      const deep = preview('fourSeam', mode, { gripStyle: 'deep' });
+      // a shallow grip spins the ball faster and it rises more; a deep one sinks
+      expect(shallow.dz - std.dz).toBeGreaterThan(0.005);
+      expect(std.dz - deep.dz).toBeGreaterThan(0.04);
+      expect(moved(preview('sinker', mode, { seam: 'four' }), preview('sinker', mode))).toBeGreaterThan(0.03);
+      expect(moved(preview('curveball', mode, { psi: 100 }), preview('curveball', mode))).toBeGreaterThan(0.05);
+      expect(moved(preview('curveball', mode, { gripStyle: 'spike' }), preview('curveball', mode))).toBeGreaterThan(0.01);
+    }
+  });
+
+  it('stays in view: a long break is shortened along its own line and says so', () => {
+    for (const { id } of PITCH_RECIPES) {
+      for (const mode of ['aim_zone', 'same_launch'] as const) {
+        for (const [targetX, targetZ] of [[-0.42, 0.22], [0.42, 1.32], [0, 0.78], [-0.42, 1.32], [0.42, 0.22]]) {
+          const p = preview(id, mode, {}, { targetX, targetZ });
+          for (const [x, z] of [p.from, p.to]) {
+            expect(x).toBeGreaterThanOrEqual(PREVIEW_BOX.x[0] - 1e-9);
+            expect(x).toBeLessThanOrEqual(PREVIEW_BOX.x[1] + 1e-9);
+            expect(z).toBeGreaterThanOrEqual(PREVIEW_BOX.z[0] - 1e-9);
+            expect(z).toBeLessThanOrEqual(PREVIEW_BOX.z[1] + 1e-9);
+          }
+          const [rx, rz] = mode === 'aim_zone' ? [p.dx, p.dz] : [p.landing[0] - targetX, p.landing[1] - targetZ];
+          const real = Math.hypot(rx, rz);
+          const shown = Math.hypot(p.to[0] - p.from[0], p.to[1] - p.from[1]);
+          if (p.clipped) expect(shown).toBeLessThan(real);
+          else expect(shown).toBeCloseTo(real, 9);
+          if (shown > 0.01) expect(((p.to[0] - p.from[0]) * rx + (p.to[1] - p.from[1]) * rz) / (shown * real)).toBeCloseTo(1, 6);
+        }
+      }
+    }
+  });
+
+  it('bends upward, and a straight drop to the glove side', () => {
+    const [bx, bz] = previewBend([0, 1], [0.4, 1], false);
+    expect(bz).toBeGreaterThan(1);
+    expect(bx).toBeGreaterThan(0);
+    expect(bx).toBeLessThan(0.4);
+    // a right-hander's glove side is +x, a left-hander's -x
+    expect(previewBend([0, 1], [0, 0.5], false)[0]).toBeGreaterThan(0);
+    expect(previewBend([0, 1], [0, 0.5], true)[0]).toBeLessThan(0);
+    expect(previewBend([0.1, 0.5], [0.1, 0.5], false)).toEqual([0.1, 0.5]);
+  });
+
+  it('a four-seam hops by a quarter of its own rise in コース狙い, and not at all in 同じ投げ出し', () => {
+    const ff = recipe('fourSeam');
+    const aim = breakPreview({ input: ff, aimMode: 'aim_zone', ...heart });
+    const same = breakPreview({ input: ff, aimMode: 'same_launch', ...heart });
+    expect(HOP_SHARE).toBe(0.25);
+    expect(aim.dz - same.dz).toBeGreaterThan(0.08);
+    expect(aim.dx).toBeCloseTo(same.dx, 9);
+  });
+});
+
+describe('recipe and customisation', () => {
+  it('keeps the slot and the hand of the pitcher', () => {
+    expect(recipeInput('curveball', { alpha: 0, lefty: true })).toMatchObject({ alpha: 0, lefty: true, psi: 130 });
+    expect(recipeInput('nope', { alpha: 0, lefty: true })).toBeNull();
+    expect(differsFromRecipe(recipe('curveball', { alpha: -20, lefty: true }), 'curveball')).toBe(false);
+  });
+
+  it.each<[string, Partial<PitcherInput>]>([
+    ['grip', { gripStyle: 'shallow' }],
+    ['seam', { seam: 'two' }],
+    ['twist', { psi: 120 }],
+    ['wrist tilt', { tau: 10 }],
+    ['effort', { effort: 0.8 }],
+    ['grip pressure', { grip: 0.9 }],
+  ])('notices a change of %s', (_, patch) => {
+    expect(differsFromRecipe(recipe('curveball', patch), 'curveball')).toBe(true);
+  });
+
+  it('reads an omitted grip style as the one the seam implies', () => {
+    const noStyle: PitcherInput = { ...recipe('fourSeam'), gripStyle: undefined };
+    expect(differsFromRecipe(noStyle, 'fourSeam')).toBe(false);
+  });
+
+  it('finds the recipe a hand holds exactly', () => {
+    for (const { id } of PITCH_RECIPES) expect(matchingRecipeId(recipe(id, { alpha: 70, lefty: true }))).toBe(id);
+    expect(matchingRecipeId(recipe('curveball', { psi: 77 }))).toBeUndefined();
+  });
+
+  it("names a grip only when it is not the recipe's own", () => {
+    expect(gripNoteJa(recipe('fourSeam'), 'fourSeam')).toBeNull();
+    expect(gripNoteJa(recipe('fourSeam', { gripStyle: 'shallow' }), 'fourSeam')).toBe('浅め');
+    expect(gripNoteJa(recipe('fourSeam', { gripStyle: 'spike' }), 'fourSeam')).toBe('スパイク');
+    expect(gripNoteJa(recipe('sweeper', { gripStyle: 'standard' }), 'sweeper')).toBe('標準');
+  });
+
+  it('measures speed, spin and break against the recipe', () => {
+    const base = throwBullpenPitch({ input: recipe('fourSeam'), ...heart }).result;
+    const cur = throwBullpenPitch({ input: recipe('fourSeam', { gripStyle: 'deep' }), ...heart }).result;
+    const d = recipeDelta(cur, base, 'fourSeam');
+    expect(d).toMatchObject({ baseId: 'fourSeam', baseShortJa: '直球' });
+    expect(d.deltaKmh).toBe(Math.round(cur.release.kmh) - Math.round(base.release.kmh));
+    expect(d.deltaKmh).toBeLessThan(0);
+    expect(d.deltaRpm).toBeLessThan(-100);
+    expect(d.deltaIvbCm).toBeCloseTo(cur.ivbCm - base.ivbCm, 9);
+    expect(d.deltaIvbCm).toBeLessThan(-3);
+    expect(d.deltaHbCm).toBeCloseTo(cur.hbCm - base.hbCm, 9);
+    expect(recipeDelta(base, base, 'fourSeam')).toMatchObject({ deltaKmh: 0, deltaRpm: 0, deltaHbCm: 0, deltaIvbCm: 0 });
+  });
+
+  it('a throw remembers its recipe and its grip', () => {
+    const plain = throwBullpenPitch({ input: recipe('fourSeam'), ...heart, baseRecipeId: 'fourSeam' });
+    const shallow = throwBullpenPitch({ input: recipe('fourSeam', { gripStyle: 'shallow' }), ...heart, baseRecipeId: 'fourSeam' });
+    const seam = throwBullpenPitch({ input: recipe('fourSeam', { seam: 'two' }), ...heart, baseRecipeId: 'fourSeam' });
+    expect(plain).toMatchObject({ baseRecipeId: 'fourSeam', custom: false, gripJa: null });
+    expect(shallow).toMatchObject({ custom: true, gripJa: '浅め' });
+    expect(seam).toMatchObject({ custom: true, gripJa: null });
+    expect(throwBullpenPitch({ input: recipe('fourSeam'), ...heart })).toMatchObject({ baseRecipeId: null, custom: false, gripJa: null });
+  });
 });

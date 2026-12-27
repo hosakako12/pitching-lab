@@ -151,7 +151,8 @@ describe('one take', () => {
       expect(sec, name).toBeGreaterThan(1.1);
       expect(sec, name).toBeLessThan(1.7);
     }
-  });
+    // tens of thousands of expectations: past the default 5 s when the whole suite runs in parallel
+  }, 30000);
 
   it('the mitt gives about 12 cm and comes to rest', () => {
     let peak = 0;

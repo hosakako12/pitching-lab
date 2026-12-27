@@ -214,22 +214,73 @@ button:focus-visible, [tabindex='0']:focus-visible, input:focus-visible {
 .canvas-root.aim, .canvas-root.aim:active { cursor: crosshair; }
 .canvas-root.aim:focus-visible { outline-offset: -3px; }
 .angles .switch.main { font-weight: 600; text-decoration-color: var(--seam); }
+/* the caption names what the spot is (aim, or where a four-seam would arrive); its ring is the crosshair in the view */
+.course em { display: flex; align-items: center; gap: 5px; margin-bottom: 5px; font-style: normal; font-size: 11px; color: var(--t2); }
+.course em::before { content: ''; flex: none; width: 7px; height: 7px; border: 1.5px solid var(--t1); border-radius: 50%; }
 .course span { display: block; font-size: 22px; font-weight: 300; line-height: 1.1; }
-.course em { display: block; margin-top: 6px; font-style: normal; font-size: 11px; color: var(--t2); }
-.log { top: 82px; left: max(20px, var(--safe-l)); list-style: none; font-size: 11px; line-height: 17px; color: var(--t2); font-variant-numeric: tabular-nums; }
+/* aim mode: a segmented switch, the active half filled */
+.angles .seg { display: flex; padding: 2px; margin-left: 10px; border-radius: 18px; background: rgba(255, 255, 255, 0.08); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08); }
+.angles .seg button { padding: 7px 12px; border-radius: 16px; font-size: 12.5px; line-height: 16px; color: var(--t2); transition: background 0.2s, color 0.2s; }
+.angles .seg button.on { background: var(--t1); color: #0a0a0b; font-weight: 600; }
+/* key to the numbered rings in the view */
+.log {
+  top: 82px;
+  left: max(20px, var(--safe-l));
+  list-style: none;
+  font-size: 11px;
+  line-height: 17px;
+  color: var(--t2);
+  font-variant-numeric: tabular-nums;
+}
 .log li { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
 .log li:first-child { color: var(--t1); }
-.log i { width: 5px; height: 5px; border-radius: 50%; }
-.log b { font-weight: 600; color: var(--t1); min-width: 1ch; }
+.log i { flex: none; width: 8px; height: 8px; border: 2px solid; border-radius: 50%; }
+.log b { font-weight: 600; color: var(--t1); min-width: 2ch; text-align: right; }
 .log.right { left: auto; right: 16px; }
-/* on a phone only the pitches that fit above the zone; the numbers in the view keep all six */
-.log .brk, .log li:nth-child(n + 5) { display: none; }
+.log .brk { display: none; }
+/* the grip a pitch was thrown with, when it is not its recipe's: #1 標準 against #2 浅め */
+.log .grip-tag { padding: 0 4px; border-radius: 4px; font-size: 0.9em; line-height: 1.4; color: var(--t1); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.28); }
+.log .grip-tag.plain { color: var(--t2); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14); }
+/* the pitch on hand against its recipe, on the line of its speed: nothing moves when it comes and goes */
+.top p .vs { display: inline-flex; align-items: baseline; gap: 6px; margin-left: 2px; padding-left: 10px; border-left: 1px solid var(--line); font-size: 12px; pointer-events: auto; }
+.top p .vs em { font-style: normal; font-size: 11px; color: var(--t2); }
+.top p .vs small { margin: 0 0 0 1px; font-size: 9.5px; }
+.top p .vs .nil { color: var(--t3); }
+.top p .vs .rpm { display: none; }
+.vs .back {
+  position: relative;
+  align-self: center;
+  padding: 0 7px;
+  border-radius: 9px;
+  font-size: 11px;
+  line-height: 17px;
+  color: var(--t1);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.3);
+}
+/* the finger needs more than the pill */
+.vs .back::after { content: ''; position: absolute; inset: -12px -6px; }
+.pitches button.base { color: var(--t1); }
+.pitches button.base::after { content: '改'; margin-left: 3px; font-size: 10px; color: var(--seam); vertical-align: 1px; }
 .timeline.bullpen { display: flex; align-items: center; gap: 12px; padding-left: var(--gutter); }
 .result { flex: 1; min-width: 0; }
 /* two lines whatever happened: aiming must not be disturbed by a view that changes size */
 .result p { display: flex; flex-wrap: wrap; align-content: flex-start; column-gap: 10px; min-height: 3em; font-size: 12.5px; line-height: 1.5; color: var(--t2); font-variant-numeric: tabular-nums; }
 .result b { font-weight: 500; color: var(--t1); }
 .result p > * { white-space: nowrap; }
+.result p > .hint { white-space: normal; }
+.result .tag {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 0 6px;
+  border-radius: 8px;
+  font-style: normal;
+  font-size: 10.5px;
+  line-height: 16px;
+  font-weight: 600;
+  color: #0a0a0b;
+  background: var(--t1);
+  vertical-align: 1px;
+}
 .tools { display: flex; gap: 18px; }
 .bullpen .throw { padding: 15px 24px; border-radius: 26px; font-size: 15px; }
 
@@ -436,7 +487,9 @@ input[type='range']::-moz-range-thumb { width: 20px; height: 20px; border: 0; bo
   .options button { padding: 7px 0; }
   .power { gap: 2px; }
   .power input[type='range'] { height: 30px; }
-  .log { display: none; }
+  /* the key stays, in one short column beside the zone */
+  .log { top: 70px; font-size: 10.5px; line-height: 15px; }
+  .log .slot { display: none; }
 }
 /* the smallest upright phones: one line, so the zone keeps the height */
 @media (max-height: 600px) and (orientation: portrait) {
@@ -446,6 +499,8 @@ input[type='range']::-moz-range-thumb { width: 20px; height: 20px; border: 0; bo
   .aiming dl > div { display: flex; align-items: baseline; gap: 3px; }
   .aiming dd { min-width: 0; margin: 0; font-size: 15px; }
   .aiming dd small { display: none; }
+  .log { top: 62px; }
+  .log .kmh, .log li:nth-child(n + 5) { display: none; }
 }
 @media (max-width: 374px) {
   :root { --gutter: 16px; }
@@ -459,6 +514,16 @@ input[type='range']::-moz-range-thumb { width: 20px; height: 20px; border: 0; bo
   .result p { min-height: 4.5em; }
   .course span { font-size: 16px; }
   .segment button { font-size: 12px; }
+  .angles .seg { margin-left: 6px; }
+  .angles .seg button { padding-inline: 8px; font-size: 11.5px; }
+  .angles button { padding-inline: 8px; }
+  .top p .vs .std { display: none; }
+}
+/* upright phones: the key stays a narrow column, well clear of the caption at the glove; the delta strip takes the place of rpm */
+@media (max-width: 479px) and (orientation: portrait) {
+  .log li { gap: 5px; }
+  .log .slot { display: none; }
+  .top p:has(.vs) > .rpm { display: none; }
 }
 
 /* ---------- a sheet of its own on a wide window ---------- */
@@ -517,7 +582,7 @@ input[type='range']::-moz-range-thumb { width: 20px; height: 20px; border: 0; bo
   .log { top: 104px; left: 28px; font-size: 12px; line-height: 20px; }
   .log.right { right: 28px; }
   .log .brk { display: inline; }
-  .log li:nth-child(n + 5) { display: flex; }
+  .top p .vs .rpm { display: inline; }
   .course span { font-size: 26px; }
   /* room for every pitch at once: nothing to scroll with a mouse */
   .pitches { flex-wrap: wrap; overflow: visible; mask-image: none; padding-block: 10px; }

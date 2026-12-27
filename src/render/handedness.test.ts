@@ -17,7 +17,8 @@ describe('a left-hander is the mirror image of a right-hander', () => {
         expect(throwIt(input, true).text, `${r.id}/${g.id}`).toEqual(throwIt(input, false).text);
       }
     }
-  });
+    // 126 full flights: close to the default 5 s when the whole suite runs in parallel
+  }, 30000);
 
   it('names the side the ball really goes to', () => {
     const by = (id: string) => PITCH_RECIPES.find((r) => r.id === id)!.input;

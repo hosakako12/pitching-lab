@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { ScatterChart, SlidersHorizontal } from 'lucide-react';
 import { ArmAngleControl } from './components/ArmAngleControl';
-import { BullpenAim, BullpenBar, BullpenLog } from './components/BullpenPanels';
+import { BullpenAim, BullpenBar, BullpenLog, RecipeDeltaStrip } from './components/BullpenPanels';
 import { centreActive } from './components/centreActive';
 import { signed } from './components/format';
 import { GripStyleSelector } from './components/GripStyleSelector';
@@ -90,7 +90,8 @@ export default function App() {
               <h1>{cur.pitchLabelJa}</h1>
               <p>
                 {cur.release.kmh.toFixed(0)}<small>km/h</small>
-                {Math.round(cur.release.rpm)}<small>rpm</small>
+                <span className="rpm">{Math.round(cur.release.rpm)}<small>rpm</small></span>
+                {bullpen && <RecipeDeltaStrip />}
               </p>
             </div>
             <nav>
@@ -170,11 +171,15 @@ export default function App() {
                   </button>
                 ))
               : bullpen
-                ? AIM_MODES.map(([id, l]) => (
-                    <button key={id} type="button" className={s.bullpenAimMode === id ? 'on' : ''} aria-pressed={s.bullpenAimMode === id} onClick={() => s.setBullpenAimMode(id)}>
-                      {l}
-                    </button>
-                  ))
+                ? (
+                    <div className="seg" role="group" aria-label="狙い方">
+                      {AIM_MODES.map(([id, l]) => (
+                        <button key={id} type="button" className={s.bullpenAimMode === id ? 'on' : ''} aria-pressed={s.bullpenAimMode === id} onClick={() => s.setBullpenAimMode(id)}>
+                          {l}
+                        </button>
+                      ))}
+                    </div>
+                  )
                 : FLIGHT_VIEWS.map(([id, l]) => (
                     <button key={id} type="button" className={s.cameraView === id ? 'on' : ''} onClick={() => s.setCameraView(id)}>
                       {l}
@@ -203,7 +208,15 @@ export default function App() {
 
           <div className="pitches" ref={strip} role="group" aria-label="球種">
             {PITCH_RECIPES.map((r) => (
-              <button key={r.id} type="button" className={r.id === active ? 'on' : ''} aria-pressed={r.id === active} onClick={() => s.applyRecipe(r.id)}>
+              <button
+                key={r.id}
+                type="button"
+                // with no recipe held exactly, the one the setup was built from is marked as changed
+                className={r.id === active ? 'on' : !active && r.id === s.baseRecipeId ? 'base' : ''}
+                aria-pressed={r.id === active}
+                aria-label={!active && r.id === s.baseRecipeId ? `${r.nameJa}（変更あり）` : undefined}
+                onClick={() => s.applyRecipe(r.id)}
+              >
                 {r.nameJa}
               </button>
             ))}

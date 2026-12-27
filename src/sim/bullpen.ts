@@ -1,7 +1,11 @@
 import { BALL_RADIUS_M, RESTITUTION, STRIKE_ZONE } from './physics';
 import {
+  GRIP_STYLES,
+  PITCH_RECIPES,
+  resolveGripStyle,
   simulateBreakingPitch,
   type CompareMode,
+  type PitchRecipePreset,
   type PitcherBaseProfile,
   type PitcherInput,
   type PitchSimulationResult,
@@ -32,7 +36,7 @@ export const arrivalHeight = (plateZ: number) =>
  */
 export function courseLabelJa(x: number, z: number, lefty: boolean): string {
   if (z < BALL_RADIUS_M) return '低めワンバウンド';
-  const armSide = lefty ? x : -x;
+  const armSide = insideSign(lefty) * x;
   const side = armSide > 0 ? '内角' : '外角';
   // the same rule as the call: a ball that touches the zone is in it
   const wide = Math.abs(x) > HW + BALL_RADIUS_M;
@@ -45,6 +49,28 @@ export function courseLabelJa(x: number, z: number, lefty: boolean): string {
   if (Math.abs(x) <= HW / 3) return row ? `真ん中${row}` : 'ど真ん中';
   return side + row;
 }
+
+/**
+ * Side of the plate (Statcast x sign) that is inside for the batter the labels assume: the pitcher's arm side.
+ * Statcast +x is the catcher's right, the pitcher's left.
+ */
+export const insideSign = (lefty: boolean): 1 | -1 => (lefty ? 1 : -1);
+
+/** What the cursor means in each aim mode, and how the distance from it to the arrival is read. */
+export const AIM_MODE_COPY: Record<CompareMode, { cursorJa: string; captionJa: string; hintJa: string; missJa: (cm: number) => string }> = {
+  aim_zone: {
+    cursorJa: '狙い',
+    captionJa: '狙いコース',
+    hintJa: 'ミットを動かして「投げる」。変化を逆算してミットに投げ込む',
+    missJa: (cm) => `狙いから ${cm} cm`,
+  },
+  same_launch: {
+    cursorJa: '直球ならここ',
+    captionJa: '直球の到達点',
+    hintJa: 'ミット＝同じ角度で投げた直球の到達点。変化球はそこから曲がる',
+    missJa: (cm) => `直球の到達点から ${cm} cm 変化`,
+  },
+};
 
 export type PitchCallJa = 'ストライク' | 'ボール' | 'ワンバウンド';
 
@@ -86,6 +112,11 @@ export interface BullpenThrow {
   /** Against the previous pitch; null for the first one. Speeds are compared as displayed, in whole km/h. */
   deltaKmh: number | null;
   deltaSpreadCm: number | null;
+  /** Recipe the pitch was built from, and whether the hand changed it (grip, seam, twist, effort, pressure) */
+  baseRecipeId: string | null;
+  custom: boolean;
+  /** Short name of the grip when it is not the recipe's own */
+  gripJa: string | null;
 }
 
 export function throwBullpenPitch(params: {
@@ -99,8 +130,11 @@ export function throwBullpenPitch(params: {
   scatter?: boolean;
   seed?: number;
   prev?: BullpenThrow | null;
+  /** Recipe the setup was built from */
+  baseRecipeId?: string | null;
 }): BullpenThrow {
   const { input, profile, aimMode = 'aim_zone', disableSsw, scatter = false, seed = 1, prev = null } = params;
+  const baseRecipeId = params.baseRecipeId ?? null;
   const targetX = clamp(params.targetX, ...TARGET_BOUNDS.x);
   const targetZ = clamp(params.targetZ, ...TARGET_BOUNDS.z);
   const result = simulateBreakingPitch({
@@ -130,9 +164,207 @@ export function throwBullpenPitch(params: {
     missCm: Math.hypot(arrivalX - targetX, arrivalZ - targetZ) * 100,
     deltaKmh: prev && Math.round(result.release.kmh) - Math.round(prev.result.release.kmh),
     deltaSpreadCm: prev && Math.hypot(arrivalX - prev.arrivalX, arrivalZ - prev.arrivalZ) * 100,
+    baseRecipeId,
+    custom: baseRecipeId !== null && differsFromRecipe(input, baseRecipeId),
+    gripJa: baseRecipeId === null ? null : gripNoteJa(input, baseRecipeId),
   };
 }
 
 /** Session history, newest first. */
 export const addThrow = (throws: BullpenThrow[], next: BullpenThrow): BullpenThrow[] =>
   [next, ...throws].slice(0, MAX_THROWS);
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The recipe a pitch was built from, and what the hand has changed since
+// ---------------------------------------------------------------------------------------------------------------------
+
+export const findRecipe = (id: string): PitchRecipePreset | undefined => PITCH_RECIPES.find((r) => r.id === id);
+
+/** A recipe thrown by this pitcher: the arm slot and the throwing hand belong to the pitcher, not to the pitch. */
+export function recipeInput(id: string, pitcher: Pick<PitcherInput, 'alpha' | 'lefty'>): PitcherInput | null {
+  const r = findRecipe(id);
+  return r ? { ...r.input, alpha: pitcher.alpha, lefty: pitcher.lefty } : null;
+}
+
+/** Whether the hand holds, turns or drives the ball unlike the recipe: grip, seam, twist, effort or grip pressure. */
+export function differsFromRecipe(input: PitcherInput, id: string): boolean {
+  const r = findRecipe(id)?.input;
+  if (!r) return false;
+  return r.psi !== input.psi || r.tau !== input.tau || r.seam !== input.seam || r.effort !== input.effort ||
+    r.grip !== input.grip || resolveGripStyle(r) !== resolveGripStyle(input);
+}
+
+/** The recipe the hand holds exactly, whatever the slot and the hand. */
+export const matchingRecipeId = (input: PitcherInput): string | undefined =>
+  PITCH_RECIPES.find((r) => !differsFromRecipe(input, r.id))?.id;
+
+/** Short name of the grip when it is not the recipe's own (浅め, 深め, スパイク, 挟み, OK, 3本), else null. */
+export function gripNoteJa(input: PitcherInput, id: string): string | null {
+  const r = findRecipe(id)?.input;
+  const own = resolveGripStyle(input);
+  return r && resolveGripStyle(r) !== own ? GRIP_STYLES[own].shortJa : null;
+}
+
+/** The customised pitch against its recipe, thrown from the same slot with the same hand at the same spot. */
+export interface RecipeDelta {
+  baseId: string;
+  /** e.g. 'カーブ' */
+  baseShortJa: string;
+  /** compared as displayed, in whole km/h and rpm */
+  deltaKmh: number;
+  deltaRpm: number;
+  /** arm side positive, like hbCm */
+  deltaHbCm: number;
+  deltaIvbCm: number;
+}
+
+export function recipeDelta(current: PitchSimulationResult, base: PitchSimulationResult, baseId: string): RecipeDelta {
+  return {
+    baseId,
+    baseShortJa: findRecipe(baseId)?.shortJa ?? '',
+    deltaKmh: Math.round(current.release.kmh) - Math.round(base.release.kmh),
+    deltaRpm: Math.round(current.release.rpm) - Math.round(base.release.rpm),
+    deltaHbCm: current.hbCm - base.hbCm,
+    deltaIvbCm: current.ivbCm - base.ivbCm,
+  };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Break preview: the arrow on the plate that shows where the pitch goes before it is thrown
+// ---------------------------------------------------------------------------------------------------------------------
+
+/** Part of the plate's plane the bullpen lens always shows (Statcast m): the arrow is shortened to stay inside it. */
+export const PREVIEW_BOX: Record<'x' | 'z', [number, number]> = {
+  x: [TARGET_BOUNDS.x[0] - 0.13, TARGET_BOUNDS.x[1] + 0.13],
+  z: [0.02, TARGET_BOUNDS.z[1] + 0.13],
+};
+
+type P2 = [number, number];
+
+/**
+ * Share of a four-seam's own rise a batter reads as hop. In コース狙い the arrow starts where the pitch would have gone
+ * on a fastball line with this much less lift, so a four-seam shows a short climb into the mitt (more with a shallow
+ * grip, less with a deep one) and every other pitch keeps its break against the four-seam.
+ */
+export const HOP_SHARE = 0.25;
+
+/** Rise of the reference four-seam of 同じ投げ出し (same slot and hand), m. */
+const riseCache = new Map<string, number>();
+function fourSeamRiseM(input: PitcherInput, profile: PitcherBaseProfile | undefined, disableSsw = false): number {
+  const key = [input.alpha, input.lefty, profile?.vmax, profile?.rpm0, disableSsw].join();
+  let rise = riseCache.get(key);
+  if (rise === undefined) {
+    const ff: PitcherInput = { alpha: input.alpha, psi: 10, tau: 0, seam: 'four', effort: 1, grip: 0.7, lefty: input.lefty };
+    rise = simulateBreakingPitch({ input: ff, profile, compareMode: 'same_launch', disableSsw }).ivbCm / 100;
+    if (riseCache.size > 64) riseCache.clear();
+    riseCache.set(key, rise);
+  }
+  return rise;
+}
+
+export interface BreakPreview {
+  aimMode: CompareMode;
+  /** Tail, bend (control point of a quadratic curve) and head of the arrow on the plate (Statcast x, z) */
+  from: P2;
+  bend: P2;
+  to: P2;
+  /**
+   * Break the arrow shows, before any shortening (m, +x the catcher's right, +z up): against a four-seam launched the
+   * same way from the same slot and hand; in コース狙い plus the hop (HOP_SHARE of that four-seam's rise).
+   */
+  dx: number;
+  dz: number;
+  /** Where the ball is caught: the end of the arrow in 同じ投げ出し, the mitt in コース狙い */
+  landing: P2;
+  /** The arrow was shortened to stay in view: its far end is not the real one */
+  clipped: boolean;
+}
+
+/** Scale (0..1] that keeps `base + s * d` inside the box. */
+function fit(base: P2, d: P2): number {
+  let k = 1;
+  ([['x', 0], ['z', 1]] as const).forEach(([axis, i]) => {
+    const [lo, hi] = PREVIEW_BOX[axis];
+    const end = base[i] + d[i];
+    if (end < lo && d[i] < 0) k = Math.min(k, (lo - base[i]) / d[i]);
+    if (end > hi && d[i] > 0) k = Math.min(k, (hi - base[i]) / d[i]);
+  });
+  return clamp(k, 0, 1);
+}
+
+/** Whether the quadratic curve from `a` pulled by `b` to `c` stays inside the preview box. */
+function curveInView(a: P2, b: P2, c: P2): boolean {
+  for (let i = 1; i < 16; i++) {
+    const t = i / 16;
+    const x = (1 - t) ** 2 * a[0] + 2 * t * (1 - t) * b[0] + t * t * c[0];
+    const z = (1 - t) ** 2 * a[1] + 2 * t * (1 - t) * b[1] + t * t * c[1];
+    if (x < PREVIEW_BOX.x[0] || x > PREVIEW_BOX.x[1] || z < PREVIEW_BOX.z[0] || z > PREVIEW_BOX.z[1]) return false;
+  }
+  return true;
+}
+
+/**
+ * The curve between two points: it leaves the tail off the straight line and hooks into the head late, the way a
+ * breaking ball holds its line and then goes. It bows upward (a vertical drop bows to the glove side), less where a
+ * full bow would leave the view.
+ */
+export function previewBend(from: P2, to: P2, lefty: boolean): P2 {
+  const cx = to[0] - from[0];
+  const cz = to[1] - from[1];
+  const len = Math.hypot(cx, cz);
+  if (len < 1e-6) return [from[0], from[1]];
+  let nx = -cz / len;
+  let nz = cx / len;
+  if (nz < 0 || (Math.abs(nz) < 1e-9 && nx * insideSign(lefty) > 0)) {
+    nx = -nx;
+    nz = -nz;
+  }
+  let bend: P2 = [from[0] + cx * 0.35, from[1] + cz * 0.35];
+  for (const bow of [0.28, 0.2, 0.12, 0.06]) {
+    const b: P2 = [from[0] + cx * 0.35 + nx * bow * len, from[1] + cz * 0.35 + nz * bow * len];
+    if (curveInView(from, b, to)) {
+      bend = b;
+      break;
+    }
+  }
+  return bend;
+}
+
+/**
+ * Where the pitch on hand would go, drawn before it is thrown. Its break is measured exactly as 同じ投げ出し throws it:
+ * against a four-seam launched the same way from the same arm slot and hand, so speed, spin, seam and grip all count.
+ * - コース狙い: the arrow flows into the mitt from where the same launch would have gone without the break.
+ * - 同じ投げ出し: the arrow flows from the mitt (a four-seam's arrival) to the predicted arrival.
+ */
+export function breakPreview(params: {
+  input: PitcherInput;
+  profile?: PitcherBaseProfile;
+  aimMode: CompareMode;
+  targetX: number;
+  targetZ: number;
+  disableSsw?: boolean;
+}): BreakPreview {
+  const { input, profile, aimMode, disableSsw } = params;
+  const tx = clamp(params.targetX, ...TARGET_BOUNDS.x);
+  const tz = clamp(params.targetZ, ...TARGET_BOUNDS.z);
+  const r = simulateBreakingPitch({ input, profile, compareMode: 'same_launch', targetX: tx, targetZ: tz, disableSsw });
+  const dx = r.plateX - tx;
+  const dz = r.plateZ - tz + (aimMode === 'aim_zone' ? HOP_SHARE * fourSeamRiseM(input, profile, disableSsw) : 0);
+  let from: P2;
+  let to: P2;
+  let landing: P2;
+  let k: number;
+  if (aimMode === 'same_launch') {
+    landing = [r.plateX, arrivalHeight(r.plateZ)];
+    const d: P2 = [landing[0] - tx, landing[1] - tz];
+    k = fit([tx, tz], d);
+    from = [tx, tz];
+    to = k < 1 ? [tx + d[0] * k, tz + d[1] * k] : [landing[0], landing[1]];
+  } else {
+    landing = [tx, tz];
+    k = fit([tx, tz], [-dx, -dz]);
+    from = [tx - dx * k, tz - dz * k];
+    to = [tx, tz];
+  }
+  return { aimMode, from, bend: previewBend(from, to, input.lefty), to, dx, dz, landing, clipped: k < 1 - 1e-9 };
+}

@@ -29,4 +29,6 @@ const contentSecurityPolicy = (): Plugin => ({
 export default defineConfig({
   base: './',
   plugins: [react(), contentSecurityPolicy()],
+  // one page that needs three.js from the first frame: splitting it would only add a request (about 1 MB minified)
+  build: { chunkSizeWarningLimit: 1200 },
 })

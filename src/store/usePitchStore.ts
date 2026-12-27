@@ -12,7 +12,10 @@ import {
   type PitcherInput,
   type SeamGripId,
 } from '../sim/pitchModel';
-import { addThrow, TARGET_BOUNDS, TARGET_HOME, throwBullpenPitch, type BullpenThrow } from '../sim/bullpen';
+import {
+  addThrow, breakPreview, differsFromRecipe, matchingRecipeId, recipeDelta, recipeInput, TARGET_BOUNDS, TARGET_HOME,
+  throwBullpenPitch, type BreakPreview, type BullpenThrow, type RecipeDelta,
+} from '../sim/bullpen';
 import { bounded, mergeInput, mergeProfile, TARGET_LIMITS } from '../sim/sanitize';
 
 export type CameraView = 'pitcher' | 'release' | 'bullpen' | 'catcher' | 'side' | 'batter';
@@ -54,10 +57,14 @@ interface PitchStoreState {
   bullpenThrows: BullpenThrow[];
   /** The target of the views not on screen: aiming in the bullpen leaves the framing of the other views alone */
   parkedTarget: [number, number];
+  /** The recipe the current setup was built from: what grip, seam, twist and power are compared against */
+  baseRecipeId: string;
 
   // Actions
   setInputPartial: (patch: Partial<PitcherInput>, triggerThrow?: boolean) => void;
   applyRecipe: (recipeId: string) => void;
+  /** Back to the recipe the setup was built from, keeping the arm slot and the hand */
+  resetToBaseRecipe: () => void;
   setSeam: (seam: SeamGripId) => void;
   setGripStyle: (gripStyle: GripStyleId) => void;
   toggleLefty: () => void;
@@ -171,10 +178,13 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
   bullpenScatter: false,
   bullpenThrows: [],
   parkedTarget: TARGET_HOME,
+  baseRecipeId: PITCH_RECIPES[0].id,
 
   setInputPartial: (patch, triggerThrow = false) => {
     const s = get();
     const nextInput = mergeInput(s.input, patch);
+    // a hand that lands exactly on another recipe has built that pitch: compare with it from now on
+    const baseRecipeId = differsFromRecipe(nextInput, s.baseRecipeId) ? matchingRecipeId(nextInput) ?? s.baseRecipeId : s.baseRecipeId;
     const nextRes = computeResult(
       nextInput,
       s.profile,
@@ -190,6 +200,7 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
     set({
       input: nextInput,
       currentResult: nextRes,
+      baseRecipeId,
       hasInteractedWrist,
       // in the bullpen a new setup waits for the throw button
       ...(triggerThrow && s.cameraView !== 'bullpen'
@@ -227,11 +238,17 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
       input: nextInput,
       currentResult: nextRes,
       referencePitch: nextRef,
+      baseRecipeId: recipe.id,
       ...(s.cameraView === 'bullpen'
         ? {}
         : { throwId: s.throwId + 1, history: [nextRes, ...s.history].slice(0, 24) }),
       ...retime(s, nextRes),
     });
+  },
+
+  resetToBaseRecipe: () => {
+    const s = get();
+    if (differsFromRecipe(s.input, s.baseRecipeId)) s.applyRecipe(s.baseRecipeId);
   },
 
   setSeam: (seam) => {
@@ -460,6 +477,7 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
       scatter: s.bullpenScatter,
       seed: Math.floor(Math.random() * 2 ** 32),
       prev: s.bullpenThrows[0],
+      baseRecipeId: s.baseRecipeId,
     });
     set({
       bullpenThrows: addThrow(s.bullpenThrows, thrown),
@@ -468,3 +486,65 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
   },
   clearBullpenThrows: () => set({ bullpenThrows: [] }),
 }));
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Derived views of the store. Each keeps its last answer, so a React selector gets the same object back until
+// something it depends on changes, and the 3-D view can ask every frame for free.
+// ---------------------------------------------------------------------------------------------------------------------
+
+type Derived = Pick<
+  PitchStoreState,
+  'input' | 'profile' | 'cameraView' | 'compareMode' | 'bullpenAimMode' | 'targetX' | 'targetZ' | 'disableSswPreview' |
+  'baseRecipeId' | 'currentResult'
+>;
+
+/** One remembered answer per question. */
+function memo<T>(): (key: string, make: () => T) => T {
+  let last: { key: string; value: T } | null = null;
+  return (key, make) => {
+    if (last?.key !== key) last = { key, value: make() };
+    return last.value;
+  };
+}
+
+/** The recipe as this pitcher throws it (same arm slot and hand), or null when the hand holds it unchanged. */
+const baseInput = (s: Derived): PitcherInput | null =>
+  differsFromRecipe(s.input, s.baseRecipeId) ? recipeInput(s.baseRecipeId, s.input) : null;
+
+const baseMemo = memo<PitchSimulationResult | null>();
+/** The recipe the setup was built from, thrown in the same mode at the same spot; null when it is the recipe. */
+export function selectBaseResult(s: Derived): PitchSimulationResult | null {
+  const input = baseInput(s);
+  const mode = launchMode(s);
+  return baseMemo(JSON.stringify([input, s.profile, mode, s.targetX, s.targetZ, s.disableSswPreview]), () =>
+    input && computeResult(input, s.profile, mode, s.targetX, s.targetZ, s.disableSswPreview, null));
+}
+
+let lastDelta: { cur: PitchSimulationResult; base: PitchSimulationResult | null; value: RecipeDelta | null } | null = null;
+/** Speed, spin and break of the customised pitch against its recipe; null when it is the recipe. */
+export function selectRecipeDelta(s: Derived): RecipeDelta | null {
+  const base = selectBaseResult(s);
+  if (lastDelta?.cur !== s.currentResult || lastDelta.base !== base) {
+    lastDelta = { cur: s.currentResult, base, value: base && recipeDelta(s.currentResult, base, s.baseRecipeId) };
+  }
+  return lastDelta.value;
+}
+
+const previewMemo = memo<BreakPreview>();
+const ghostMemo = memo<BreakPreview | null>();
+const previewKey = (s: Derived, input: PitcherInput) =>
+  JSON.stringify([input, s.profile, s.bullpenAimMode, s.targetX, s.targetZ, s.disableSswPreview]);
+const previewOf = (s: Derived, input: PitcherInput) =>
+  breakPreview({
+    input, profile: s.profile, aimMode: s.bullpenAimMode, targetX: s.targetX, targetZ: s.targetZ, disableSsw: s.disableSswPreview,
+  });
+
+/** The break-preview arrow of the pitch on hand in the bullpen. */
+export const selectBreakPreview = (s: Derived): BreakPreview =>
+  previewMemo(previewKey(s, s.input), () => previewOf(s, s.input));
+
+/** The same arrow for the unchanged recipe, drawn faintly beside it; null when the setup is the recipe. */
+export function selectGhostPreview(s: Derived): BreakPreview | null {
+  const input = baseInput(s);
+  return ghostMemo(input ? previewKey(s, input) : '', () => input && previewOf(s, input));
+}

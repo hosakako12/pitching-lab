@@ -1,12 +1,17 @@
 import React, { useEffect, useRef } from 'react';
 import * as THREE from 'three';
 import { stadiumAudio } from '../audio/pitchAudio';
-import { arrivalHeight, MAX_THROWS, TARGET_HOME, type BullpenThrow } from '../sim/bullpen';
+import {
+  AIM_MODE_COPY, arrivalHeight, insideSign, MAX_THROWS, TARGET_HOME, type BreakPreview, type BullpenThrow,
+} from '../sim/bullpen';
 import { BALL_RADIUS_M, sampleAtTime, STRIKE_ZONE, Y_PLATE } from '../sim/physics';
 import type { PitchSimulationResult } from '../sim/pitchModel';
-import { usePitchStore } from '../store/usePitchStore';
+import { selectBreakPreview, selectGhostPreview, usePitchStore } from '../store/usePitchStore';
 import { createBaseball } from './baseballMesh';
-import { bullpenLandmarks, fitBullpenShot, flightWarp, releaseArc, screenFlight, type BullpenShot } from './bullpenView';
+import {
+  bullpenBandPx, bullpenLandmarks, captionOffset, fitBullpenShot, flightWarp, placeLabels, screenFlight, traceArrow,
+  type ArrowTrace, type BullpenShot, type LabelBox, type ScreenPoint,
+} from './bullpenView';
 import { mittRecoil } from './cameraRig';
 import { Hairlines, loadMitt, loop } from './catcherStage';
 import { GlNotice } from './GlNotice';
@@ -17,13 +22,13 @@ import { createBackdrop, createSoftboxEnvironment, createStudioPost } from './st
 
 const s = THREE.MathUtils.smoothstep;
 const N = 90;
-/** Seconds the caught ball stays in the glove before the next one is ready at the hand. */
+/** Seconds the caught ball stays in the glove before the next one is ready. */
 const HOLD = 1.5;
-/** Sizes on screen (CSS px): least ball radius, numbered marker radius, distance and height of its number. */
+/** Sizes on screen (CSS px): least ball radius, numbered marker radius, gap from ring to number, font of the number. */
 const BALL_PX = 4.5;
 const MARK_PX = 5;
-const LABEL_AT_PX = 15;
-const LABEL_PX = 17;
+const LABEL_GAP_PX = 2;
+const LABEL_FONT_PX = 12;
 /** A finger that starts this close to the glove (CSS px) carries it along; elsewhere the glove jumps to the finger. */
 const GRAB_PX = 44;
 const TAP_PX = 6;
@@ -34,25 +39,82 @@ const KEYS: Record<string, [number, number]> = { ArrowLeft: [1, 0], ArrowRight: 
 const hop = (p: THREE.Vector3) => p.setY(arrivalHeight(p.y));
 const path = (points: THREE.Vector3[]) => points.map(hop);
 
-/** Numbered ring where a pitch arrived. Every number of a session sits in its own direction, so they never pile up. */
+/** Canvas px per CSS px of a tag, and its fixed canvas: a texture never changes size once it is on the GPU. */
+const TAG_K = 3;
+const TAG_W = 256;
+const TAG_H = 64;
+
+/** A line of text that keeps its size on screen. */
+class Tag {
+  readonly sprite: THREE.Sprite;
+  private readonly canvas = document.createElement('canvas');
+  private readonly texture: THREE.CanvasTexture;
+  private text = '';
+  /** width of the text (CSS px) */
+  width = 0;
+
+  private readonly font: number;
+  private readonly weight: number;
+  private readonly color: string;
+
+  constructor(font: number, weight = 600, color = '#f4f4f2') {
+    this.font = font;
+    this.weight = weight;
+    this.color = color;
+    this.canvas.width = TAG_W;
+    this.canvas.height = TAG_H;
+    this.texture = new THREE.CanvasTexture(this.canvas);
+    this.texture.colorSpace = THREE.SRGBColorSpace;
+    this.sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.texture, transparent: true, depthTest: false, depthWrite: false }));
+    this.sprite.renderOrder = 13;
+  }
+  set(text: string) {
+    if (text === this.text) return;
+    this.text = text;
+    const g = this.canvas.getContext('2d');
+    if (!g) return;
+    g.clearRect(0, 0, TAG_W, TAG_H);
+    g.font = `${this.weight} ${this.font * TAG_K}px -apple-system, "Hiragino Sans", sans-serif`;
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.lineWidth = 2.6 * TAG_K;
+    g.lineJoin = 'round';
+    g.strokeStyle = 'rgba(8, 9, 10, 0.85)';
+    g.strokeText(text, TAG_W / 2, TAG_H / 2 + TAG_K);
+    g.fillStyle = this.color;
+    g.fillText(text, TAG_W / 2, TAG_H / 2 + TAG_K);
+    this.width = g.measureText(text).width / TAG_K;
+    this.texture.needsUpdate = true;
+  }
+  /** `px` = metres per CSS px where the tag stands */
+  scale(px: number) {
+    this.sprite.scale.set((TAG_W / TAG_K) * px, (TAG_H / TAG_K) * px, 1);
+  }
+  box(at: ScreenPoint): LabelBox {
+    return { x: at.x, y: at.y, w: this.width + 4, h: this.font + 2 };
+  }
+  dispose() {
+    this.sprite.material.dispose();
+    this.texture.dispose();
+  }
+}
+
+/** Numbered ring where a pitch arrived; its number sits wherever the others leave room. */
 class Marker {
   readonly ring = new THREE.Mesh(
     new THREE.RingGeometry(0.72, 1, 40),
     new THREE.MeshBasicMaterial({ transparent: true, depthTest: false, depthWrite: false, side: THREE.DoubleSide }),
   );
-  readonly label: THREE.Sprite;
-  private readonly canvas = document.createElement('canvas');
-  private readonly texture: THREE.CanvasTexture;
-  private angle = 0;
+  readonly tag = new Tag(LABEL_FONT_PX);
+  /** from the ring to the centre of its number (CSS px, y up) */
+  offset: ScreenPoint = { x: 0, y: LABEL_FONT_PX };
 
   constructor() {
-    this.canvas.width = this.canvas.height = 64;
-    this.texture = new THREE.CanvasTexture(this.canvas);
-    this.texture.colorSpace = THREE.SRGBColorSpace;
-    this.label = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.texture, transparent: true, depthTest: false, depthWrite: false }));
     this.ring.renderOrder = 12;
-    this.label.renderOrder = 13;
     this.show(false);
+  }
+  get label() {
+    return this.tag.sprite;
   }
   show(on: boolean) {
     this.ring.visible = this.label.visible = on;
@@ -61,35 +123,209 @@ class Marker {
     this.ring.position.set(t.arrivalX, t.arrivalZ, -Y_PLATE);
     this.ring.material.color.set(t.result.pitchColor);
     this.ring.material.opacity = this.label.material.opacity = opacity;
-    this.angle = Math.PI / 3 - ((t.n - 1) % MAX_THROWS) * (Math.PI / 3);
-    const g = this.canvas.getContext('2d');
-    if (!g) return;
-    g.clearRect(0, 0, 64, 64);
-    g.font = '600 40px -apple-system, "Hiragino Sans", sans-serif';
-    g.textAlign = 'center';
-    g.textBaseline = 'middle';
-    g.lineWidth = 9;
-    g.lineJoin = 'round';
-    g.strokeStyle = 'rgba(8, 9, 10, 0.85)';
-    g.strokeText(String(t.n), 32, 34);
-    g.fillStyle = '#f4f4f2';
-    g.fillText(String(t.n), 32, 34);
-    this.texture.needsUpdate = true;
+    this.tag.set(String(t.n));
   }
-  /** `px` = metres per CSS px at the plate */
+  /** `px` = metres per CSS px at the plate. The screen's right is the world's -x. */
   update(px: number, camera: THREE.Camera, scale: number) {
     this.ring.scale.setScalar(MARK_PX * px * scale);
     this.ring.quaternion.copy(camera.quaternion);
     this.label.position.copy(this.ring.position);
-    this.label.position.x -= Math.cos(this.angle) * LABEL_AT_PX * px;
-    this.label.position.y += Math.sin(this.angle) * LABEL_AT_PX * px;
-    this.label.scale.setScalar(LABEL_PX * px);
+    this.label.position.x -= this.offset.x * px;
+    this.label.position.y += this.offset.y * px;
+    this.tag.scale(px);
   }
   dispose() {
     this.ring.geometry.dispose();
     this.ring.material.dispose();
-    this.label.material.dispose();
-    this.texture.dispose();
+    this.tag.dispose();
+  }
+}
+
+/** Points along the shaft of a preview arrow, and around its tail dot. */
+const SHAFT_N = 28;
+const DOT_N = 14;
+/** Seconds for the arrow to follow a change of pitch, grip or slider (about 140 ms to settle). */
+const ARROW_TAU = 0.045;
+
+/** One flat arrow on the plate: a curved shaft, a head and a dot at the tail, rebuilt in place every frame. */
+class ArrowMesh {
+  readonly mesh: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>;
+  private readonly pos = new Float32Array((2 * SHAFT_N + 3 + DOT_N + 1) * 3);
+  private readonly fade = new Float32Array(2 * SHAFT_N + 3 + DOT_N + 1);
+  private readonly posAttr: THREE.BufferAttribute;
+  private readonly fadeAttr: THREE.BufferAttribute;
+
+  constructor(color: THREE.ColorRepresentation, order: number) {
+    const idx: number[] = [];
+    for (let i = 0; i < SHAFT_N - 1; i++) idx.push(2 * i, 2 * i + 1, 2 * i + 2, 2 * i + 1, 2 * i + 3, 2 * i + 2);
+    const head = 2 * SHAFT_N;
+    idx.push(head, head + 1, head + 2);
+    const dot = head + 3;
+    for (let i = 0; i < DOT_N; i++) idx.push(dot, dot + 1 + i, dot + 1 + ((i + 1) % DOT_N));
+    const g = new THREE.BufferGeometry();
+    this.posAttr = new THREE.BufferAttribute(this.pos, 3).setUsage(THREE.DynamicDrawUsage);
+    this.fadeAttr = new THREE.BufferAttribute(this.fade, 1).setUsage(THREE.DynamicDrawUsage);
+    g.setAttribute('position', this.posAttr);
+    g.setAttribute('fade', this.fadeAttr);
+    g.setIndex(idx);
+    const m = new THREE.ShaderMaterial({
+      transparent: true, depthTest: false, depthWrite: false, side: THREE.DoubleSide,
+      uniforms: { uC: { value: new THREE.Color(color) }, uA: { value: 1 } },
+      vertexShader: /* glsl */ `
+        attribute float fade; varying float vF;
+        void main(){ vF = fade; gl_Position = projectionMatrix*modelViewMatrix*vec4(position,1.); }`,
+      fragmentShader: /* glsl */ `
+        uniform vec3 uC; uniform float uA; varying float vF;
+        void main(){ gl_FragColor = vec4(uC, uA*vF); }`,
+    });
+    this.mesh = new THREE.Mesh(g, m);
+    this.mesh.frustumCulled = false;
+    this.mesh.renderOrder = order;
+    this.mesh.visible = false;
+  }
+
+  private put(i: number, x: number, z: number, fade: number) {
+    this.pos[3 * i] = x;
+    this.pos[3 * i + 1] = z;
+    this.pos[3 * i + 2] = -Y_PLATE;
+    this.fade[i] = fade;
+  }
+
+  /**
+   * `shaft` = x, z pairs from tail to the base of the head; sizes in metres on the plate. A shortened arrow fades out
+   * toward its tail and has no dot there: its real start is out of view.
+   */
+  build(shaft: Float32Array, t: ArrowTrace, size: { half: number; head: number; headHalf: number; dot: number }, faded: boolean) {
+    for (let i = 0; i < SHAFT_N; i++) {
+      const a = Math.max(0, i - 1);
+      const b = Math.min(SHAFT_N - 1, i + 1);
+      let nx = -(shaft[2 * b + 1] - shaft[2 * a + 1]);
+      let nz = shaft[2 * b] - shaft[2 * a];
+      const l = Math.hypot(nx, nz) || 1;
+      nx /= l;
+      nz /= l;
+      const u = i / (SHAFT_N - 1);
+      // tapered at the tail, full at the head
+      const w = size.half * (0.55 + 0.45 * u);
+      const f = faded ? s(u, 0, 0.7) : 0.7 + 0.3 * u;
+      this.put(2 * i, shaft[2 * i] + nx * w, shaft[2 * i + 1] + nz * w, f);
+      this.put(2 * i + 1, shaft[2 * i] - nx * w, shaft[2 * i + 1] - nz * w, f);
+    }
+    const head = 2 * SHAFT_N;
+    const bx = t.tipX - t.dirX * size.head;
+    const bz = t.tipZ - t.dirZ * size.head;
+    this.put(head, t.tipX, t.tipZ, 1);
+    this.put(head + 1, bx - t.dirZ * size.headHalf, bz + t.dirX * size.headHalf, 1);
+    this.put(head + 2, bx + t.dirZ * size.headHalf, bz - t.dirX * size.headHalf, 1);
+    const dot = head + 3;
+    const r = faded ? 0 : size.dot;
+    this.put(dot, shaft[0], shaft[1], 0.9);
+    for (let i = 0; i < DOT_N; i++) {
+      const a = (i / DOT_N) * 2 * Math.PI;
+      this.put(dot + 1 + i, shaft[0] + r * Math.cos(a), shaft[1] + r * Math.sin(a), 0.9);
+    }
+    this.posAttr.needsUpdate = true;
+    this.fadeAttr.needsUpdate = true;
+  }
+
+  dispose() {
+    this.mesh.geometry.dispose();
+    this.mesh.material.dispose();
+  }
+}
+
+/** The lerped shape of a preview arrow: tail, bend and head relative to the cursor (m). */
+type ArrowRel = [number, number, number, number, number, number];
+const relOf = (p: BreakPreview, tx: number, tz: number, out: ArrowRel): ArrowRel => {
+  out[0] = p.from[0] - tx;
+  out[1] = p.from[1] - tz;
+  out[2] = p.bend[0] - tx;
+  out[3] = p.bend[1] - tz;
+  out[4] = p.to[0] - tx;
+  out[5] = p.to[1] - tz;
+  return out;
+};
+
+/** A preview arrow with its dark edge, following its goal smoothly. */
+class BreakArrow {
+  readonly halo: ArrowMesh | null;
+  readonly core: ArrowMesh;
+  readonly rel: ArrowRel = [0, 0, 0, 0, 0, 0];
+  private readonly goal: ArrowRel = [0, 0, 0, 0, 0, 0];
+  private readonly shaft = new Float32Array(SHAFT_N * 2);
+  private readonly from: [number, number] = [0, 0];
+  private readonly bend: [number, number] = [0, 0];
+  private readonly to: [number, number] = [0, 0];
+  readonly trace: ArrowTrace = { visible: false, tipX: 0, tipZ: 0, dirX: 0, dirZ: 1, length: 0 };
+  /** shown share, 0..1 */
+  shown = 0;
+  fresh = true;
+  clipped = false;
+
+  constructor(color: THREE.ColorRepresentation, order: number, halo: boolean) {
+    this.core = new ArrowMesh(color, order);
+    this.halo = halo ? new ArrowMesh('#08090a', order - 1) : null;
+  }
+  get meshes() {
+    return this.halo ? [this.halo.mesh, this.core.mesh] : [this.core.mesh];
+  }
+  /** Moves toward `p` (k = share of the way this frame); `null` fades it out where it is. */
+  follow(p: BreakPreview | null, tx: number, tz: number, k: number, fadeK: number, on: boolean) {
+    if (p) {
+      relOf(p, tx, tz, this.goal);
+      for (let i = 0; i < 6; i++) this.rel[i] = this.fresh ? this.goal[i] : this.rel[i] + (this.goal[i] - this.rel[i]) * k;
+      this.fresh = false;
+      this.clipped = p.clipped;
+    }
+    this.shown += ((p && on ? 1 : 0) - this.shown) * fadeK;
+    if (!p && this.shown < 0.01) this.fresh = true;
+  }
+  /** Lays the arrow out at the cursor; `px` = metres per CSS px at the plate. */
+  draw(
+    tx: number, tz: number, px: number, gaps: { startGap: number; endGap: number },
+    look: { width: number; head: number; headHalf: number; dot: number; alpha: number; haloAlpha: number },
+  ) {
+    const r = this.rel;
+    this.from[0] = tx + r[0];
+    this.from[1] = tz + r[1];
+    this.bend[0] = tx + r[2];
+    this.bend[1] = tz + r[3];
+    this.to[0] = tx + r[4];
+    this.to[1] = tz + r[5];
+    const g = this.gaps;
+    g.startGap = gaps.startGap;
+    g.endGap = gaps.endGap;
+    g.head = look.head * px;
+    g.least = 4 * px;
+    const t = traceArrow(this.from, this.bend, this.to, g, this.shaft, this.trace);
+    const on = t.visible && this.shown > 0.01;
+    this.core.mesh.visible = on;
+    if (this.halo) this.halo.mesh.visible = on;
+    if (!on) return;
+    const size = this.size;
+    size.half = (look.width / 2) * px;
+    size.head = look.head * px;
+    size.headHalf = look.headHalf * px;
+    size.dot = look.dot * px;
+    this.core.build(this.shaft, t, size, this.clipped);
+    this.core.mesh.material.uniforms.uA.value = look.alpha * this.shown;
+    if (this.halo) {
+      const edge = 1.6 * px;
+      const h = this.haloSize;
+      h.half = size.half + edge;
+      h.head = size.head + edge * 1.6;
+      h.headHalf = size.headHalf + edge * 1.6;
+      h.dot = size.dot + edge;
+      this.halo.build(this.shaft, t, h, this.clipped);
+      this.halo.mesh.material.uniforms.uA.value = look.haloAlpha * this.shown;
+    }
+  }
+  private readonly gaps = { startGap: 0, endGap: 0, head: 0, least: 0 };
+  private readonly size = { half: 0, head: 0, headHalf: 0, dot: 0 };
+  private readonly haloSize = { half: 0, head: 0, headHalf: 0, dot: 0 };
+  dispose() {
+    this.core.dispose();
+    this.halo?.dispose();
   }
 }
 
@@ -126,15 +362,9 @@ export const BullpenCanvas3D: React.FC = () => {
     const spot = new THREE.SpotLight('#fff0df', 11, 7, 0.24, 1, 2);
     scene.add(key, spot, spot.target);
 
-    // --- floor, plate, strike zone
+    // --- plate and strike zone: nothing else on the ground
     const v3 = (x: number, y: number, z = -Y_PLATE) => new THREE.Vector3(x, y, z);
     const { halfWidth: hw, zBottom: z0, zTop: z1 } = STRIKE_ZONE;
-    const ticks = new Hairlines(1, '#aab4bf');
-    ticks.set(Array.from({ length: 17 }, (_, i) => i + 1).flatMap((y) => {
-      const w = y % 5 === 0 ? 0.42 : 0.13;
-      return [v3(-w, 0, -y), v3(w, 0, -y)];
-    }));
-    ticks.alpha(0.24);
     const plate = new Hairlines(1.4, '#eef1f4');
     plate.set(loop([v3(-hw, 0), v3(hw, 0), v3(hw, 0, -hw), v3(0, 0, 0), v3(-hw, 0, -hw)]));
     plate.alpha(0.6);
@@ -149,39 +379,51 @@ export const BullpenCanvas3D: React.FC = () => {
     }));
     cells.alpha(0.2);
 
-    // --- the hand: every arm slot as a faint arc, the current one as a ring that holds the next ball
-    const slots = new Hairlines(1, '#aab4bf');
-    slots.alpha(0.3);
-    const origin = new Hairlines(1.3, '#ff5a3c');
+    // --- which side is inside for the batter, beside the plate
+    const SIDE_X = hw + 0.15;
+    const SIDE_Y = 0.07;
+    const inside = new Tag(11, 500, 'rgba(244, 244, 242, 0.62)');
+    const outside = new Tag(11, 500, 'rgba(244, 244, 242, 0.62)');
+    inside.set('内角');
+    outside.set('外角');
+
+    // --- the cursor: crosshair in the pocket, with what it stands for
     const circle = (r: number, n = 40) =>
       loop(Array.from({ length: n }, (_, i) => v3(r * Math.cos((i / n) * 2 * Math.PI), r * Math.sin((i / n) * 2 * Math.PI), 0)));
-    origin.set(circle(0.062));
-
-    // --- the cursor: crosshair in the pocket
     const cursor = new Hairlines(1.4, '#ffffff', false);
     cursor.set([
       ...circle(0.052),
       ...[[1, 0], [-1, 0], [0, 1], [0, -1]].flatMap(([x, y]) => [v3(x * 0.03, y * 0.03, 0), v3(x * 0.082, y * 0.082, 0)]),
     ]);
     cursor.mesh.renderOrder = 10;
+    const caption = new Tag(11, 600);
+
+    // --- the break preview: where the pitch on hand goes, and faintly where its recipe would go
+    const arrow = new BreakArrow('#ffffff', 9, true);
+    const ghost = new BreakArrow('#c9ced6', 7, false);
+    /** dashed ring where the pitch is predicted to arrive in 同じ投げ出し */
+    const landing = new Hairlines(1.6, '#ffffff', false);
+    landing.set(circle(1, 24).filter((_, i) => i % 4 < 2));
+    landing.mesh.renderOrder = 9;
+    landing.alpha(0);
+    let arrowColor = '';
+    const ARROW_LOOK = { width: 3, head: 13, headHalf: 7, dot: 3.5, alpha: 0.95, haloAlpha: 0.5 };
+    const GHOST_LOOK = { width: 1.8, head: 10, headHalf: 5.5, dot: 2.5, alpha: 0.4, haloAlpha: 0 };
+    /** radius of the predicted-arrival ring (CSS px) and of the cursor ring (m) */
+    const LANDING_PX = 8;
+    const CURSOR_R = 0.052;
+    const arrowGaps = { startGap: 0, endGap: 0 };
 
     // --- the pitches of the session: newest first
     const trails = Array.from({ length: MAX_THROWS }, () => new Ribbon(N, '#ff5a3c', 0));
-    const ghost = new Ribbon(N, '#c9d6e2', 0);
-    for (const r of [...trails, ghost]) {
+    for (const r of trails) {
       r.mesh.material.uniforms.uFlat.value = 0.55;
       r.mesh.visible = false;
     }
     const marks = Array.from({ length: MAX_THROWS }, () => new Marker());
-    const spinless = new THREE.Mesh(
-      new THREE.RingGeometry(0.034, 0.0369, 48),
-      new THREE.MeshBasicMaterial({ color: '#c9d6e2', transparent: true, depthTest: false, depthWrite: false, side: THREE.DoubleSide }),
-    );
-    spinless.renderOrder = 11;
-    const link = new Hairlines(1.6, '#ffffff', false);
-    link.mesh.renderOrder = 11;
     scene.add(
-      ticks.mesh, plate.mesh, zone.mesh, cells.mesh, slots.mesh, origin.mesh, cursor.mesh, link.mesh, spinless, ghost.mesh,
+      plate.mesh, zone.mesh, cells.mesh, cursor.mesh, inside.sprite, outside.sprite, caption.sprite, landing.mesh,
+      ...ghost.meshes, ...arrow.meshes,
       ...trails.map((r) => r.mesh), ...marks.flatMap((m) => [m.ring, m.label]),
     );
 
@@ -196,15 +438,18 @@ export const BullpenCanvas3D: React.FC = () => {
       if (!disposed) mitt.add(o);
     }).catch(() => el.setAttribute('data-error', 'ミットのモデルを読み込めませんでした'));
     const ball = createBaseball(BALL_RADIUS_M, createContactUniforms());
+    ball.group.visible = false;
     scene.add(ball.group);
     ball.ready.catch(() => el.setAttribute('data-error', 'ボールのモデルを読み込めませんでした'));
 
     const post = createStudioPost(renderer, scene, camera, 0.16);
     let viewHeight = 1;
+    let viewWidth = 1;
     const resize = () => {
       const w = Math.max(1, el.clientWidth);
       const h = Math.max(1, el.clientHeight);
       viewHeight = h;
+      viewWidth = w;
       camera.aspect = w / h;
       renderer.setSize(w, h);
       post.resize(w, h, dpr);
@@ -287,16 +532,44 @@ export const BullpenCanvas3D: React.FC = () => {
     let spinFor: PitchSimulationResult | null = null;
     let omega = 0;
     let turn = 0;
-    let ready = 1;
     const axis = new THREE.Vector3(1, 0, 0);
     const q0 = new THREE.Quaternion();
-    const release = new THREE.Vector3();
     const goal = new THREE.Vector3();
     const glove = new THREE.Vector3(TARGET_HOME[0], TARGET_HOME[1], -Y_PLATE);
-    let arcFor: boolean | null = null;
     let shot!: BullpenShot;
     let shotFor = '';
+    /** the hand, cursor and mode the numbers were last laid out around */
+    let layoutFor = '';
     const cam: BullpenShot = { pos: new THREE.Vector3(), look: new THREE.Vector3(), fov: 0 };
+
+    // --- numbers of the markers: laid out once per framing, on the screen the lens settles on
+    const settled = new THREE.PerspectiveCamera(10, 1, 0.5, 140);
+    const onScreen = (p: THREE.Vector3): ScreenPoint => {
+      const q = p.clone().project(settled);
+      return { x: (q.x * viewWidth) / 2, y: (q.y * viewHeight) / 2 };
+    };
+    /** where the caption sits around the cursor (CSS px, y up): clear of the top of the reach and of the arrow */
+    let captionAt: ScreenPoint = { x: 0, y: 34 };
+    const layout = (throws: BullpenThrow[], lefty: boolean, tx: number, tz: number) => {
+      settled.aspect = camera.aspect;
+      settled.fov = shot.fov;
+      settled.position.copy(shot.pos);
+      settled.lookAt(shot.look);
+      settled.updateProjectionMatrix();
+      settled.updateMatrixWorld();
+      const sx = insideSign(lefty) * SIDE_X;
+      const glovePt = onScreen(v3(tx, tz));
+      const avoid = [
+        inside.box(onScreen(v3(sx, SIDE_Y))), outside.box(onScreen(v3(-sx, SIDE_Y))),
+        caption.box({ x: glovePt.x + captionAt.x, y: glovePt.y + captionAt.y }),
+      ];
+      const offsets = placeLabels(
+        throws.map((t) => onScreen(v3(t.arrivalX, t.arrivalZ))),
+        (i) => marks[i].tag.box({ x: 0, y: 0 }),
+        { gap: LABEL_GAP_PX, ring: MARK_PX * 1.25, avoid, bounds: bullpenBandPx(viewWidth, viewHeight) },
+      );
+      offsets.forEach((o, i) => (marks[i].offset = o));
+    };
 
     const list = (throws: BullpenThrow[]) => {
       listed = throws;
@@ -308,22 +581,10 @@ export const BullpenCanvas3D: React.FC = () => {
         const p = path(resample(t.result.trajectory, N));
         r.update((k, _, out) => out.copy(p[k]));
         r.mesh.material.uniforms.uC.value.set(t.result.pitchColor);
-        r.mesh.material.uniforms.uA.value = i === 0 ? 1.5 : 0.62 - 0.07 * i;
+        r.mesh.material.uniforms.uA.value = i === 0 ? 1.5 : 0.55 - 0.07 * i;
         r.mesh.material.uniforms.uHead.value = 1;
         marks[i].set(t, i === 0 ? 1 : 0.85 - 0.07 * i);
       });
-      const top = throws[0];
-      ghost.mesh.visible = spinless.visible = !!top;
-      link.alpha(top ? 0.8 : 0);
-      if (!top) return;
-      const g = path(resample(top.result.noSpinTrajectory, N));
-      ghost.update((k, _, out) => out.copy(g[k]));
-      const from = v3(top.result.ghostPlateX, arrivalHeight(top.result.ghostPlateZ));
-      const to = v3(top.arrivalX, top.arrivalZ);
-      spinless.position.copy(from);
-      // from the rim of the spinless ring to the arrival
-      const d = to.clone().sub(from);
-      link.set(d.length() > 0.05 ? [from.clone().addScaledVector(d.normalize(), 0.037), to] : [from, to]);
     };
 
     let raf = 0;
@@ -335,8 +596,10 @@ export const BullpenCanvas3D: React.FC = () => {
       if (gl.lost()) return;
       const st = usePitchStore.getState();
       const res = st.currentResult;
+      const { lefty } = res.input;
 
       // --- a new pitch, or a cleared session
+      let relayout = false;
       if (st.bullpenThrows !== listed) {
         const first = listed === null;
         const top = st.bullpenThrows[0] ?? null;
@@ -344,6 +607,7 @@ export const BullpenCanvas3D: React.FC = () => {
         live = first ? null : top;
         age = 0;
         caught = false;
+        relayout = true;
       }
 
       // --- clock
@@ -358,21 +622,37 @@ export const BullpenCanvas3D: React.FC = () => {
         heldWith = res;
         if (st.soundEnabled) stadiumAudio.playCatch(live.result.release.kmh);
       }
-      if (live && (since > HOLD || (since > 0.4 && (drag?.moved || res !== heldWith)))) {
-        live = null;
-        ready = 0;
-      }
-      ready = Math.min(1, ready + dt * 5);
+      if (live && (since > HOLD || (since > 0.4 && (drag?.moved || res !== heldWith)))) live = null;
 
-      // --- lens
-      const { lefty } = res.input;
-      const hands = [...new Set([lefty, ...st.bullpenThrows.map((t) => t.result.input.lefty)])];
-      const want = [hands.join(), camera.aspect, viewHeight, ...st.bullpenThrows.map((t) => t.n)].join();
+      // --- lens: the zone and what has been thrown, nothing else
+      const want = [camera.aspect, viewHeight, viewWidth, ...st.bullpenThrows.map((t) => t.n)].join();
       if (want !== shotFor) {
         shotFor = want;
-        shot = fitBullpenShot(
-          bullpenLandmarks(hands, st.bullpenThrows.map((t) => [t.arrivalX, t.arrivalZ])), camera.aspect, viewHeight,
-        );
+        shot = fitBullpenShot(bullpenLandmarks(st.bullpenThrows.map((t) => [t.arrivalX, t.arrivalZ])), camera.aspect, viewHeight);
+        relayout = true;
+      }
+      caption.set(AIM_MODE_COPY[st.bullpenAimMode].cursorJa);
+
+      // --- break preview: follows the pitch, grip and sliders in about 140 ms, steps aside while a ball is out
+      const ready = !live;
+      const follow = calm ? 1 : 1 - Math.exp(-dt / ARROW_TAU);
+      const fade = calm ? 1 : 1 - Math.exp(-dt * 12);
+      arrow.follow(selectBreakPreview(st), st.targetX, st.targetZ, follow, fade, ready);
+      ghost.follow(selectGhostPreview(st), st.targetX, st.targetZ, follow, fade, ready);
+      // the caption keeps off the arrow where it meets the cursor (screen x is the world's -x)
+      const rel = arrow.rel;
+      const aimZone = st.bullpenAimMode === 'aim_zone';
+      const nearX = aimZone ? rel[2] - rel[4] : rel[2] - rel[0];
+      const nearZ = aimZone ? rel[3] - rel[5] : rel[3] - rel[1];
+      const nl = Math.hypot(nearX, nearZ);
+      captionAt = Math.hypot(rel[4] - rel[0], rel[5] - rel[1]) > 0.04 && arrow.shown > 0.5 && nl > 1e-6
+        ? captionOffset(st.targetX, st.targetZ, -nearX / nl, nearZ / nl, caption.width + 4, lefty ? 1 : -1)
+        : captionOffset(st.targetX, st.targetZ, 0, 0, caption.width + 4, lefty ? 1 : -1);
+
+      const layoutKey = [lefty, st.targetX.toFixed(3), st.targetZ.toFixed(3), st.bullpenAimMode, captionAt.x, captionAt.y].join();
+      if (relayout || layoutFor !== layoutKey) {
+        layoutFor = layoutKey;
+        layout(st.bullpenThrows, lefty, st.targetX, st.targetZ);
       }
       const k = cam.fov === 0 ? 1 : 1 - Math.exp(-dt * 6);
       cam.pos.lerp(shot.pos, k);
@@ -387,12 +667,12 @@ export const BullpenCanvas3D: React.FC = () => {
       // breath, a nudge at the release and a knock from the catch
       const kick = calm || !live ? 0 : Math.exp(-age * 9);
       const knock = calm || since < 0 ? 0 : Math.exp(-since * 11) * Math.sin(since * 55);
-      const breath = calm ? 0 : 0.005;
+      const breath = calm ? 0 : 0.004;
       camera.position.copy(cam.pos);
       camera.fov = cam.fov * (1 - 0.012 * kick);
       goal.copy(cam.look);
       goal.x += breath * Math.sin(now * 0.0009);
-      goal.y += breath * Math.sin(now * 0.0013 + 1) - 0.018 * knock;
+      goal.y += breath * Math.sin(now * 0.0013 + 1) - 0.012 * knock;
       camera.lookAt(goal);
       camera.updateProjectionMatrix();
       camera.updateMatrixWorld();
@@ -400,17 +680,12 @@ export const BullpenCanvas3D: React.FC = () => {
       const px = (2 * Math.tan((camera.fov * Math.PI) / 360)) / viewHeight;
       const plateM = px * (-Y_PLATE - cam.pos.z);
 
-      // --- release point
-      if (arcFor !== lefty) {
-        arcFor = lefty;
-        const arc = releaseArc(lefty, 25);
-        slots.set(arc.slice(1).flatMap((p, i) => [arc[i], p]));
-      }
-      goal.copy(toThree(res.release.posWorld));
-      if (release.z === 0) release.copy(goal);
-      release.lerp(goal, 1 - Math.exp(-dt * 18));
-      origin.mesh.position.copy(release);
-      origin.alpha(0.9);
+      // --- inside and outside for the batter on the pitcher's own side
+      const sx = insideSign(lefty) * SIDE_X;
+      inside.sprite.position.copy(v3(sx, SIDE_Y));
+      outside.sprite.position.copy(v3(-sx, SIDE_Y));
+      inside.scale(plateM);
+      outside.scale(plateM);
 
       // --- glove: waits on the cursor, reads the break, gives with the ball
       const read = live ? s(w, 0.5, 0.97) : 0;
@@ -431,43 +706,52 @@ export const BullpenCanvas3D: React.FC = () => {
       cursor.mesh.position.set(st.targetX, st.targetZ, -Y_PLATE);
       cursor.mat.color.set(drag ? '#ff5a3c' : '#ffffff');
       cursor.alpha(drag ? 1 : live ? 0.4 : 0.85);
+      // the caption rides beside the glove, off the top of the reach and off the arrow (screen right is the world's -x)
+      caption.scale(plateM);
+      caption.sprite.position.set(st.targetX - captionAt.x * plateM, st.targetZ + captionAt.y * plateM, -Y_PLATE);
+      caption.sprite.material.opacity = live ? 0 : drag ? 1 : 0.85;
+      caption.sprite.visible = !live;
 
-      // --- ball
-      const shown = live?.result ?? res;
-      if (shown !== spinFor) {
-        spinFor = shown;
-        omega = worldSpin(shown, axis, q0);
-        turn = 0;
+      // --- the preview arrows, laid out at the cursor in the pitch's colour
+      if (res.pitchColor !== arrowColor) {
+        arrowColor = res.pitchColor;
+        arrow.core.mesh.material.uniforms.uC.value.set(arrowColor);
+        landing.mat.color.set(arrowColor);
       }
-      if (flying && live) {
-        const T = live.result.flightTimeMs / 1000;
-        ball.group.position.copy(hop(toThree(sampleAtTime(live.result.trajectory, T * w).p)));
-        turn = omega * T * w * 0.25;
-      } else if (live) ball.group.position.copy(stand.position);
-      else {
-        ball.group.position.copy(release);
-        turn += dt * 1.2;
+      // same_launch starts at the edge of the cursor ring and ends at the predicted-arrival ring; aim_zone ends at the mitt
+      arrowGaps.startGap = aimZone ? 0 : CURSOR_R + 2 * plateM;
+      arrowGaps.endGap = aimZone ? CURSOR_R + plateM : (LANDING_PX + 2) * plateM;
+      ghost.draw(st.targetX, st.targetZ, plateM, arrowGaps, GHOST_LOOK);
+      arrow.draw(st.targetX, st.targetZ, plateM, arrowGaps, ARROW_LOOK);
+      const ring = !aimZone && !arrow.clipped && arrow.trace.length > CURSOR_R ? arrow.shown : 0;
+      landing.alpha(ring * 0.95);
+      landing.mesh.position.set(st.targetX + rel[4], st.targetZ + rel[5], -Y_PLATE);
+      landing.mesh.scale.setScalar(LANDING_PX * plateM);
+
+      // --- ball: only in the air and in the glove. At rest it would float where no pitcher stands
+      ball.group.visible = !!live;
+      if (live) {
+        if (live.result !== spinFor) {
+          spinFor = live.result;
+          omega = worldSpin(live.result, axis, q0);
+          turn = 0;
+        }
+        if (flying) {
+          const T = live.result.flightTimeMs / 1000;
+          ball.group.position.copy(hop(toThree(sampleAtTime(live.result.trajectory, T * w).p)));
+          turn = omega * T * w * 0.25;
+        } else ball.group.position.copy(stand.position);
+        ball.group.quaternion.setFromAxisAngle(axis, turn).multiply(q0);
+        const least = (BALL_PX * px * cam.pos.distanceTo(ball.group.position)) / BALL_RADIUS_M;
+        ball.group.scale.setScalar(Math.max(1, least));
       }
-      ball.group.quaternion.setFromAxisAngle(axis, turn).multiply(q0);
-      const least = (BALL_PX * px * cam.pos.distanceTo(ball.group.position)) / BALL_RADIUS_M;
-      ball.group.scale.setScalar(Math.max(1, least) * (live ? 1 : s(ready, 0, 1)));
 
       // --- paths and arrivals
       trails.forEach((r, i) => {
         r.mesh.material.uniforms.uPx.value = (i === 0 ? 1.5 : 1) * px;
       });
-      ghost.mesh.material.uniforms.uPx.value = 0.9 * px;
-      ghost.mesh.material.uniforms.uA.value = 0.7;
-      trails[0].mesh.material.uniforms.uHead.value = ghost.mesh.material.uniforms.uHead.value = live ? w : 1;
-      const top = listed?.[0];
-      if (top) {
-        const land = live ? s(w, 0.95, 1) : 1;
-        marks[0].show(land > 0.01);
-        spinless.visible = land > 0.01;
-        spinless.material.opacity = 0.75 * land;
-        link.alpha(0.8 * land);
-      }
-      spinless.quaternion.copy(camera.quaternion);
+      trails[0].mesh.material.uniforms.uHead.value = live ? w : 1;
+      if (listed?.[0]) marks[0].show((live ? s(w, 0.95, 1) : 1) > 0.01);
       const pulse = since >= 0 ? Math.exp(-since * 7) : 0;
       marks.forEach((m, i) => m.update(plateM, camera, i === 0 ? 1.25 + pulse : 1));
 
@@ -487,9 +771,7 @@ export const BullpenCanvas3D: React.FC = () => {
       el.removeEventListener('keydown', nudge);
       window.removeEventListener('pointerup', unlock);
       window.removeEventListener('keydown', unlock);
-      for (const o of [ticks, plate, zone, cells, slots, origin, cursor, link, ghost, ...trails, ...marks, ball]) o.dispose();
-      spinless.geometry.dispose();
-      spinless.material.dispose();
+      for (const o of [plate, zone, cells, cursor, inside, outside, caption, landing, arrow, ghost, ...trails, ...marks, ball]) o.dispose();
       mitt.traverse((o) => {
         if (o instanceof THREE.Mesh) o.geometry.dispose();
       });
@@ -508,7 +790,7 @@ export const BullpenCanvas3D: React.FC = () => {
         className="canvas-root aim"
         role="group"
         tabIndex={0}
-        aria-label="投球練習の3Dビュー。ドラッグか矢印キーでコースを狙い、スペースキーで投げます"
+        aria-label="投球練習の3Dビュー。ドラッグか矢印キーでミットを動かし、スペースキーで投げます"
       />
       <GlNotice state={state} onRetry={rebuild} />
     </>
