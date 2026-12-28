@@ -773,7 +773,7 @@ describe('base recipe', () => {
       const deep = selectBreakPreview(get());
       const ghost = selectGhostPreview(get())!;
       expect(ghost.dz).toBeCloseTo(plain.dz, 9);
-      expect(ghost.dz - deep.dz).toBeGreaterThan(0.04);
+      expect(ghost.dz - deep.dz).toBeGreaterThan(mode === 'aim_zone' ? 0.018 : 0.04);
     }
   });
 });

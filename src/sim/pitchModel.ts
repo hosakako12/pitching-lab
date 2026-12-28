@@ -433,10 +433,10 @@ export function toRelease(
   const Hr = 1 - 0.45 * style.slip * lo - 0.15 * hi;
 
   // Twist: turning the hand costs speed on both sides (3% at full pronation); cutting adds spin until the forearm
-  // runs out of supination
+  // runs out of supination, tapering over the top into a realistic pro curveball spin rate
   const q = Math.pow(Math.sin((psi * RAD) / 2), 2);
   const Kv = 1 - (psi > 0 ? style.cutLoss : 0.39) * q;
-  const Kr = psi > 0 ? (1 + 0.16 * q) * (1 - 0.2 * smooth(122, 142, psi)) : 1 - 0.5 * q;
+  const Kr = psi > 0 ? (1 + 0.14 * q) * (1 - 0.27 * smooth(116, 140, psi)) : 1 - 0.5 * q;
   // Posture: a tilted wrist and a low slot both transfer a little less spin
   const Kp = (1 - 0.06 * (tau / 32) ** 2) * (1 - 0.09 * (phiArm / 80) ** 2);
 
@@ -930,7 +930,7 @@ export const PITCH_RECIPES: PitchRecipePreset[] = [
     shortJa: 'スイーパー',
     color: '#06b6d4',
     recipeNoteJa: '浅めに握り、手首を寝かせて中指の縫い目を横へ払う',
-    input: { alpha: 40, psi: 113, tau: 30, gripStyle: 'shallow', seam: 'middle', effort: 1.0, grip: 0.70 },
+    input: { alpha: 40, psi: 109, tau: 26, gripStyle: 'shallow', seam: 'middle', effort: 1.0, grip: 0.70 },
   },
   {
     id: 'curveball',

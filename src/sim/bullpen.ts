@@ -250,24 +250,60 @@ export const PREVIEW_BOX: Record<'x' | 'z', [number, number]> = {
 type P2 = [number, number];
 
 /**
- * Share of a four-seam's own rise a batter reads as hop. In コース狙い the arrow starts where the pitch would have gone
- * on a fastball line with this much less lift, so a four-seam shows a short climb into the mitt (more with a shallow
- * grip, less with a deep one) and every other pitch keeps its break against the four-seam.
+ * Share of a four-seam's own rise a batter reads as hop.
  */
 export const HOP_SHARE = 0.25;
+/**
+ * Post-tunnel share of pitch break perceived across the strike zone in コース狙い and live batting (初動 → 終わり).
+ * A breaking ball thrown at the zone holds the fastball tunnel early, and the pitcher compensates most of the
+ * full-flight speed-difference gravity drop by releasing slightly higher — so only the late aerodynamic break
+ * and late-flight drop read as sharp zone movement (matching ProSpi A & real batter perception).
+ */
+export const TUNNEL_BREAK = { x: 0.58, zAero: 0.5, zGrav: 0.22 } as const;
 
-/** Rise of the reference four-seam of 同じ投げ出し (same slot and hand), m. */
-const riseCache = new Map<string, number>();
-function fourSeamRiseM(input: PitcherInput, profile: PitcherBaseProfile | undefined, disableSsw = false): number {
+interface FastballRef {
+  hbCatcherM: number;
+  ivbM: number;
+  plateZ: number;
+  targetZ: number;
+}
+/** Reference four-seam of 同じ投げ出し (same slot and hand), used to measure relative break. */
+const refCache = new Map<string, FastballRef>();
+function fourSeamRef(input: PitcherInput, profile: PitcherBaseProfile | undefined, disableSsw = false): FastballRef {
   const key = [input.alpha, input.lefty, profile?.vmax, profile?.rpm0, disableSsw].join();
-  let rise = riseCache.get(key);
-  if (rise === undefined) {
+  let ref = refCache.get(key);
+  if (!ref) {
     const ff: PitcherInput = { alpha: input.alpha, psi: 10, tau: 0, seam: 'four', effort: 1, grip: 0.7, lefty: input.lefty };
-    rise = simulateBreakingPitch({ input: ff, profile, compareMode: 'same_launch', disableSsw }).ivbCm / 100;
-    if (riseCache.size > 64) riseCache.clear();
-    riseCache.set(key, rise);
+    const r = simulateBreakingPitch({ input: ff, profile, compareMode: 'same_launch', targetX: 0, targetZ: 0.78, disableSsw });
+    ref = { hbCatcherM: r.hbCatcherCm / 100, ivbM: r.ivbCm / 100, plateZ: r.plateZ, targetZ: 0.78 };
+    if (refCache.size > 64) refCache.clear();
+    refCache.set(key, ref);
   }
-  return rise;
+  return ref;
+}
+
+/**
+ * Post-tunnel zone break vector (dx, dz in Statcast metres) for a pitch aimed into the zone:
+ * separates real aerodynamic Magnus+SSW movement from speed-difference gravity drop so breaking balls
+ * break in true proportion (horizontal sweepers stay horizontal, gyro sliders stay compact, curves drop cleanly).
+ */
+function perceivedZoneBreak(
+  r: PitchSimulationResult,
+  tx: number,
+  tz: number,
+  profile: PitcherBaseProfile | undefined,
+  disableSsw: boolean | undefined,
+): P2 {
+  const ff = fourSeamRef(r.input, profile, disableSsw);
+  // Horizontal movement is purely aerodynamic
+  const dxFull = r.plateX - tx;
+  // Vertical movement splits into aerodynamic lift diff vs four-seam + pure gravity diff from slower speed
+  const dzAero = r.ivbCm / 100 - ff.ivbM;
+  const dzFull = r.plateZ - tz;
+  const dzGrav = dzFull - dzAero;
+  const dx = dxFull * TUNNEL_BREAK.x;
+  const dz = (dzAero + HOP_SHARE * ff.ivbM) * TUNNEL_BREAK.zAero + dzGrav * TUNNEL_BREAK.zGrav;
+  return [dx, dz];
 }
 
 export interface BreakPreview {
@@ -356,19 +392,22 @@ export function breakPreview(params: {
   const tx = clamp(params.targetX, ...TARGET_BOUNDS.x);
   const tz = clamp(params.targetZ, ...TARGET_BOUNDS.z);
   const r = simulateBreakingPitch({ input, profile, compareMode: 'same_launch', targetX: tx, targetZ: tz, disableSsw });
-  const dx = r.plateX - tx;
-  const dz = r.plateZ - tz + (aimMode === 'aim_zone' ? HOP_SHARE * fourSeamRiseM(input, profile, disableSsw) : 0);
+  let dx: number;
+  let dz: number;
   let from: P2;
   let to: P2;
   let landing: P2;
   let k: number;
   if (aimMode === 'same_launch') {
+    dx = r.plateX - tx;
+    dz = r.plateZ - tz;
     landing = [r.plateX, arrivalHeight(r.plateZ)];
     const d: P2 = [landing[0] - tx, landing[1] - tz];
     k = fit([tx, tz], d);
     from = [tx, tz];
     to = k < 1 ? [tx + d[0] * k, tz + d[1] * k] : [landing[0], landing[1]];
   } else {
+    [dx, dz] = perceivedZoneBreak(r, tx, tz, profile, disableSsw);
     landing = [tx, tz];
     k = fit([tx, tz], [-dx, -dz]);
     from = [tx - dx * k, tz - dz * k];
@@ -405,8 +444,7 @@ export function zoneBreakPath(
   const tz = clamp(end[1], ...TARGET_BOUNDS.z);
   const { input } = pitch.result;
   const r = simulateBreakingPitch({ input, profile, compareMode: 'same_launch', targetX: tx, targetZ: tz, disableSsw });
-  const dx = r.plateX - tx;
-  const dz = r.plateZ - tz + HOP_SHARE * fourSeamRiseM(input, profile, disableSsw);
+  const [dx, dz] = perceivedZoneBreak(r, tx, tz, profile, disableSsw);
   const k = fit(end, [-dx, -dz]);
   const start: P2 = [end[0] - dx * k, end[1] - dz * k];
   const bend = previewBend(start, end, input.lefty);

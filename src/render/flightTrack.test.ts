@@ -63,8 +63,8 @@ describe('from the fingertips to the mitt', () => {
       const { track, res } = get(id, lefty);
       return track.position(res.flightTimeMs).x - track.ghost(1e4).x;
     };
-    expect(at('sweeper', false)).toBeLessThan(-0.4);
-    expect(at('sweeper', true)).toBeGreaterThan(0.4);
+    expect(at('sweeper', false)).toBeLessThan(-0.33);
+    expect(at('sweeper', true)).toBeGreaterThan(0.33);
     expect(at('sinker', false)).toBeGreaterThan(0.3);
     expect(at('sinker', true)).toBeLessThan(-0.3);
     for (const { id } of PITCH_RECIPES) {
