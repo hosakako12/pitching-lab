@@ -878,6 +878,31 @@ describe('the menu and the tuning sheet', () => {
   });
 });
 
+describe('サウンド: effects and play-by-play, each on its own', () => {
+  it('both start on', () => {
+    expect(get()).toMatchObject({ soundEnabled: true, commentaryEnabled: true });
+  });
+
+  it('実況ボイス switches without touching the effects, and back', () => {
+    get().toggleCommentary();
+    expect(get()).toMatchObject({ soundEnabled: true, commentaryEnabled: false });
+    get().toggleCommentary();
+    expect(get().commentaryEnabled).toBe(true);
+    get().setCommentaryEnabled(false);
+    get().setCommentaryEnabled(false);
+    expect(get().commentaryEnabled).toBe(false);
+    get().setCommentaryEnabled(true);
+    expect(get().commentaryEnabled).toBe(true);
+  });
+
+  it('効果音・歓声 switches without touching the voice', () => {
+    get().setSoundEnabled(false);
+    expect(get()).toMatchObject({ soundEnabled: false, commentaryEnabled: true });
+    get().toggleSound();
+    expect(get().soundEnabled).toBe(true);
+  });
+});
+
 describe('base recipe', () => {
   const bullpen = () => {
     get().setCameraView('bullpen');

@@ -140,6 +140,44 @@ describe('☰ メニュー', () => {
     expect(seen.has('成績リセット')).toBe(false);
   });
 
+  it.each([PITCH, BAT])('サウンド: 効果音・歓声 and 実況ボイス, each ON / OFF: %j', (patch) => {
+    const html = page({ ...patch, menuOpen: true });
+    expect(html).toContain('aria-label="サウンド"');
+    const seen = buttons({ ...patch, menuOpen: true });
+    for (const label of ['効果音・歓声 ON', '効果音・歓声 OFF', '実況ボイス ON', '実況ボイス OFF']) {
+      expect([label, seen.has(label)]).toEqual([label, true]);
+    }
+    expect(seen.get('効果音・歓声 ON')!.pressed).toBe(true);
+    expect(seen.get('実況ボイス ON')!.pressed).toBe(true);
+    expect(seen.get('実況ボイス OFF')!.pressed).toBe(false);
+  });
+
+  it('サウンド: each switch shows its own state', () => {
+    const quiet = buttons({ ...BAT, menuOpen: true, commentaryEnabled: false });
+    expect(quiet.get('実況ボイス OFF')!.pressed).toBe(true);
+    expect(quiet.get('効果音・歓声 ON')!.pressed).toBe(true);
+    const mute = buttons({ ...PITCH, menuOpen: true, soundEnabled: false, commentaryEnabled: true });
+    expect(mute.get('効果音・歓声 OFF')!.pressed).toBe(true);
+    expect(mute.get('実況ボイス ON')!.pressed).toBe(true);
+  });
+
+  it('設定 sheet: 実況ボイス right below 音', () => {
+    // the sheet remembers what had the focus before it opened
+    vi.stubGlobal('document', { activeElement: null });
+    let html: string;
+    try {
+      html = page({ ...PITCH, showProfileSheet: true, commentaryEnabled: false });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    const sound = html.indexOf('aria-label="音（効果音・歓声）"');
+    const voice = html.indexOf('aria-label="実況ボイス"');
+    expect(sound).toBeGreaterThan(-1);
+    expect(voice).toBeGreaterThan(sound);
+    const row = html.slice(voice);
+    expect(row).toMatch(/<button[^>]*aria-pressed="false"[^>]*>入<\/button><button[^>]*aria-pressed="true"[^>]*>切<\/button>/);
+  });
+
   it('makes the page behind it inert, like a sheet', () => {
     expect(page({ ...BAT, menuOpen: true })).toMatch(/<main[^>]*inert/);
     expect(page({ ...BAT, menuOpen: false })).not.toMatch(/<main[^>]*inert/);

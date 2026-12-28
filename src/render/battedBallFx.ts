@@ -164,6 +164,23 @@ export function detectBounces(play: FieldingPlay): BounceEvent[] {
   return out;
 }
 
+/**
+ * Seconds off the bat when a ball that stays in the park reaches the outfield wall before anyone picks it up
+ * (Infinity when it never does): the moment of the padded thump.
+ */
+export function fenceHitTime(play: FieldingPlay): number {
+  if (play.ball.overWall) return Infinity;
+  const { path, durationS } = play.ball;
+  const step = durationS / Math.max(1, path.length - 1);
+  const cutoff = Math.min(durationS, play.pickupT);
+  for (let i = 1; i < path.length; i++) {
+    const t = i * step;
+    if (t > cutoff + 1e-4) break;
+    if (Math.hypot(path[i][0], path[i][1]) >= PARK.wallR - 0.3) return t;
+  }
+  return Infinity;
+}
+
 /** Seconds off the bat when an over-the-wall home run crosses the fence radius (Infinity otherwise). */
 export function hrWallCrossTime(play: FieldingPlay): number {
   if (!play.ball.overWall) return Infinity;

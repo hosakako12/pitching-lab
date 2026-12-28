@@ -1,5 +1,6 @@
 import React from 'react';
 import { SlidersHorizontal } from 'lucide-react';
+import { uiTick } from '../audio/uiTick';
 import { SWING_STYLES } from '../sim/batting';
 import type { CompareMode } from '../sim/pitchModel';
 import { selectAtBatLive, usePitchStore } from '../store/usePitchStore';
@@ -60,12 +61,26 @@ export const PitchDock: React.FC = () => {
           </button>
           <div className="seg glass" role="group" aria-label="狙い方">
             {AIM_MODES.map(([id, l]) => (
-              <button key={id} type="button" className={aimMode === id ? 'on' : ''} aria-pressed={aimMode === id} onClick={() => setAimMode(id)}>
+              <button
+                key={id} type="button" className={aimMode === id ? 'on' : ''} aria-pressed={aimMode === id}
+                onClick={() => {
+                  if (aimMode !== id) uiTick('toggle');
+                  setAimMode(id);
+                }}
+              >
                 {l}
               </button>
             ))}
           </div>
-          <button type="button" className="throw" aria-disabled={busy} onClick={pitch}>投球</button>
+          <button
+            type="button" className="throw" aria-disabled={busy} onClick={() => {
+              if (busy) return;
+              uiTick('throw');
+              pitch();
+            }}
+          >
+            投球
+          </button>
         </div>
       </div>
     </div>
@@ -96,7 +111,11 @@ export const BatDock: React.FC = () => {
         <div className="dock-row">
           <button
             type="button" className={`pill style ${style}`} aria-label={`打ち方: ${SWING_STYLES[style].labelJa}`}
-            aria-disabled={steering} onClick={() => setStyle(style === 'power' ? 'meet' : 'power')}
+            aria-disabled={steering} onClick={() => {
+              if (steering) return;
+              uiTick('toggle');
+              setStyle(style === 'power' ? 'meet' : 'power');
+            }}
           >
             {SWING_STYLES[style].labelJa}
           </button>
@@ -108,7 +127,12 @@ export const BatDock: React.FC = () => {
                 : '押さえて離すと素振り'}
           </p>
           {!auto && !steering && (
-            <button type="button" className="throw at-bat" onClick={() => startPitch()}>
+            <button
+              type="button" className="throw at-bat" onClick={() => {
+                uiTick('throw');
+                startPitch();
+              }}
+            >
               {seen ? '次の球' : '投球開始'}
             </button>
           )}

@@ -1,4 +1,5 @@
 import React, { useEffect, useRef } from 'react';
+import { uiTick } from '../audio/uiTick';
 import { PITCH_RECIPES } from '../sim/pitchModel';
 import { usePitchStore, type ControlTab } from '../store/usePitchStore';
 import { ArmAngleControl } from './ArmAngleControl';
@@ -39,7 +40,11 @@ export const PitchStrip: React.FC<{ className?: string; disabled?: boolean }> = 
           aria-pressed={r.id === active}
           aria-label={!active && r.id === base ? `${r.nameJa}（変更あり）` : undefined}
           aria-disabled={disabled || undefined}
-          onClick={() => apply(r.id)}
+          onClick={() => {
+            if (disabled) return;
+            if (r.id !== active) uiTick('pitch');
+            apply(r.id);
+          }}
         >
           {r.nameJa}
         </button>

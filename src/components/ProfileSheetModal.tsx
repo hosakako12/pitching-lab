@@ -22,6 +22,8 @@ export const ProfileSheetModal: React.FC = () => {
   const toggleLefty = usePitchStore((s) => s.toggleLefty);
   const sound = usePitchStore((s) => s.soundEnabled);
   const toggleSound = usePitchStore((s) => s.toggleSound);
+  const voice = usePitchStore((s) => s.commentaryEnabled);
+  const toggleVoice = usePitchStore((s) => s.toggleCommentary);
   if (!show) return null;
 
   const seg = (label: string, items: Array<[string, boolean, () => void]>) => (
@@ -65,7 +67,8 @@ export const ProfileSheetModal: React.FC = () => {
         ['同じ角度で投げ出す', mode === 'same_launch', () => setMode('same_launch')],
         ['ゾーンに集める', mode === 'aim_zone', () => setMode('aim_zone')],
       ])}
-      {seg('音', [['入', sound, toggleSound], ['切', !sound, toggleSound]])}
+      {seg('音（効果音・歓声）', [['入', sound, toggleSound], ['切', !sound, toggleSound]])}
+      {seg('実況ボイス', [['入', voice, toggleVoice], ['切', !voice, toggleVoice]])}
     </Sheet>
   );
 };

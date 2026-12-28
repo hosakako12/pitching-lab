@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import * as THREE from 'three';
-import { stadiumAudio } from '../audio/pitchAudio';
+import { commentary } from '../audio/commentary';
+import { seamsPerRevOf, stadiumAudio, type CrowdMood } from '../audio/pitchAudio';
 import {
   approachCue, battingBreakW, CORE_RADIUS_M, MEET_RADIUS_M, readShare, SWING_LEAD_MS, SWING_STYLES, type ApproachCue, type SwingStyle,
 } from '../sim/batting';
@@ -10,13 +11,15 @@ import {
 } from '../sim/bullpen';
 import { createFielderState, createPlayBall, fielderStateAt, fieldingPlayOf, playBallAt, type FieldingPlay } from '../sim/fielding';
 import { BALL_RADIUS_M, sampleAtTime, STRIKE_ZONE, Y_PLATE } from '../sim/physics';
-import { toRelease, type PitcherInput, type PitcherBaseProfile, type PitchSimulationResult } from '../sim/pitchModel';
+import { resolveSeam, toRelease, type PitcherInput, type PitcherBaseProfile, type PitchSimulationResult } from '../sim/pitchModel';
 import {
   BATTED_PACE, battedShowMs, bullpenClock, selectBreakPreview, selectCourseSecret, selectGhostPreview, usePitchStore,
   type BattingOutcome, type BattingSwing, type BullpenPhase, type BullpenRole, type PracticeSwing,
 } from '../store/usePitchStore';
 import { createBaseball } from './baseballMesh';
-import { BattedBallFx, battedSpin, battedStyleOf, impactPulse } from './battedBallFx';
+import {
+  BattedBallFx, battedSpin, battedStyleOf, detectBounces, fenceHitTime, impactPulse, type BounceEvent,
+} from './battedBallFx';
 import { BatterRig, FOLLOW_MS, loadMoment, SWING, swingMoment } from './batterRig';
 import { createBullpenField } from './bullpenField';
 import {
@@ -671,6 +674,21 @@ function releaseOfPitch(res: PitchSimulationResult): THREE.Vector3 {
   return r;
 }
 
+/** How the stands take a pitch at bat; nothing for a ball. */
+const crowdMoodOf = (o: BattingOutcome): CrowdMood | null => {
+  switch (o.result.outcome) {
+    case 'hr': return 'homerun';
+    case 'double':
+    case 'single': return 'hit';
+    case 'whiff': return 'whiff';
+    case 'called_strike': return 'strike';
+    case 'foul': return 'foul';
+    case 'groundout':
+    case 'flyout': return 'out';
+    default: return null;
+  }
+};
+
 /**
  * The bullpen as ProSpi shows it: from behind home plate, the pitcher on the mound beyond the strike zone and the batter
  * beside it, all at their real size. On the mound: aim the glove, throw with one tap and compare the pitches of the
@@ -681,7 +699,17 @@ export const BullpenCanvas3D: React.FC = () => {
   const { state, generation, open, rebuild } = useGlStage();
   const sound = usePitchStore((st) => st.soundEnabled);
   const atBat = usePitchStore((st) => st.bullpenRole === 'bat');
+  const voice = usePitchStore((st) => st.commentaryEnabled);
   useEffect(() => stadiumAudio.setEnabled(sound), [sound]);
+  useEffect(() => commentary.setEnabled(voice), [voice]);
+  // the night-game crowd around the ballpark; the booth goes quiet the moment the ballpark is left
+  useEffect(() => {
+    stadiumAudio.setCrowd(true);
+    return () => {
+      stadiumAudio.setCrowd(false);
+      commentary.cancel();
+    };
+  }, []);
 
   useEffect(() => {
     const el = ref.current;
@@ -991,7 +1019,9 @@ export const BullpenCanvas3D: React.FC = () => {
     };
     // browsers only start audio from inside a gesture
     const unlock = () => {
-      if (usePitchStore.getState().soundEnabled) stadiumAudio.unlock();
+      const st = usePitchStore.getState();
+      if (st.soundEnabled) stadiumAudio.unlock();
+      if (st.commentaryEnabled) commentary.unlock();
     };
     // a thumb held on the view is steering: no loupe, no menu, no double-tap zoom, no click made up from the touch
     const mine = (e: Event) => {
@@ -1055,6 +1085,11 @@ export const BullpenCanvas3D: React.FC = () => {
     /** the play on the ball that was hit, the time it was last drawn at, the ball in it and the man to keep in view */
     let playNow: FieldingPlay | null = null;
     let playT = -1;
+    /** what is heard of the play: the hops of the ball, and the moment it reaches the wall */
+    let playBounces: BounceEvent[] = [];
+    let playFenceT = Infinity;
+    /** the pitch at bat the booth and the stands have already reacted to */
+    let heardLast: BattingOutcome | null = usePitchStore.getState().battingLast;
     const playBall = createPlayBall();
     const stillBall = createPlayBall();
     const batted3 = new THREE.Vector3();
@@ -1191,14 +1226,27 @@ export const BullpenCanvas3D: React.FC = () => {
         swingFor = swing;
         if (swing) {
           restartSwing = true;
-          if (st.soundEnabled) stadiumAudio.playSwingWhoosh();
+          if (st.soundEnabled) stadiumAudio.playSwingWhoosh(swing.style);
         }
       }
       if (practice !== practiceFor) {
         practiceFor = practice;
         if (practice) {
           restartSwing = true;
-          if (st.soundEnabled) stadiumAudio.playSwingWhoosh();
+          if (st.soundEnabled) stadiumAudio.playSwingWhoosh(st.battingStyle);
+        }
+      }
+      // --- the pitch at bat is over: the stands react and the booth makes the call
+      const lastAtBat = bat ? st.battingLast : null;
+      if (lastAtBat !== heardLast) {
+        heardLast = lastAtBat;
+        if (lastAtBat && phaseNow === 'result' && clock - st.battingResultAt < 400) {
+          const mood = crowdMoodOf(lastAtBat);
+          if (st.soundEnabled && mood) {
+            stadiumAudio.swellCrowd(mood);
+            if (mood === 'homerun') stadiumAudio.playHomeRunFanfare(0.35);
+          }
+          commentary.announceBattingOutcome(lastAtBat);
         }
       }
 
@@ -1208,6 +1256,15 @@ export const BullpenCanvas3D: React.FC = () => {
           // thrown again before he is back in the set: he gets there during the leg lift
           rig.crossfade(calm ? 0.06 : pitcherU > 0 || rig.fading ? 0.4 : 0.16);
           live = null;
+          // a fresh pitch: the stands hush, and whatever the booth was still saying of the last one stops
+          if (st.soundEnabled) stadiumAudio.duckCrowd((WINDUP_MS + 700) / 1000);
+          commentary.cancel();
+          if (bat) commentary.announcePitchStart(st.battingCount + 1);
+        } else if (phaseNow === 'flight' && live) {
+          // the ball leaves the hand: the air cut, hissing or humming with the spin
+          const r = live.result;
+          const flightSec = bat ? (st.battingArriveAt - st.bullpenLaunchAt) / 1000 : screenFlight(r.flightTimeMs);
+          if (st.soundEnabled) stadiumAudio.playPitchWhoosh(r.release.kmh, r.release.rpm, seamsPerRevOf(resolveSeam(r.input.seam)), flightSec);
         } else if (phaseNow === 'aim' && lastPhase !== null && pitcherU > 0) {
           rig.crossfade(calm ? 0.15 : 0.7);
         }
@@ -1259,14 +1316,25 @@ export const BullpenCanvas3D: React.FC = () => {
           });
           battedKick = battedStyleOf(swing.result).impactKick;
           battedOmega = contact ? battedSpin(contact, battedAxis) : 0;
+          playBounces = detectBounces(play);
+          playFenceT = fenceHitTime(play);
         } else {
           battedFx.hide();
           battedKick = 0;
           battedOmega = 0;
+          playBounces = [];
+          playFenceT = Infinity;
         }
-        if (st.soundEnabled && since < 0.25) {
-          if (contact) stadiumAudio.playBatCrack(contact.exitKmh, contact.sweet);
-          else stadiumAudio.playCatch(live.result.release.kmh);
+        if (since < 0.25) {
+          if (st.soundEnabled) {
+            if (contact) stadiumAudio.playBatCrack(contact.exitKmh, contact.sweet, swing?.result.outcome);
+            else stadiumAudio.playCatch(live.result.release.kmh, true);
+          }
+          // on the mound the catch is the end of the pitch: the stands and the booth have their say
+          if (!bat) {
+            if (st.soundEnabled) stadiumAudio.swellCrowd(live.callJa === 'ストライク' ? 'strike' : 'foul');
+            commentary.announceBullpenPitch(live);
+          }
         }
       }
       if (bat) {
@@ -1315,9 +1383,13 @@ export const BullpenCanvas3D: React.FC = () => {
       if (play) {
         const { pos } = playBallAt(play, t, playBall);
         batted = batted3.set(pos[0], pos[2], -pos[1]);
-        // a pop of leather for the catch, and for the throw that arrives
-        for (const at of play.catches) {
-          if (st.soundEnabled && playT >= 0 && playT < at && t >= at) stadiumAudio.playCatch(at === play.throwEndT ? 130 : 110);
+        // what the stands hear of the play: the hops, the wall, a pop of leather for the catch, the throw and its arrival
+        const passed = (at: number) => playT >= 0 && playT < at && t >= at;
+        if (st.soundEnabled) {
+          for (const at of play.catches) if (passed(at)) stadiumAudio.playCatch(at === play.throwEndT ? 130 : 110);
+          for (const b of playBounces) if (passed(b.t)) stadiumAudio.playBounce(b.strength);
+          if (passed(playFenceT)) stadiumAudio.playFenceHit();
+          if (passed(play.throwStartT)) stadiumAudio.playThrowWhoosh();
         }
         playT = t;
       }

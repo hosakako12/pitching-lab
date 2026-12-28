@@ -2,7 +2,9 @@ import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { evaluateSwing } from '../sim/batting';
 import { createPlayBall, fieldingPlayOf, playBallAt } from '../sim/fielding';
-import { BattedBallFx, battedSpin, battedStyleOf, detectBounces, hrWallCrossTime, impactPulse } from './battedBallFx';
+import {
+  BattedBallFx, battedSpin, battedStyleOf, detectBounces, fenceHitTime, hrWallCrossTime, impactPulse,
+} from './battedBallFx';
 
 describe('ProSpi A batted-ball VFX system', () => {
   const swing = (timingDeltaMs: number, dz = 0, dx = 0, style: 'power' | 'meet' = 'power') =>
@@ -45,6 +47,21 @@ describe('ProSpi A batted-ball VFX system', () => {
     expect(bounces[0].t).toBeGreaterThan(0);
     expect(bounces[0].t).toBeLessThanOrEqual(gPlay.pickupT + 0.01);
     expect(hrWallCrossTime(gPlay)).toBe(Infinity);
+  });
+
+  it('hears the wall only for a ball that stays in the park and gets there before a glove', () => {
+    const hrPlay = fieldingPlayOf(swing(0, 0))!;
+    expect(fenceHitTime(hrPlay)).toBe(Infinity);
+    const gPlay = fieldingPlayOf(swing(12, 0.085))!;
+    expect(fenceHitTime(gPlay)).toBe(Infinity);
+    // a ball that is in the park when it reaches the wall: the thump comes as it gets there
+    const path: Array<[number, number, number]> = Array.from({ length: 61 }, (_, i) => [0, i * 2.2, 1]);
+    const toWall = { ...gPlay, pickupT: Infinity, ball: { ...gPlay.ball, path, durationS: 1, overWall: false } };
+    const t = fenceHitTime(toWall);
+    expect(t).toBeGreaterThan(0.85);
+    expect(t).toBeLessThan(0.95);
+    // picked up first: no thump
+    expect(fenceHitTime({ ...toWall, pickupT: 0.5 })).toBe(Infinity);
   });
 
   it('computes backspin for fly/HR balls and topspin for grounders', () => {

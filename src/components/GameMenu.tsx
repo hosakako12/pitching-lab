@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Menu, ScatterChart, SlidersHorizontal, X } from 'lucide-react';
+import { uiTick } from '../audio/uiTick';
 import { SWING_STYLES } from '../sim/batting';
 import type { CompareMode } from '../sim/pitchModel';
 import { selectAtBatLive, usePitchStore, type BattingPitchMode } from '../store/usePitchStore';
@@ -22,7 +23,10 @@ export const MenuButton: React.FC = () => {
   return (
     <button
       type="button" className="menu-btn" aria-label="メニュー" aria-haspopup="dialog" aria-expanded={open}
-      aria-disabled={steering} onClick={() => setOpen(true)}
+      aria-disabled={steering} onClick={() => {
+        uiTick('menu');
+        setOpen(true);
+      }}
     >
       <Menu size={18} strokeWidth={1.8} aria-hidden="true" />
       <span>メニュー</span>
@@ -31,12 +35,14 @@ export const MenuButton: React.FC = () => {
 };
 
 /** A labelled row of choices, one of them on. */
-function Choice<T extends string | boolean>({ label, value, options, onPick, disabled = false }: {
+function Choice<T extends string | boolean>({ label, value, options, onPick, disabled = false, named = false }: {
   label: string;
   value: T;
   options: Array<[T, string]>;
   onPick: (v: T) => void;
   disabled?: boolean;
+  /** each button also carries the row's name (`効果音・歓声 ON`): for rows whose choices read alike */
+  named?: boolean;
 }) {
   return (
     <div className="field">
@@ -45,7 +51,11 @@ function Choice<T extends string | boolean>({ label, value, options, onPick, dis
         {options.map(([v, l]) => (
           <button
             key={String(v)} type="button" className={value === v ? 'on' : ''} aria-pressed={value === v}
-            aria-disabled={disabled || undefined} onClick={() => onPick(v)}
+            aria-label={named ? `${label} ${l}` : undefined}
+            aria-disabled={disabled || undefined} onClick={() => {
+              if (value !== v) uiTick('toggle');
+              onPick(v);
+            }}
           >
             {l}
           </button>
@@ -106,6 +116,24 @@ const PitchingSettings: React.FC = () => {
   );
 };
 
+/** サウンド: the ballpark (effects and crowd) and the play-by-play, each on its own. */
+const SoundSettings: React.FC = () => {
+  const sound = usePitchStore((s) => s.soundEnabled);
+  const setSound = usePitchStore((s) => s.setSoundEnabled);
+  const voice = usePitchStore((s) => s.commentaryEnabled);
+  const setVoice = usePitchStore((s) => s.setCommentaryEnabled);
+  const onOff: Array<[boolean, string]> = [[true, 'ON'], [false, 'OFF']];
+  return (
+    <section className="menu-group menu-sound" aria-label="サウンド">
+      <h3>サウンド</h3>
+      <div className="sound-row">
+        <Choice label="効果音・歓声" value={sound} options={onOff} onPick={setSound} named />
+        <Choice label="実況ボイス" value={voice} options={onOff} onPick={setVoice} named />
+      </div>
+    </section>
+  );
+};
+
 /**
  * The slide-in drawer of 投げる / 打つ: every setting of the fullscreen ballpark, out of the way until it is opened. App
  * closes it on Escape and makes the page behind it inert; the focus comes here and goes back to ☰ after.
@@ -118,7 +146,10 @@ export const GameMenu: React.FC = () => {
 
 const Drawer: React.FC = () => {
   const { mode, go } = useAppMode();
-  const close = () => usePitchStore.getState().setMenuOpen(false);
+  const close = () => {
+    uiTick('menu');
+    usePitchStore.getState().setMenuOpen(false);
+  };
   const random = usePitchStore((s) => s.battingPitchMode === 'random');
   const box = useRef<HTMLDivElement>(null);
   // read while rendering: once the page is inert the opener has already lost its focus
@@ -172,6 +203,8 @@ const Drawer: React.FC = () => {
         </section>
 
         {bat ? <BattingSettings /> : <PitchingSettings />}
+
+        <SoundSettings />
 
         <section className="menu-group" aria-label="球種・握り調整">
           <h3>球種・握り調整</h3>

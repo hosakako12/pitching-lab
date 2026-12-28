@@ -143,6 +143,8 @@ interface PitchStoreState {
   slowMo: boolean;
   disableSswPreview: boolean;
   soundEnabled: boolean;
+  /** Japanese play-by-play (実況) in the ballpark, independent of the sound effects and the crowd */
+  commentaryEnabled: boolean;
   insetExpanded: boolean;
   showMovementMap: boolean;
   showProfileSheet: boolean;
@@ -228,6 +230,9 @@ interface PitchStoreState {
   toggleSlowMo: () => void;
   setDisableSswPreview: (disabled: boolean) => void;
   toggleSound: () => void;
+  setSoundEnabled: (enabled: boolean) => void;
+  toggleCommentary: () => void;
+  setCommentaryEnabled: (enabled: boolean) => void;
   setInsetExpanded: (expanded: boolean) => void;
   setShowMovementMap: (show: boolean) => void;
   setShowProfileSheet: (show: boolean) => void;
@@ -356,6 +361,7 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
   slowMo: false,
   disableSswPreview: false,
   soundEnabled: true,
+  commentaryEnabled: true,
   insetExpanded: false,
   showMovementMap: false,
   showProfileSheet: false,
@@ -626,6 +632,9 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
   },
 
   toggleSound: () => set((s) => ({ soundEnabled: !s.soundEnabled })),
+  setSoundEnabled: (soundEnabled) => set({ soundEnabled }),
+  toggleCommentary: () => set((s) => ({ commentaryEnabled: !s.commentaryEnabled })),
+  setCommentaryEnabled: (commentaryEnabled) => set({ commentaryEnabled }),
   setInsetExpanded: (insetExpanded) => set({ insetExpanded }),
   setShowMovementMap: (showMovementMap) => pausing(() => set({ showMovementMap })),
   setShowProfileSheet: (showProfileSheet) => pausing(() => set({ showProfileSheet })),
