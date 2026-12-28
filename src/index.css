@@ -262,7 +262,7 @@ button:focus-visible, [tabindex='0']:focus-visible, input:focus-visible {
 .vs .back::after { content: ''; position: absolute; inset: -12px -6px; }
 .pitches button.base { color: var(--t1); }
 .pitches button.base::after { content: '改'; margin-left: 3px; font-size: 10px; color: var(--seam); vertical-align: 1px; }
-.timeline.bullpen { display: flex; align-items: center; gap: 12px; padding-left: var(--gutter); }
+.timeline.bullpen { display: flex; align-items: center; gap: 12px; min-height: 68px; padding-left: var(--gutter); }
 .result { flex: 1; min-width: 0; }
 /* two lines whatever happened: aiming must not be disturbed by a view that changes size */
 .result p { display: flex; flex-wrap: wrap; align-content: flex-start; column-gap: 10px; min-height: 3em; font-size: 12.5px; line-height: 1.5; color: var(--t2); font-variant-numeric: tabular-nums; }
@@ -337,9 +337,8 @@ button:focus-visible, [tabindex='0']:focus-visible, input:focus-visible {
 .callout .call em { margin-left: 8px; font-style: normal; font-size: 12px; font-weight: 500; color: rgba(244, 244, 242, 0.82); }
 .callout.bat .call { font-size: 17px; line-height: 22px; }
 .callout.hr .call, .callout.double .call, .callout.single .call { color: #ffd25e; }
-/* one width for every word on it: nothing beside it moves between the pitch and the swing */
-.bullpen .throw.at-bat { min-width: 104px; padding-inline: 0; text-align: center; touch-action: none; -webkit-touch-callout: none; }
-.bullpen .throw.swing { background: var(--seam); color: #fff; }
+/* one width for 投球 / 次の球; no swing button while the ball is live */
+.bullpen .throw.at-bat { min-width: 104px; padding-inline: 0; text-align: center; }
 .mix { padding: 12px 0 2px; font-size: 12.5px; line-height: 18px; color: var(--t2); }
 .controls.random { border-top: 1px solid var(--line); }
 
@@ -535,6 +534,7 @@ input[type='range']::-moz-range-thumb { width: 20px; height: 20px; border: 0; bo
 @media (max-height: 700px) {
   :root { --panel: 108px; --icon: 50px; --clock: 32px; --roles: 66px; }
   .timeline { padding-top: 5px; padding-bottom: 5px; }
+  .timeline.bullpen { min-height: 58px; }
   .cause { font-size: 12px; line-height: 1.4; min-height: 2.8em; margin-top: 0; }
   .pitches button { padding-block: 10px; }
   .tabs button { padding: 6px 0; }

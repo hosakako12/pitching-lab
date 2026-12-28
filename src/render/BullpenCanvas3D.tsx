@@ -663,14 +663,14 @@ export const BullpenCanvas3D: React.FC = () => {
       return st.bullpenRole === 'bat' ? st.battingCursor : [st.targetX, st.targetZ];
     };
     /**
-     * A tap puts the cursor where it lands; a drag carries the cursor along from where it was, so the finger never
-     * hides the spot it aims at. One finger aims at a time, and at bat it may be the second one down: the other thumb
-     * can rest on the swing button.
+     * On the mound: a tap puts the glove where it lands, a drag carries it along from where it was.
+     * At bat (ProSpi A style): pressing and dragging anywhere steers the meet cursor smoothly without obscuring the
+     * zone, and lifting the finger while a pitch is in flight swings right where the cursor sits. Holding past arrival
+     * takes the pitch.
      */
     let drag: { id: number; x: number; y: number; from: [number, number]; at: [number, number]; moved: boolean } | null = null;
     const down = (e: PointerEvent) => {
-      const bat = usePitchStore.getState().bullpenRole === 'bat';
-      if (drag || e.button !== 0 || (!e.isPrimary && !bat)) return;
+      if (drag || e.button !== 0 || !e.isPrimary) return;
       const p = cast(e);
       if (!p) return;
       drag = { id: e.pointerId, x: e.clientX, y: e.clientY, from: aimedAt(), at: p, moved: false };
@@ -678,12 +678,23 @@ export const BullpenCanvas3D: React.FC = () => {
     };
     const move = (e: PointerEvent) => {
       if (drag?.id !== e.pointerId) return;
-      drag.moved ||= Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > TAP_PX;
+      const bat = usePitchStore.getState().bullpenRole === 'bat';
+      drag.moved ||= bat || Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > TAP_PX;
       const p = drag.moved && cast(e);
       if (p) aim(drag.from[0] + p[0] - drag.at[0], drag.from[1] + p[1] - drag.at[1]);
     };
     const up = (e: PointerEvent) => {
       if (drag?.id !== e.pointerId) return;
+      const st = usePitchStore.getState();
+      if (st.bullpenRole === 'bat') {
+        if (drag.moved) {
+          const p = cast(e);
+          if (p) aim(drag.from[0] + p[0] - drag.at[0], drag.from[1] + p[1] - drag.at[1]);
+        }
+        drag = null;
+        if (st.bullpenPhase === 'flight' && !st.battingSwing) st.triggerBattingSwing();
+        return;
+      }
       const p = !drag.moved && cast(e);
       if (p) aim(...p);
       drag = null;
@@ -1169,7 +1180,7 @@ export const BullpenCanvas3D: React.FC = () => {
         role="group"
         tabIndex={0}
         aria-label={atBat
-          ? '打撃練習の3Dビュー。ドラッグか矢印キーでミートカーソルを動かし、スペースキーで投球とスイングをします'
+          ? '打撃練習の3Dビュー。画面を押さえてドラッグでミートカーソルを合わせ、指を離すとスイングします'
           : '投球練習の3Dビュー。タップかドラッグでミットを動かし、スペースキーで投げます'}
       />
       <GlNotice state={state} onRetry={rebuild} />

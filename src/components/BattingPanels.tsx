@@ -114,17 +114,16 @@ export const BattingCallout: React.FC = () => {
   );
 };
 
-/** The last pitch told in full, the course switch and the one big button: the next pitch, then the swing at it. */
+/** The last pitch told in full, the course switch and the pitch-start button (no swing button: lift the finger to swing). */
 export const BattingBar: React.FC = () => {
   const last = usePitchStore((s) => s.battingLast);
   const phase = usePitchStore((s) => s.bullpenPhase);
-  const swung = usePitchStore((s) => !!s.battingSwing);
   const mode = usePitchStore((s) => s.battingPitchMode);
   const courseRandom = usePitchStore((s) => s.battingCourseRandom);
   const setCourseRandom = usePitchStore((s) => s.setBattingCourseRandom);
   const seen = usePitchStore((s) => s.battingCount > 0);
   const reset = usePitchStore((s) => s.resetBattingStats);
-  const act = usePitchStore((s) => s.battingAction);
+  const startPitch = usePitchStore((s) => s.startBattingPitch);
   const live = phase === 'delivery' || phase === 'flight';
   const r = last?.pitch.result;
   return (
@@ -145,11 +144,11 @@ export const BattingBar: React.FC = () => {
               <span>横{signed(r.hbCm)} 縦{signed(r.ivbCm)}</span>
             </>
           ) : live ? (
-            <span className="hint">ボールに合わせて「スイング」。振らなければ見逃し</span>
+            <span className="hint">画面を押さえて合わせ、指を離すとスイング（押し続ければ見逃し）</span>
           ) : mode === 'fixed' && !courseRandom ? (
-            <span className="hint">毎球「投げる」で構えたミットの位置に来ます</span>
+            <span className="hint">毎球「投げる」で構えた位置に来ます。押さえて離すとスイング</span>
           ) : (
-            <span className="hint">ドラッグでカーソルを合わせ、「スイング」で打つ</span>
+            <span className="hint">画面を押さえて合わせ、指を離すとスイング</span>
           )}
         </p>
         <div className="tools">
@@ -164,21 +163,11 @@ export const BattingBar: React.FC = () => {
           {seen && <button type="button" className="quiet" onClick={reset}>リセット</button>}
         </div>
       </div>
-      <button
-        type="button"
-        className={`throw at-bat ${live ? 'swing' : ''}`}
-        aria-disabled={phase === 'delivery' || (phase === 'flight' && swung)}
-        // the swing counts from the moment the finger lands, and a second finger never gets a click at all
-        onPointerDown={(e) => {
-          if (e.button === 0) act();
-        }}
-        // the keyboard and assistive technology: a click without a pointer before it
-        onClick={(e) => {
-          if (e.detail === 0) act();
-        }}
-      >
-        {live ? 'スイング' : last ? '次の球' : '投球'}
-      </button>
+      {!live && (
+        <button type="button" className="throw at-bat" onClick={() => startPitch()}>
+          {last ? '次の球' : '投球'}
+        </button>
+      )}
     </section>
   );
 };
