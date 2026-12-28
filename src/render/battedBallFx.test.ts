@@ -1,0 +1,93 @@
+import * as THREE from 'three';
+import { describe, expect, it } from 'vitest';
+import { evaluateSwing } from '../sim/batting';
+import { createPlayBall, fieldingPlayOf, playBallAt } from '../sim/fielding';
+import { BattedBallFx, battedSpin, battedStyleOf, detectBounces, hrWallCrossTime, impactPulse } from './battedBallFx';
+
+describe('ProSpi A batted-ball VFX system', () => {
+  const swing = (timingDeltaMs: number, dz = 0, dx = 0, style: 'power' | 'meet' = 'power') =>
+    evaluateSwing({
+      cursor: [dx, 0.78 + dz],
+      ballAtSwing: [0, 0.78],
+      timingDeltaMs,
+      batterLefty: false,
+      style,
+    });
+
+  it('selects distinct visual tiers for HR, hard hits, fair hits, and fouls', () => {
+    const hr = swing(0, 0);
+    expect(hr.outcome).toBe('hr');
+    expect(battedStyleOf(hr).tier).toBe('hr');
+    expect(battedStyleOf(hr).coreIntensity).toBeGreaterThan(2);
+    expect(battedStyleOf(hr).sparkCount).toBeGreaterThanOrEqual(24);
+
+    const foul = swing(-85, 0);
+    expect(foul.outcome).toBe('foul');
+    expect(battedStyleOf(foul).tier).toBe('foul');
+    expect(battedStyleOf(foul).coreIntensity).toBeLessThan(battedStyleOf(hr).coreIntensity);
+
+    const grounder = swing(10, 0.08);
+    expect(battedStyleOf(grounder).tier).toBe('fair');
+  });
+
+  it('detects ground bounces on grounders and singles, and wall-crossing time on home runs', () => {
+    const hr = swing(0, 0);
+    const hrPlay = fieldingPlayOf(hr)!;
+    expect(detectBounces(hrPlay)).toEqual([]);
+    const crossT = hrWallCrossTime(hrPlay);
+    expect(crossT).toBeGreaterThan(1.5);
+    expect(crossT).toBeLessThan(hrPlay.ball.durationS);
+
+    const grounder = swing(12, 0.085);
+    const gPlay = fieldingPlayOf(grounder)!;
+    const bounces = detectBounces(gPlay);
+    expect(bounces.length).toBeGreaterThanOrEqual(1);
+    expect(bounces[0].t).toBeGreaterThan(0);
+    expect(bounces[0].t).toBeLessThanOrEqual(gPlay.pickupT + 0.01);
+    expect(hrWallCrossTime(gPlay)).toBe(Infinity);
+  });
+
+  it('computes backspin for fly/HR balls and topspin for grounders', () => {
+    const hr = swing(0, 0);
+    const g = swing(10, 0.085);
+    const axHr = new THREE.Vector3();
+    const axG = new THREE.Vector3();
+    const wHr = battedSpin(hr.contact!, axHr);
+    const wG = battedSpin(g.contact!, axG);
+    expect(wHr).toBeGreaterThan(200);
+    expect(wG).toBeGreaterThan(100);
+    // opposite horizontal spin directions (backspin vs topspin)
+    expect(axHr.x * axG.x).toBeLessThan(0);
+    expect(axHr.length()).toBeCloseTo(1, 5);
+    expect(axG.length()).toBeCloseTo(1, 5);
+  });
+
+  it('runs BattedBallFx start, update, hide, and dispose cleanly across frames', () => {
+    const fx = new BattedBallFx();
+    const hr = swing(0, 0);
+    const play = fieldingPlayOf(hr)!;
+    const pb = createPlayBall();
+    const cam = new THREE.PerspectiveCamera(20, 390 / 844, 0.3, 400);
+    cam.position.set(0, 4.5, 4);
+    cam.lookAt(0, 5, -60);
+    cam.updateMatrixWorld();
+
+    fx.start(play, hr, (t, out) => {
+      const { pos } = playBallAt(play, t, pb);
+      out.set(pos[0], pos[2], -pos[1]);
+    });
+
+    const ballPos = new THREE.Vector3();
+    for (const since of [0.02, 0.1, 0.4, 1.5, 3.0]) {
+      const t = since * 1.7;
+      const { pos, caught, inThrow } = playBallAt(play, t, pb);
+      ballPos.set(pos[0], pos[2], -pos[1]);
+      fx.update({ play, t, since, ballPos, caught, inThrow, camera: cam, px: 0.001, calm: false });
+    }
+    fx.hide();
+    fx.dispose();
+    expect(impactPulse(0.04, 1)).toBeGreaterThan(0);
+    expect(impactPulse(-0.1, 1)).toBe(0);
+    expect(impactPulse(0.5, 1)).toBe(0);
+  });
+});

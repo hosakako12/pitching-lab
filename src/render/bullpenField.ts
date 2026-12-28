@@ -124,10 +124,11 @@ function groundMaterial(): THREE.ShaderMaterial {
       ${GROUND_GLSL}
       void main(){
         vec3 c = surface(vW.xz);
-        // banks of lights high behind the plate and behind the mound: a broad pool on the infield
-        float lit = .62 + .38 * max(dot(vN, normalize(vec3(-.25, 1., -.35))), 0.);
+        // banks of lights high behind the plate and across the outfield: bright infield pool, crisp outfield readability
+        float lit = .64 + .36 * max(dot(vN, normalize(vec3(-.25, 1., -.35))), 0.);
         float pool = exp(-pow(length(vW.xz - vec2(0., -8.)) / 26., 2.));
-        c *= lit * (.5 + .75 * pool);
+        float outfield = exp(-pow(length(vW.xz - vec2(0., -74.)) / 64., 2.));
+        c *= lit * (.52 + .72 * pool + .22 * outfield);
         gl_FragColor = vec4(c, 1.);
       }`,
   });
@@ -173,12 +174,12 @@ function wallMaterial(): THREE.ShaderMaterial {
     fragmentShader: /* glsl */ `
       varying vec2 vUv;
       void main(){
-        // padded panels with seams, the yellow home-run line on top and a dark kick plate
+        // padded panels with seams, crisp yellow home-run line on top and a dark kick plate
         float panel = fract(vUv.x * 60.);
         float seam = smoothstep(.0, .06, panel) * smoothstep(1., .94, panel);
-        vec3 c = vec3(.007, .026, .019) * (.7 + .3*seam);
-        c *= .75 + .35*smoothstep(.0, .9, vUv.y);
-        c = mix(c, vec3(.15, .115, .02), smoothstep(.93, .96, vUv.y));
+        vec3 c = vec3(.009, .034, .024) * (.72 + .28*seam);
+        c *= .78 + .32*smoothstep(.0, .9, vUv.y);
+        c = mix(c, vec3(.42, .32, .05), smoothstep(.92, .955, vUv.y));
         c *= mix(.6, 1., smoothstep(.0, .07, vUv.y));
         gl_FragColor = vec4(c, 1.);
       }`,
@@ -259,7 +260,7 @@ export function createBullpenField(): BullpenField {
   const geometries: THREE.BufferGeometry[] = [];
   const materials: THREE.Material[] = [];
   const add = <G extends THREE.BufferGeometry, M extends THREE.Material>(g: G, m: M) => {
-    geometries.push(g);
+    if (!geometries.includes(g)) geometries.push(g);
     if (!materials.includes(m)) materials.push(m);
     const mesh = new THREE.Mesh(g, m);
     group.add(mesh);
@@ -309,6 +310,16 @@ export function createBullpenField(): BullpenField {
   // the batter's eye: nothing but dark behind the pitcher and the ball
   const eye = add(new THREE.PlaneGeometry(26, STANDS_H + 1.5), new THREE.MeshBasicMaterial({ color: new THREE.Color(0.004, 0.011, 0.01) }));
   eye.position.set(0, WALL_H + (STANDS_H + 1.5) / 2 - 1, -WALL_R - 0.6);
+
+  // foul poles at the left- and right-field corners so deep home runs read clearly
+  const poleMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.88, 0.72, 0.14) });
+  const poleH = 16;
+  const poleGeo = new THREE.CylinderGeometry(0.14, 0.14, poleH, 10);
+  const corner = WALL_R * Math.SQRT1_2;
+  for (const sx of [-1, 1]) {
+    const pole = add(poleGeo, poleMat);
+    pole.position.set(sx * corner, poleH / 2, -corner);
+  }
 
   // floodlights over the stands on both sides
   const lamps = lampMaterial();
