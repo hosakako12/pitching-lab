@@ -1,8 +1,11 @@
 import * as THREE from 'three';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { WINDUP_MS } from '../sim/bullpen';
 import { PITCH_RECIPES, toRelease } from '../sim/pitchModel';
 import { MOUND, moundHeight, RUBBER_Z } from './bullpenField';
-import { DELIVERY, fromRig, groundAt, PitcherPoser, SEG, solveTwoBone, toRig } from './pitcherRig';
+import {
+  copyJoints, createJoints, DELIVERY, fromRig, groundAt, PitcherPoser, PitcherRig, SEG, solveTwoBone, toRig,
+} from './pitcherRig';
 import { toThree } from './statcastScene';
 
 const releaseFor = (alpha: number, lefty: boolean) => toThree(toRelease({ ...PITCH_RECIPES[0].input, alpha, lefty }).posWorld);
@@ -12,6 +15,10 @@ const poserFor = (alpha: number, lefty: boolean) => {
   return p;
 };
 const MOMENTS = Array.from({ length: 32 }, (_, i) => (i / 31) * DELIVERY.finish);
+const SLOTS = [-20, 0, 20, 40, 70, 75];
+/** How far a joint is bent from straight (deg). */
+const bend = (a: THREE.Vector3, joint: THREE.Vector3, b: THREE.Vector3) =>
+  THREE.MathUtils.radToDeg(joint.clone().sub(a).angleTo(b.clone().sub(joint)));
 
 describe('PitcherPoser', () => {
   it.each([-20, 10, 40, 65, 75])('puts the ball exactly at the simulated release at u = 1 (slot %d°, both hands)', (alpha) => {
@@ -108,6 +115,142 @@ describe('PitcherPoser', () => {
     }
     // the hand outruns everything at the release but never teleports (about 1.5 s for 1.55 of u)
     expect(worst).toBeLessThan(0.35);
+  });
+
+  it('stands tall in the set and on the back leg of the lift', () => {
+    const p = poserFor(40, false);
+    const set = p.pose(0, 0, 0);
+    expect(bend(set.hipL, set.kneeL, set.ankleL)).toBeLessThan(22);
+    expect(bend(set.hipR, set.kneeR, set.ankleR)).toBeLessThan(22);
+    const lift = p.pose(DELIVERY.lift, 0, 0);
+    expect(bend(lift.hipR, lift.kneeR, lift.ankleR)).toBeLessThan(25);
+  });
+
+  it('hangs the shin of the lifted leg straight down under a knee out in front', () => {
+    const j = poserFor(40, false).pose(DELIVERY.lift, 0, 0);
+    const front = new THREE.Vector3(0, 0, 1).applyQuaternion(j.pelvisQ);
+    expect(j.kneeL.clone().sub(j.hipL).dot(front)).toBeGreaterThan(0.35);
+    // never folded back behind the hip
+    expect(j.ankleL.clone().sub(j.hipL).dot(front)).toBeGreaterThan(0.25);
+    expect(j.kneeL.clone().sub(j.ankleL).normalize().y).toBeGreaterThan(0.97);
+    const b = bend(j.hipL, j.kneeL, j.ankleL);
+    expect(b).toBeGreaterThan(80);
+    expect(b).toBeLessThan(110);
+  });
+
+  describe.each(SLOTS)('slot %d°', (alpha) => {
+    const p = poserFor(alpha, false);
+
+    it('circles the ball back and up on the throwing side, never behind the head to the glove side', () => {
+      for (let u = 0.45; u <= 0.92; u += 0.005) {
+        const j = p.pose(u, 0, 0);
+        expect(j.handR.x).toBeLessThan(-0.05);
+        if (j.handR.y > j.shoulderR.y) expect(j.handR.x).toBeLessThan(j.head.x - 0.1);
+      }
+    });
+
+    it('leads with a bent elbow, the forearm laid back, and lets go with the arm not quite straight', () => {
+      const j = p.pose(0.92, 0, 0);
+      const lay = bend(j.shoulderR, j.elbowR, j.handR);
+      expect(lay).toBeGreaterThan(75);
+      expect(lay).toBeLessThan(105);
+      // the elbow is ahead of the ball on the way to the plate
+      expect(j.elbowR.z).toBeGreaterThan(j.handR.z + 0.15);
+      const r = p.pose(DELIVERY.release, 0, 0);
+      const flex = bend(r.shoulderR, r.elbowR, r.handR);
+      expect(flex).toBeGreaterThan(18);
+      expect(flex).toBeLessThan(28);
+      for (let u = DELIVERY.strike; u <= 1.25; u += 0.005) {
+        const q = p.pose(u, 0, 0);
+        expect(bend(q.shoulderR, q.elbowR, q.handR)).toBeGreaterThan(14.9);
+      }
+    });
+
+    it('lands on the ground and braces the front leg: neither locked nor in a squat', () => {
+      const at = p.pose(DELIVERY.strike, 0, 0).ankleL.clone();
+      expect(at.y - groundAt(at.x, at.z)).toBeLessThan(0.1);
+      for (let u = DELIVERY.strike; u <= DELIVERY.finish; u += 0.01) {
+        const j = p.pose(u, 0, 0);
+        expect(j.ankleL.distanceTo(at)).toBeLessThan(0.005);
+        const b = bend(j.hipL, j.kneeL, j.ankleL);
+        expect(b).toBeGreaterThan(10);
+        expect(b).toBeLessThan(60);
+      }
+    });
+
+    it('reaches the glove to the plate in the stride and tucks it in at the release', () => {
+      const s = p.pose(DELIVERY.strike, 0, 0);
+      expect(s.handL.z - s.shoulderL.z).toBeGreaterThan(0.5);
+      const r = p.pose(DELIVERY.release, 0, 0);
+      expect(r.handL.distanceTo(r.shoulderL)).toBeLessThan(0.42);
+      expect(r.elbowL.y).toBeLessThan(r.shoulderL.y);
+    });
+
+    it('whips the ball through the release: fast there, and never stalling on the way', () => {
+      /** speed of the hand (m/s) */
+      const speed = (u: number) => {
+        const a = p.pose(u - 0.005, 0, 0).handR.clone();
+        return a.distanceTo(p.pose(u + 0.005, 0, 0).handR) / ((0.01 * WINDUP_MS) / 1000);
+      };
+      expect(speed(DELIVERY.release)).toBeGreaterThan(1.5 * speed(DELIVERY.strike));
+      for (let u = 0.95; u <= 1.04; u += 0.01) expect(speed(u)).toBeGreaterThan(6);
+    });
+
+    it('moves every joint without a jump at 60 fps', () => {
+      const worst = (step: number) => {
+        const prev = createJoints();
+        copyJoints(p.pose(0, 0, 0), prev);
+        let hand = 0;
+        let rest = 0;
+        for (let u = step; u <= DELIVERY.finish; u += step) {
+          const j = p.pose(u, 0, 0);
+          hand = Math.max(hand, j.handR.distanceTo(prev.handR));
+          for (const k of ['pelvis', 'chest', 'head', 'kneeL', 'kneeR', 'ankleL', 'ankleR', 'shoulderR', 'elbowR', 'elbowL', 'handL'] as const) {
+            rest = Math.max(rest, j[k].distanceTo(prev[k]));
+          }
+          copyJoints(j, prev);
+        }
+        return { hand, rest };
+      };
+      const frame = 1000 / 60 / WINDUP_MS;
+      const at60 = worst(frame);
+      // 0.5 m a frame is 30 m/s: under the 41 m/s of a real hand that throws 150 km/h
+      expect(at60.hand).toBeLessThan(0.5);
+      expect(at60.rest).toBeLessThan(0.22);
+      // speed, not a jump: a tenth of the time covers about a tenth of the way
+      const fine = worst(frame / 10);
+      expect(fine.hand).toBeLessThan(at60.hand * 0.15);
+      expect(fine.rest).toBeLessThan(at60.rest * 0.15);
+    });
+  });
+});
+
+describe('PitcherRig', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('eases from the finish back to the set at an even pace, starting and ending without a jump', () => {
+    // the lettering is drawn on a canvas, which node does not have
+    vi.stubGlobal('document', { createElement: () => ({ getContext: () => null }) });
+    const rig = new PitcherRig();
+    const release = releaseFor(40, false);
+    const show = (u: number, dt: number) => {
+      rig.update(u, release, 40, false, dt, 0, 0);
+      return rig.ball.clone();
+    };
+    const set = show(0, 0);
+    const finish = show(DELIVERY.finish, 1 / 60);
+    const way = finish.distanceTo(set);
+    rig.crossfade(0.5);
+    const path = [finish, ...Array.from({ length: 30 }, () => show(0, 1 / 60))];
+    const steps = path.slice(1).map((q, i) => q.distanceTo(path[i]));
+    expect(steps[0]).toBeLessThan(way * 0.02);
+    expect(Math.max(...steps)).toBeLessThan(way * 0.08);
+    // halfway through the time, halfway there
+    expect(path[15].distanceTo(finish) / way).toBeCloseTo(0.5, 1);
+    expect(path[30].distanceTo(set)).toBeLessThan(1e-3);
+    expect(show(0, 1 / 60).distanceTo(set)).toBeLessThan(1e-9);
+    expect(rig.fading).toBe(false);
+    rig.dispose();
   });
 });
 

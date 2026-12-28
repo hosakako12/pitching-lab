@@ -7,8 +7,9 @@ import { KeyTrack } from './keyTrack';
  *
  * Everything is posed in the rig's own frame, that of a right-hander: origin at the front edge of the rubber on top of
  * the mound, +z toward the plate, +y up, -x the throwing (right) side. A left-hander is the same figure mirrored in x.
- * The hips, the trunk and the feet follow keyframes; the knees and the elbows come from two-bone IK, and the throwing
- * hand follows its own path so that at the release (u = 1) it holds the ball exactly where the simulation lets it go.
+ * The hips, the trunk and the feet follow keyframes and the knees come from two-bone IK. Both arms are keyframed as the
+ * directions of the upper arm and of the forearm in the chest's frame, so they are carried by the turning trunk; the
+ * throwing arm's key at the release (u = 1) is solved so that it holds the ball exactly where the simulation lets it go.
  */
 
 /** Lengths of the limbs (m): hip-knee, knee-ankle, shoulder-elbow, elbow-ball centre, and the forearm sleeve. */
@@ -21,7 +22,9 @@ export const PITCHER_HEIGHT = 1.82;
 export const HEAD_TOP = 0.135;
 
 /** Moments of the delivery (u, share of the time from the first move to the release). */
-export const DELIVERY = { lift: 0.32, strike: 0.68, release: 1, finish: 1.55 } as const;
+export const DELIVERY = { lift: 0.34, strike: 0.8, release: 1, finish: 1.55 } as const;
+/** The forearm laid back the farthest, the elbow leading it to the plate (maximum external rotation). */
+const LAYBACK = 0.92;
 
 const RAD = Math.PI / 180;
 const smooth = THREE.MathUtils.smoothstep;
@@ -31,58 +34,144 @@ const clamp = THREE.MathUtils.clamp;
 // Keyframes
 // ---------------------------------------------------------------------------------------------------------------------
 
-const KT = [0, DELIVERY.lift, 0.5, DELIVERY.strike, 0.84, DELIVERY.release, 1.25, DELIVERY.finish];
+const KT = [0, DELIVERY.lift, 0.46, 0.57, 0.68, DELIVERY.strike, LAYBACK, DELIVERY.release, 1.12, 1.25, 1.4, DELIVERY.finish];
 
 /** Channels of a pose. Angles in degrees; positions in the rig's frame. */
 const C = {
   px: 0, py: 1, pz: 2, pYaw: 3, pPitch: 4, pRoll: 5, cYaw: 6, cPitch: 7, cRoll: 8,
   lx: 9, lLift: 10, lz: 11, lYaw: 12, lPitch: 13, rx: 14, rLift: 15, rz: 16, rYaw: 17, rPitch: 18,
-  gx: 19, gy: 20, gz: 21, hx: 22, hy: 23, hz: 24,
 } as const;
-const NCH = 25;
-
-/** Where the throwing hand is cocked (chest frame): high behind the shoulder, laid back. */
-const COCK = [-0.46, 0.74, -0.12];
+const NCH = 19;
 
 /*
  * Yaw: the way the body faces, 0 = the plate, -90 = third base (a right-hander in the set). Pitch: forward bend.
  * Roll: lean toward the throwing side. lift: height of the ankle above where it would stand. Foot pitch: toes down.
- * gx..gz: glove hand, hx..hz: throwing hand, both in the chest frame (+x the glove side, +z the chest's front).
  */
-//                set    lift   drift  strike accel  release follow finish
+//                set    lift   break  down   stride strike lay    release      follow        finish
 const KEYS: number[][] = [
-  /* px     */ [0, 0, 0, 0.02, 0.03, 0.04, 0.06, 0.03],
-  /* py     */ [0.92, 0.95, 0.84, 0.71, 0.7, 0.7, 0.66, 0.8],
-  /* pz     */ [0.26, 0.08, 0.42, 0.8, 1.02, 1.2, 1.36, 1.32],
-  /* pYaw   */ [-90, -102, -96, -45, -5, 15, 32, 14],
-  /* pPitch */ [3, 0, 4, 8, 14, 20, 26, 12],
-  /* pRoll  */ [0, -3, -3, 0, 2, 0, 0, 0],
-  /* cYaw   */ [-88, -112, -108, -95, -42, 8, 48, 10],
-  /* cPitch */ [6, 2, 4, 5, 14, 30, 44, 16],
-  /* cRoll  */ [0, 4, 4, 0, 0, 0, 0, 0],
-  /* lx     */ [0.02, -0.1, -0.04, 0.06, 0.06, 0.06, 0.06, 0.06],
-  /* lLift  */ [0, 0.56, 0.2, 0, 0, 0, 0, 0],
-  /* lz     */ [0.52, 0.14, 0.85, 1.45, 1.45, 1.45, 1.45, 1.45],
-  /* lYaw   */ [-80, -70, -45, -18, -12, -10, -10, -10],
-  /* lPitch */ [0, 25, 10, 0, 0, 0, 0, 0],
-  /* rx     */ [-0.02, -0.02, -0.02, -0.02, 0, 0.02, -0.14, -0.32],
-  /* rLift  */ [0, 0, 0, 0, 0.02, 0.06, 0.45, 0],
-  /* rz     */ [0.06, 0.06, 0.06, 0.12, 0.26, 0.55, 0.95, 1.36],
-  /* rYaw   */ [-90, -90, -90, -82, -45, -15, 10, -5],
-  /* rPitch */ [0, 0, 0, 8, 35, 55, 40, 0],
-  /* gx     */ [0.06, 0.05, 0.28, 0.62, 0.5, 0.24, 0.24, 0.16],
-  /* gy     */ [0.24, 0.3, 0.24, 0.34, 0.24, 0.14, 0.06, 0.18],
-  /* gz     */ [0.26, 0.24, 0.3, 0.1, 0.24, 0.26, 0.26, 0.32],
-  /* hx     */ [-0.02, 0, -0.4, COCK[0], COCK[0], COCK[0], COCK[0], COCK[0]],
-  /* hy     */ [0.22, 0.28, -0.04, COCK[1], COCK[1], COCK[1], COCK[1], COCK[1]],
-  /* hz     */ [0.28, 0.26, 0.06, COCK[2], COCK[2], COCK[2], COCK[2], COCK[2]],
+  /* px     */ [0, 0, 0, -0.01, -0.03, -0.06, -0.1, -0.12, -0.12, -0.1, -0.08, -0.08],
+  /* py     */ [1, 0.995, 0.96, 0.9, 0.82, 0.75, 0.79, 0.84, 0.86, 0.86, 0.88, 0.93],
+  /* pz     */ [0.2, 0.1, 0.22, 0.43, 0.7, 0.97, 1.12, 1.2, 1.29, 1.35, 1.4, 1.43],
+  /* pYaw   */ [-90, -100, -96, -88, -66, -32, -4, 10, 18, 22, 14, 4],
+  /* pPitch */ [2, -2, 0, 3, 5, 8, 14, 20, 26, 28, 20, 10],
+  /* pRoll  */ [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+  /* cYaw   */ [-88, -100, -96, -92, -86, -68, -18, 16, 34, 44, 24, 5],
+  /* cPitch */ [4, 1, 3, 4, 3, 0, 22, 49, 52, 48, 32, 18],
+  /* cRoll  */ [0, 0, 1, 3, 4, 2, 0, 0, 0, 0, 0, 0],
+  /* lx     */ [0.01, -0.44, -0.32, -0.16, -0.06, 0, 0, 0, 0, 0, 0, 0],
+  /* lLift  */ [0, 0.42, 0.27, 0.12, 0.08, 0, 0, 0, 0, 0, 0, 0],
+  /* lz     */ [0.36, 0.28, 0.48, 0.85, 1.24, 1.58, 1.58, 1.58, 1.58, 1.58, 1.58, 1.58],
+  /* lYaw   */ [-86, -80, -72, -58, -38, -12, -8, -8, -8, -8, -8, -8],
+  /* lPitch */ [0, 18, 14, 4, -6, 0, 0, 0, 0, 0, 0, 0],
+  /* rx     */ [0, 0, 0, 0, -0.01, -0.04, -0.09, -0.13, -0.18, -0.24, -0.34, -0.38],
+  /* rLift  */ [0, 0, 0, 0, 0, 0, 0.02, 0.08, 0.28, 0.45, 0.2, 0],
+  /* rz     */ [0.05, 0.05, 0.05, 0.05, 0.09, 0.25, 0.56, 0.76, 0.86, 0.95, 1.28, 1.55],
+  /* rYaw   */ [-90, -90, -90, -90, -84, -62, -32, -12, 0, 6, 0, -4],
+  /* rPitch */ [0, 0, 0, 0, 14, 42, 58, 66, 74, 70, 30, 0],
 ];
 
 /** No overshoot: a lifted knee never kicks past its key. */
 const TRACK = new KeyTrack(KT, KEYS);
 
 /** Lean of the trunk toward the throwing side at the release (deg): over the top leans away, a submarine into it. */
-export const slotRoll = (alpha: number) => -0.45 * (alpha - 25);
+export const slotRoll = (alpha: number) => -0.4 * (alpha - 15) + 10 * lowSlot(alpha);
+/** How low the slot is: 0 from three-quarter up, 1 at a submarine's -20 degrees. */
+const lowSlot = (alpha: number) => clamp((25 - alpha) / 45, 0, 1);
+
+type Dir = readonly [number, number, number];
+/** A moment of an arm: which way the upper arm and the forearm point, in the chest's frame (+x the glove side, +z ahead). */
+interface ArmKey {
+  u: number;
+  upper: Dir;
+  fore: Dir;
+  /** bend of the elbow (deg from straight), where it is not simply the angle between the two: `fore` gives its side */
+  bend?: number;
+}
+
+/**
+ * An arm on its keyframes: the way the upper arm points, how far the elbow is bent and to which side. The bend is a
+ * channel of its own that never overshoots, so that between two keys the elbow can neither lock straight nor flip.
+ */
+class ArmTrack {
+  private readonly track: KeyTrack;
+  private readonly bend: KeyTrack;
+  private readonly d = new Float64Array(6);
+  private readonly b = new Float64Array(1);
+  constructor(keys: readonly ArmKey[]) {
+    const at = keys.map((k) => k.u);
+    const bends: number[] = [];
+    const dirs = keys.map((k) => {
+      const upper = new THREE.Vector3(...k.upper).normalize();
+      const fore = new THREE.Vector3(...k.fore).normalize();
+      bends.push(k.bend === undefined ? upper.angleTo(fore) : k.bend * RAD);
+      const side = fore.addScaledVector(upper, -fore.dot(upper)).normalize();
+      return [...upper.toArray(), ...side.toArray()];
+    });
+    this.track = new KeyTrack(at, dirs[0].map((_, c) => dirs.map((v) => v[c])), true);
+    this.bend = new KeyTrack(at, [bends]);
+  }
+  /** Writes the elbow and the hand of the arm hanging from `shoulder` on a chest turned by `q`. */
+  pose(u: number, shoulder: THREE.Vector3, q: THREE.Quaternion, elbow: THREE.Vector3, hand: THREE.Vector3) {
+    const d = this.d;
+    this.track.sample(u, d);
+    this.bend.sample(u, this.b);
+    const upper = elbow.set(d[0], d[1], d[2]).normalize();
+    const side = hand.set(d[3], d[4], d[5]);
+    side.addScaledVector(upper, -side.dot(upper)).normalize();
+    side.multiplyScalar(Math.sin(this.b[0])).addScaledVector(upper, Math.cos(this.b[0]));
+    elbow.multiplyScalar(SEG.upper).applyQuaternion(q).add(shoulder);
+    hand.multiplyScalar(SEG.fore).applyQuaternion(q).add(elbow);
+  }
+}
+
+const GLOVE_ARM = new ArmTrack([
+  { u: 0, upper: [0.32, -0.9, 0.28], fore: [-0.62, 0.2, 0.76] },
+  { u: DELIVERY.lift, upper: [0.36, -0.82, 0.42], fore: [-0.66, 0.42, 0.62] },
+  { u: 0.46, upper: [0.45, -0.75, 0.48], fore: [-0.35, 0.2, 0.9] },
+  // out toward the plate, elbow up
+  { u: 0.57, upper: [0.8, -0.45, 0.4], fore: [0.45, 0.05, 0.85] },
+  { u: 0.68, upper: [0.94, -0.12, 0.3], fore: [0.85, 0.12, 0.5] },
+  { u: DELIVERY.strike, upper: [0.93, -0.15, 0.3], fore: [0.72, 0.2, 0.66] },
+  // pulled in: the elbow drives down and back, the glove ends on the left ribs
+  { u: LAYBACK, upper: [0.75, -0.65, 0.05], fore: [0.1, 0.45, 0.88] },
+  { u: DELIVERY.release, upper: [0.42, -0.88, -0.2], fore: [-0.48, -0.02, 0.86] },
+  { u: 1.25, upper: [0.46, -0.85, -0.25], fore: [-0.42, 0, 0.9] },
+  { u: DELIVERY.finish, upper: [0.35, -0.9, 0.15], fore: [-0.45, 0.25, 0.85] },
+]);
+
+/** The throwing arm for an arm slot, with the directions solved for its release. */
+function throwingArm(alpha: number, upper: Dir, fore: Dir): ArmTrack {
+  // a low slot carries the ball lower and wider into the cocking
+  const low = lowSlot(alpha);
+  const layUpper: Dir = [-0.92, 0.08, 0.38];
+  const layFore: Dir = [-0.31, 0.31 - 0.2 * low, -0.9];
+  const mix = (a: Dir, b: Dir, t: number): Dir => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+  return new ArmTrack([
+    { u: 0, upper: [-0.32, -0.9, 0.28], fore: [0.62, 0.2, 0.76] },
+    { u: DELIVERY.lift, upper: [-0.36, -0.82, 0.42], fore: [0.66, 0.42, 0.62] },
+    // the hands break: down past the thigh, then back and up in one circle on the throwing side
+    { u: 0.46, upper: [-0.4, -0.88, 0.22], fore: [0.2, -0.45, 0.87] },
+    { u: 0.57, upper: [-0.55, -0.8, 0.05], fore: [-0.3, -0.9, 0.32] },
+    { u: 0.68, upper: [-0.93, -0.3, 0.05], fore: [-0.75, -0.35, 0.55] },
+    // the ball up over the elbow at the foot strike
+    { u: DELIVERY.strike, upper: [-0.98, 0.02, -0.12], fore: [-0.2 - 0.1 * low, 0.95 - 0.35 * low, 0.2 + 0.3 * low] },
+    // the elbow leads to the plate, the forearm lies back behind it, then snaps through last
+    { u: LAYBACK, upper: layUpper, fore: layFore },
+    { u: 0.965, upper: mix(layUpper, upper, 1.1), fore: mix(layFore, fore, 0.2), bend: 58 },
+    { u: DELIVERY.release, upper, fore },
+    // out after the ball, then down and across the body, past the front hip and knee
+    { u: 1.06, upper: mix(upper, [-0.72, -0.1, 0.7], 0.6), fore: [-0.38, 0, 0.92] },
+    { u: 1.14, upper: [-0.3, -0.42, 0.86], fore: [0.2, -0.75, 0.62] },
+    { u: 1.25, upper: [0.3, -0.66, 0.68], fore: [0.68, -0.75, 0.2] },
+    { u: DELIVERY.finish, upper: [-0.35, -0.9, 0.15], fore: [0.45, 0.2, 0.87] },
+  ]);
+}
+
+/** Bend of the elbow at the release (deg from straight), and the reach from the shoulder to the ball that leaves. */
+const RELEASE_FLEX = 23;
+const RELEASE_REACH = Math.sqrt(SEG.upper ** 2 + SEG.fore ** 2 + 2 * SEG.upper * SEG.fore * Math.cos(RELEASE_FLEX * RAD));
+/** How far the arm reaches ahead of the shoulder at the release, against its reach along the slot. */
+const RELEASE_AHEAD = 0.48;
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Pose solver
@@ -152,12 +241,12 @@ const tmpE = new THREE.Euler();
 /** scratch of the IK */
 const ikDir = new THREE.Vector3();
 const ikBend = new THREE.Vector3();
-/** scratch of the pose: a target, a pole, the way the hips face, a side, a direction */
+/** scratch of the pose: a target, a pole, the way the hips face, a direction, a turn */
 const tC = new THREE.Vector3();
 const tPole = new THREE.Vector3();
 const tFwd = new THREE.Vector3();
-const tSide = new THREE.Vector3();
 const tD = new THREE.Vector3();
+const tQ = new THREE.Quaternion();
 
 /**
  * Two-bone IK: the middle joint of the chain from `root` toward `target`, bent toward `pole`. Writes the middle joint
@@ -182,55 +271,72 @@ export function solveTwoBone(
   end.copy(root).addScaledVector(dir, d);
 }
 
-/** Directions of the throwing elbow along the delivery (chest frame), at u = 0, 0.5, 0.68, 1, 1.3, 1.55. */
-const ELBOW_U = [0, 0.5, 0.68, 1, 1.3, 1.55];
-const ELBOW_DIR = [[-0.6, -1, 0], [-0.6, -0.4, -0.7], [-1, -0.2, -0.1], [-1, -0.6, -0.2], [-0.6, 0, 0.8], [-0.6, -0.6, 0.4]];
+/** Brings the limbs of a blended pose back to their lengths, the knees and the elbows bent the way the blend left them. */
+export function settleLimbs(j: PitcherJoints) {
+  for (const s of ['L', 'R'] as const) {
+    const [hip, knee, ankle] = [j[`hip${s}`], j[`knee${s}`], j[`ankle${s}`]];
+    solveTwoBone(hip, ankle, knee, SEG.thigh, SEG.shin, knee, ankle);
+    const [shoulder, elbow, hand] = [j[`shoulder${s}`], j[`elbow${s}`], j[`hand${s}`]];
+    solveTwoBone(shoulder, hand, elbow, SEG.upper, SEG.fore, elbow, hand);
+  }
+}
 
-/** Solves the pitcher's joints for a moment of the delivery. Allocates nothing once built. */
+/** Solves the pitcher's joints for a moment of the delivery. Allocates nothing between changes of the release. */
 export class PitcherPoser {
   readonly joints = createJoints();
   private readonly p = new Float64Array(NCH);
-  private readonly release = new THREE.Vector3(-0.725, 1.58, 1.85);
+  private readonly release = new THREE.Vector3();
   private readonly delta = new THREE.Vector3();
-  private alpha = Number.NaN;
-  private readonly chestLocal = new THREE.Vector3();
+  private alpha = 40;
+  private arm = throwingArm(40, [-0.9, 0.2, 0.3], [-0.6, 0.6, 0.5]);
 
   /** Where the ball leaves the hand (rig frame) and the arm slot it is thrown from (deg). */
   setRelease(local: THREE.Vector3, alpha: number) {
     if (alpha === this.alpha && local.equals(this.release)) return;
     this.alpha = alpha;
     this.release.copy(local);
-    // where the throwing shoulder has to be for the arm to reach the release along its slot
-    this.delta.set(0, 0, 0);
-    this.pose(DELIVERY.release, 0, 0);
+    // bring the throwing shoulder to where the arm reaches the release along its slot, a little bent
     const a = alpha * RAD;
-    const want = tC.set(-Math.cos(a), Math.sin(a), 0.3).normalize().multiplyScalar(-0.6).add(this.release);
-    const d = want.sub(this.joints.shoulderR);
-    this.delta.set(clamp(d.x, -0.25, 0.25), clamp(d.y, -0.18, 0.12), clamp(d.z, -0.35, 0.35));
+    this.delta.set(0, 0, 0);
+    const j = this.pose(DELIVERY.release, 0, 0);
+    tC.set(-Math.cos(a), Math.sin(a), RELEASE_AHEAD).setLength(RELEASE_REACH);
+    this.delta.copy(local).sub(tC).sub(j.shoulderR);
+    this.pose(DELIVERY.release, 0, 0);
+    // the forearm rolls one way about the upper arm: laid back, up, over the front and down. At the release it is on its
+    // way over the top, in whatever plane the trunk leans to
+    const pole = tPole.set(0, -1, -0.25).applyQuaternion(j.chestQ).add(j.shoulderR);
+    solveTwoBone(j.shoulderR, local, pole, SEG.upper, SEG.fore, j.elbowR, j.handR);
+    const inv = tQ.copy(j.chestQ).invert();
+    const turned = (from: THREE.Vector3, to: THREE.Vector3): Dir => tD.subVectors(to, from).applyQuaternion(inv).toArray();
+    this.arm = throwingArm(alpha, turned(j.shoulderR, j.elbowR), turned(j.elbowR, j.handR));
   }
 
-  /** Bring the hips (and so the shoulder) to where the release needs them, from the stride on. */
+  /** How much of the hips' correction for the release applies: from the stride on, and less after the release. */
   private shift(u: number) {
-    return u <= 1 ? smooth(u, 0.5, 1) : 1 - 0.6 * smooth(u, 1, 1.45);
+    return u <= 1 ? smooth(u, 0.62, 1) : 1 - 0.7 * smooth(u, 1, 1.45);
   }
 
   /** `u` = moment of the delivery (0 = set .. 1 = release .. 1.55 = finish); `time` (s) drives the breathing at rest. */
   pose(u: number, time = 0, breath = 1): PitcherJoints {
     const p = this.p;
     const j = this.joints;
-    const alpha = Number.isFinite(this.alpha) ? this.alpha : 40;
+    const alpha = this.alpha;
     TRACK.sample(u, p);
 
-    // the arm slot: leans and bends the trunk around the release
-    const bump = smooth(u, 0.55, 0.92) * (1 - smooth(u, 1.08, 1.4));
-    const low = Math.max(0, 15 - alpha);
+    // the arm slot comes from the trunk: it leans with the slot, and hinges at the hips for a low one
+    const bump = smooth(u, 0.6, 0.94) * (1 - smooth(u, 1.06, 1.42));
+    const low = lowSlot(alpha);
     p[C.cRoll] += slotRoll(alpha) * bump;
-    p[C.cPitch] += low * 0.7 * bump;
-    p[C.py] -= low * 0.004 * bump;
+    p[C.pRoll] += slotRoll(alpha) * 0.35 * bump;
+    p[C.cPitch] += 14 * low * bump;
+    p[C.pPitch] += 12 * low * bump;
     const w = this.shift(u);
     p[C.px] += this.delta.x * w;
     p[C.py] += this.delta.y * w;
     p[C.pz] += this.delta.z * w;
+    // the feet go along sideways, so that the hips stay over them: the front one lands there and stays
+    p[C.lx] += this.delta.x * 0.6 * smooth(u, DELIVERY.lift, DELIVERY.strike);
+    p[C.rx] += this.delta.x * 0.7 * w;
     // breathing in the set
     const rest = 1 - smooth(u, 0, 0.08);
     p[C.py] += 0.006 * Math.sin(time * 1.7) * rest * breath;
@@ -259,72 +365,20 @@ export class PitcherPoser {
     const foot = (x: number, lift: number, z: number, pitch: number, out: THREE.Vector3) =>
       out.set(x, groundAt(x, z) + ANKLE_H + lift + Math.max(0, Math.sin(pitch * RAD)) * TOE * 0.9, z);
     foot(p[C.lx], p[C.lLift], p[C.lz], p[C.lPitch], tC);
-    const side = tSide.set(1, 0, 0).applyQuaternion(j.pelvisQ);
-    const pole = tPole.copy(j.hipL).addScaledVector(forward, 1).addScaledVector(side, 0.15);
-    pole.y += p[C.lLift] * 1.6;
+    const pole = tPole.copy(j.hipL).add(forward);
+    // the lifted knee comes up, its shin hanging under it
+    pole.y += p[C.lLift] * 2;
     solveTwoBone(j.hipL, tC, pole, SEG.thigh, SEG.shin, j.kneeL, j.ankleL);
     foot(p[C.rx], p[C.rLift], p[C.rz], p[C.rPitch], tC);
-    side.set(-1, 0, 0).applyQuaternion(j.pelvisQ);
-    pole.copy(j.hipR).addScaledVector(forward, 1).addScaledVector(side, 0.15);
-    pole.y += p[C.rLift] * 1.2;
+    // the back knee stays low when its foot kicks up behind
+    pole.copy(j.hipR).add(forward);
     solveTwoBone(j.hipR, tC, pole, SEG.thigh, SEG.shin, j.kneeR, j.ankleR);
     j.footLQ.setFromEuler(tmpE.set(p[C.lPitch] * RAD, p[C.lYaw] * RAD, 0, 'YXZ'));
     j.footRQ.setFromEuler(tmpE.set(p[C.rPitch] * RAD, p[C.rYaw] * RAD, 0, 'YXZ'));
 
-    // glove arm
-    atChest(p[C.gx], p[C.gy], p[C.gz], tC);
-    pole.set(0.4, -1, -0.1).applyQuaternion(j.chestQ).add(j.shoulderL);
-    solveTwoBone(j.shoulderL, tC, pole, SEG.upper, SEG.fore, j.elbowL, j.handL);
-
-    // throwing arm: its own path through the cocking, the whip into the release and the follow-through
-    this.throwingHand(u, alpha, tC);
-    this.elbowPole(u, pole);
-    solveTwoBone(j.shoulderR, tC, pole.add(j.shoulderR), SEG.upper, SEG.fore, j.elbowR, j.handR);
+    GLOVE_ARM.pose(u, j.shoulderL, j.chestQ, j.elbowL, j.handL);
+    this.arm.pose(u, j.shoulderR, j.chestQ, j.elbowR, j.handR);
     return j;
-  }
-
-  private throwingHand(u: number, alpha: number, out: THREE.Vector3) {
-    const j = this.joints;
-    const p = this.p;
-    const low = clamp((25 - alpha) / 45, 0, 1);
-    const cock = this.chestLocal.set(COCK[0] - 0.1 * low, COCK[1] - 0.22 * low, COCK[2]);
-    if (u <= DELIVERY.strike) {
-      const k = smooth(u, 0.5, DELIVERY.strike);
-      out.set(p[C.hx] + (cock.x - COCK[0]) * k, p[C.hy] + (cock.y - COCK[1]) * k, p[C.hz]);
-      out.applyQuaternion(j.chestQ).add(j.chest);
-      return out;
-    }
-    if (u <= DELIVERY.release) {
-      const t = (u - DELIVERY.strike) / (DELIVERY.release - DELIVERY.strike);
-      const e = t * t;
-      out.copy(cock).applyQuaternion(j.chestQ).add(j.chest).lerp(this.release, e);
-      // swing out along the slot, around the head rather than through it
-      const a = alpha * RAD;
-      return out.addScaledVector(tD.set(-Math.cos(a), Math.sin(a), 0.2).normalize(), 0.16 * Math.sin(Math.PI * e));
-    }
-    const across = tD.set(0.3, -0.3, 0.32).applyQuaternion(j.chestQ).add(j.chest);
-    if (u <= 1.3) {
-      const t = (u - 1) / 0.3;
-      const e = 1 - (1 - t) * (1 - t);
-      out.copy(this.release).lerp(across, e);
-      out.y -= 0.04 * Math.sin(Math.PI * e);
-      out.z += 0.14 * Math.sin(Math.PI * e);
-      return out;
-    }
-    const t = smooth(u, 1.3, DELIVERY.finish);
-    const fin = this.chestLocal.set(0.14, -0.16, 0.3).applyQuaternion(j.chestQ).add(j.chest);
-    return out.copy(across).lerp(fin, t);
-  }
-
-  /** Where the throwing elbow points (rig frame, relative to the shoulder). */
-  private elbowPole(u: number, out: THREE.Vector3) {
-    let i = 0;
-    while (i < ELBOW_U.length - 2 && u > ELBOW_U[i + 1]) i++;
-    const t = smooth(u, ELBOW_U[i], ELBOW_U[i + 1]);
-    const a = ELBOW_DIR[i];
-    const b = ELBOW_DIR[i + 1];
-    out.set(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t).normalize();
-    return out.applyQuaternion(this.joints.chestQ);
   }
 }
 
@@ -387,8 +441,8 @@ export class PitcherRig {
   readonly poser = new PitcherPoser();
   private readonly shown = createJoints();
   private readonly from = createJoints();
-  private fade = 0;
-  private fadeFor = 0;
+  private fade = 1;
+  private fadeFor = 1;
   private readonly releaseLocal = new THREE.Vector3();
 
   private readonly pelvisG = new THREE.Group();
@@ -537,6 +591,11 @@ export class PitcherRig {
     this.root.position.set(0, MOUND.top, RUBBER_Z);
   }
 
+  /** Whether a crossfade is still running. */
+  get fading() {
+    return this.fade < 1;
+  }
+
   /** Blends from the pose on screen into whatever comes next over `seconds` (a new delivery, the reset to the set). */
   crossfade(seconds: number) {
     copyJoints(this.shown, this.from);
@@ -554,15 +613,12 @@ export class PitcherRig {
     for (const l of this.letters) l.scale.x = lefty ? -1 : 1;
     this.poser.setRelease(toRig(release, lefty, this.releaseLocal), alpha);
     const j = this.poser.pose(u, time, breath);
-    copyJoints(j, this.shown);
+    this.fade = Math.min(1, this.fade + dt / this.fadeFor);
     if (this.fade < 1) {
-      this.fade = Math.min(1, this.fade + dt / this.fadeFor);
-      const k = smooth(this.fade, 0, 1);
-      blendJoints(this.from, j, k);
       copyJoints(this.from, this.shown);
-      // keep blending from where the previous frame was, so the fade eases on a moving pose
-      copyJoints(this.shown, this.from);
-    }
+      blendJoints(this.shown, j, smooth(this.fade, 0, 1));
+      settleLimbs(this.shown);
+    } else copyJoints(j, this.shown);
     const s = this.shown;
     this.pelvisG.position.copy(s.pelvis);
     this.pelvisG.quaternion.copy(s.pelvisQ);

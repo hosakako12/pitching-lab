@@ -744,6 +744,9 @@ export const BullpenCanvas3D: React.FC = () => {
     /** the phase seen last frame, and the moment of the delivery the pitcher was at */
     let lastPhase: BullpenPhase | null = null;
     let pitcherU = 0;
+    /** what the pitcher is throwing, and where he lets it go */
+    let thrownInput = usePitchStore.getState().currentResult.input;
+    let release = releaseOfPitch(usePitchStore.getState().currentResult);
     /** the side on screen, the pitch at bat its path was drawn for, and the swing already heard */
     let lastRole: BullpenRole | null = null;
     let batFor: BullpenThrow | null = null;
@@ -866,10 +869,11 @@ export const BullpenCanvas3D: React.FC = () => {
       // --- the delivery: set, windup and release on the store's clock, then the follow-through
       if (phaseNow !== lastPhase) {
         if (phaseNow === 'delivery') {
-          rig.crossfade(calm ? 0.06 : 0.16);
+          // thrown again before he is back in the set: he gets there during the leg lift
+          rig.crossfade(calm ? 0.06 : pitcherU > 0 || rig.fading ? 0.4 : 0.16);
           live = null;
         } else if (phaseNow === 'aim' && lastPhase !== null && pitcherU > 0) {
-          rig.crossfade(calm ? 0.15 : 0.55);
+          rig.crossfade(calm ? 0.15 : 0.7);
         }
         lastPhase = phaseNow;
       }
@@ -877,11 +881,18 @@ export const BullpenCanvas3D: React.FC = () => {
       else if (phaseNow === 'flight' || phaseNow === 'result') {
         pitcherU = Math.min(DELIVERY.finish, 1 + (clock - st.bullpenLaunchAt) / WINDUP_MS);
       } else pitcherU = 0;
-      // the pitcher throws what the delivery locked; after the release, the pitch that left his hand
-      const thrownInput = phaseNow === 'delivery' && lock ? lock.input : live && phaseNow !== 'aim' ? live.result.input : res.input;
-      const release = phaseNow === 'delivery' && lock
-        ? releaseOf(lock.input, lock.profile)
-        : live && phaseNow !== 'aim' ? releaseOfPitch(live.result) : releaseOf(res.input, st.profile);
+      // the pitcher throws what the delivery locked; after the release, the pitch that left his hand. He finishes that
+      // one whatever is dialled in meanwhile: a new setup counts from the set on
+      if (phaseNow === 'delivery' && lock) {
+        thrownInput = lock.input;
+        release = releaseOf(lock.input, lock.profile);
+      } else if (phaseNow === 'aim') {
+        thrownInput = res.input;
+        release = releaseOf(res.input, st.profile);
+      } else if (live) {
+        thrownInput = live.result.input;
+        release = releaseOfPitch(live.result);
+      }
       rig.update(pitcherU, release, thrownInput.alpha, thrownInput.lefty, dt, now / 1000, calm ? 0 : 1);
 
       // --- clock of the flight: from the moment the ball left the hand
