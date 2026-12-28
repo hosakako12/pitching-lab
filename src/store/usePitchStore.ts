@@ -21,6 +21,7 @@ import {
   addToStats, battingFlight, evaluateSwing, evaluateTake, NO_STATS, pickBattingCourse, pickRandomBattingPitch, SWING_LEAD_MS,
   type BattingStats, type SwingResult,
 } from '../sim/batting';
+import { fieldingPlayOf, playDurationS, PLAY_MAX_S } from '../sim/fielding';
 import { SeededRng } from '../sim/rng';
 import { bounded, mergeInput, mergeProfile, TARGET_LIMITS } from '../sim/sanitize';
 
@@ -43,12 +44,14 @@ export type BattingPitchMode = 'fixed' | 'random';
 export const BATTING_HOLD_MS = 2400;
 /** A tap this soon after the result (ms) belongs to the swing before it and does not start the next pitch. */
 export const BATTING_GUARD_MS = 450;
-/** A batted ball is shown at this pace, for no longer than so many ms. */
+/** A batted ball and the play the fielders make on it are shown at this pace, for no longer than so many ms. */
 export const BATTED_PACE = 1.7;
-export const BATTED_MAX_MS = 3200;
-/** Milliseconds a batted ball stays on screen. */
-export const battedShowMs = (r: SwingResult): number =>
-  r.contact ? Math.min(BATTED_MAX_MS, (r.contact.ball.durationS * 1000) / BATTED_PACE) : 0;
+export const BATTED_MAX_MS = (PLAY_MAX_S * 1000) / BATTED_PACE;
+/** Milliseconds a batted ball stays on screen: until the fielders are done with it. */
+export const battedShowMs = (r: SwingResult): number => {
+  const play = fieldingPlayOf(r);
+  return play ? Math.min(BATTED_MAX_MS, (playDurationS(play) * 1000) / BATTED_PACE) : 0;
+};
 
 /** A swing under way: judged when it starts, told when the bat gets there. */
 export interface BattingSwing {

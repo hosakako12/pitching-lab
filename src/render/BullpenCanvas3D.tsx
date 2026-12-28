@@ -1,11 +1,12 @@
 import React, { useEffect, useRef } from 'react';
 import * as THREE from 'three';
 import { stadiumAudio } from '../audio/pitchAudio';
-import { battedAt, CORE_RADIUS_M, MEET_RADIUS_M } from '../sim/batting';
+import { CORE_RADIUS_M, MEET_RADIUS_M } from '../sim/batting';
 import {
   AIM_MODE_COPY, arrivalHeight, insideSign, MAX_THROWS, sampleZoneBreak, TARGET_HOME, WINDUP_MS, zoneBreakPath,
   type BreakPreview, type BullpenThrow, type ZoneBreakPath,
 } from '../sim/bullpen';
+import { createFielderState, createPlayBall, fielderStateAt, fieldingPlayOf, playBallAt, type FieldingPlay } from '../sim/fielding';
 import { BALL_RADIUS_M, sampleAtTime, STRIKE_ZONE, Y_PLATE } from '../sim/physics';
 import { toRelease, type PitcherInput, type PitcherBaseProfile, type PitchSimulationResult } from '../sim/pitchModel';
 import {
@@ -17,10 +18,11 @@ import { BatterRig, FOLLOW_MS, loadMoment, SWING, swingMoment } from './batterRi
 import { createBullpenField } from './bullpenField';
 import {
   CAMERA_FROM_PLATE_M, captionOffset, fitBattingShot, fitBullpenShot, flightWarp, followLook, keepInView, pinToView, placeLabels,
-  platePpm, screenFlight, traceArrow, viewBoxPx, type ArrowTrace, type BullpenShot, type LabelBox, type ScreenPoint,
+  platePpm, playShot, screenFlight, traceArrow, viewBoxPx, type ArrowTrace, type BullpenShot, type LabelBox, type ScreenPoint,
 } from './bullpenView';
 import { mittRecoil } from './cameraRig';
 import { Hairlines, loadMitt, loop } from './catcherStage';
+import { FieldersRig, type FieldersFrame } from './fieldersRig';
 import { GlNotice } from './GlNotice';
 import { useGlStage } from './glStage';
 import { DELIVERY, PitcherRig } from './pitcherRig';
@@ -39,6 +41,11 @@ const HOLD = 1.5;
 const BALL_PX = 2.3;
 /** The same for a ball hit out over the field. */
 const BATTED_PX = 3;
+const HELD_PX = 1.6;
+/** How fast the lens goes after a ball in play, and back to the plate (1/s); without motion it moves once, slowly. */
+const CHASE_RATE = 5;
+const BACK_RATE = 6;
+const CALM_RATE = 1.6;
 const MARK_PX = 5;
 const LABEL_GAP_PX = 2;
 const LABEL_FONT_PX = 12;
@@ -685,7 +692,8 @@ export const BullpenCanvas3D: React.FC = () => {
     // --- the pitcher on the mound and the batter in his box
     const rig = new PitcherRig();
     const batter = new BatterRig();
-    scene.add(rig.root, batter.root);
+    const fielders = new FieldersRig();
+    scene.add(rig.root, batter.root, fielders.root);
 
     // --- strike zone, drawn over the glove so that its nine cells can always be read
     const v3 = (x: number, y: number, z = -Y_PLATE) => new THREE.Vector3(x, y, z);
@@ -950,6 +958,18 @@ export const BullpenCanvas3D: React.FC = () => {
     /** what the batter is doing: waiting in his stance, loading, or swinging */
     let batterDoes: 'rest' | 'load' | 'swing' = 'rest';
     const follow3 = new THREE.Vector3();
+    /** the play on the ball that was hit, the time it was last drawn at, the ball in it and the man to keep in view */
+    let playNow: FieldingPlay | null = null;
+    let playT = -1;
+    const playBall = createPlayBall();
+    const stillBall = createPlayBall();
+    const batted3 = new THREE.Vector3();
+    const manState = createFielderState();
+    const man = new THREE.Vector3();
+    const playLens: BullpenShot = { pos: new THREE.Vector3(), look: new THREE.Vector3(), fov: 0 };
+    const watched = new THREE.Vector3();
+    const PLATE = v3(0, 0.8);
+    const fieldersFrame: FieldersFrame = { play: null, t: 0, look: watched, alert: 0, dt: 0, time: 0, breath: 1, px: 0 };
 
     // --- numbers of the markers: laid out once per framing, on the screen the lens settles on
     const settled = new THREE.PerspectiveCamera(16, 1, 0.3, 400);
@@ -1104,9 +1124,16 @@ export const BullpenCanvas3D: React.FC = () => {
       if (live && !flying && !caught) {
         caught = true;
         heldWith = res;
-        if (contact) {
-          const span = Math.min(contact.ball.durationS, (battedShowMs(swing!.result) / 1000) * BATTED_PACE);
-          battedTrail.update((_, k, out) => out.copy(toThree(battedAt(contact.ball, span * k))));
+        playNow = swing && fieldingPlayOf(swing.result);
+        playT = -1;
+        if (playNow) {
+          // the path of the ball up to the glove; the throw has a line of its own
+          const play = playNow;
+          const span = Math.min(play.ball.durationS, play.pickupT, play.durationS);
+          battedTrail.update((_, k, out) => {
+            const { pos } = playBallAt(play, Math.min(span * k, span - 1e-4), playBall);
+            out.set(pos[0], pos[2], -pos[1]);
+          });
           battedTrail.mesh.visible = true;
         }
         if (st.soundEnabled && since < 0.25) {
@@ -1146,9 +1173,45 @@ export const BullpenCanvas3D: React.FC = () => {
         shotFor = want;
         shot = live && !bat ? fitBullpenShot(viewWidth, viewHeight, [live.arrivalX, live.arrivalZ]) : usual;
       }
-      /** where the ball off the bat is now */
-      const batted = live && contact && since >= 0 ? toThree(battedAt(contact.ball, since * BATTED_PACE)) : null;
-      const chase = !!batted && !calm && since > 0.06;
+      // --- the fielders' play on the ball off the bat, at its own pace
+      const play = live && contact && since >= 0 ? playNow : null;
+      const t = since * BATTED_PACE;
+      /** where the ball off the bat is now: in the air, in a glove, in the throw */
+      let batted: THREE.Vector3 | null = null;
+      if (play) {
+        const { pos } = playBallAt(play, t, playBall);
+        batted = batted3.set(pos[0], pos[2], -pos[1]);
+        // a pop of leather for the catch, and for the throw that arrives
+        for (const at of play.catches) {
+          if (st.soundEnabled && playT >= 0 && playT < at && t >= at) stadiumAudio.playCatch(at === play.throwEndT ? 130 : 110);
+        }
+        playT = t;
+      }
+      fieldersFrame.play = play;
+      fieldersFrame.t = t;
+      if (batted) watched.copy(batted);
+      else watched.copy(PLATE);
+      fieldersFrame.alert = phaseNow === 'delivery' ? s(pitcherU, 0.55, 0.95) : phaseNow === 'flight' ? 1 : 0;
+      fieldersFrame.dt = dt;
+      fieldersFrame.time = now / 1000;
+      fieldersFrame.breath = calm ? 0 : 1;
+      fieldersFrame.px = (2 * Math.tan((camera.fov * Math.PI) / 360)) / viewHeight;
+      fielders.update(fieldersFrame);
+      /** a foul is only looked after; a ball in play lifts the lens over the plate */
+      const inPlay = !!play && play.outcome !== 'foul' && since > 0.06;
+      const chase = !!play && !inPlay && !calm && since > 0.06;
+      if (play && inPlay) {
+        // without motion the lens settles once on the spot where the play is made and stays there
+        const at = calm ? Math.min(play.pickupT, play.ball.hangS) : t;
+        const who = play.receiver && at >= play.pickupT + 0.12 ? play.receiver : play.fielder;
+        const { pos } = fielderStateAt(play, who, at, manState);
+        man.set(pos[0], 1, -pos[1]);
+        if (calm) {
+          const { pos: p } = playBallAt(play, at, stillBall);
+          follow3.set(p[0], p[2], -p[1]);
+        } else follow3.copy(batted!);
+        playShot(follow3, man, usual, camera.aspect, playLens);
+      }
       caption.set(AIM_MODE_COPY[st.bullpenAimMode].cursorJa);
 
       // --- break preview: follows the pitch, grip and sliders in about 140 ms, steps aside while a ball is out
@@ -1173,15 +1236,18 @@ export const BullpenCanvas3D: React.FC = () => {
         layoutFor = layoutKey;
         layout(st.bullpenThrows, lefty, st.targetX, st.targetZ);
       }
-      const k = resized ? 1 : 1 - Math.exp(-dt * 6);
-      cam.pos.lerp(shot.pos, k);
-      // the lens turns after a ball that was hit, and comes back to the plate for the next one
-      cam.look.lerp(chase ? followLook(batted!, usual, follow3) : shot.look, k);
-      cam.fov += (shot.fov * (chase ? 1.15 : 1) - cam.fov) * k;
+      const goTo = inPlay ? playLens : shot;
+      const k = resized ? 1 : 1 - Math.exp(-dt * (inPlay ? (calm ? CALM_RATE : CHASE_RATE) : BACK_RATE));
+      cam.pos.lerp(goTo.pos, k);
+      // the lens goes after a ball that was hit, and comes back to the plate for the next one
+      cam.look.lerp(chase ? followLook(batted!, usual, follow3) : goTo.look, k);
+      cam.fov += (goTo.fov * (chase ? 1.15 : 1) - cam.fov) * k;
+      // at bat the finger aims through the usual framing even while the lens is out over the field
+      const aimed = bat ? shot : cam;
       lens.aspect = camera.aspect;
-      lens.fov = cam.fov;
-      lens.position.copy(cam.pos);
-      lens.lookAt(cam.look);
+      lens.fov = aimed.fov;
+      lens.position.copy(aimed.pos);
+      lens.lookAt(aimed.look);
       lens.updateProjectionMatrix();
       lens.updateMatrixWorld();
       // breath, a nudge at the release and a knock from the catch
@@ -1247,11 +1313,10 @@ export const BullpenCanvas3D: React.FC = () => {
           m.material.uniforms.uHead.value = live ? w : 1;
           m.material.uniforms.uPx.value = 1.4 * px;
         }
-        if (batted && contact) {
-          const span = (battedShowMs(swing!.result) / 1000) * BATTED_PACE;
-          battedTrail.mesh.material.uniforms.uHead.value = Math.min(1, (since * BATTED_PACE) / Math.min(contact.ball.durationS, span));
-        }
-        battedTrail.mesh.material.uniforms.uA.value = contact?.sweet ? 1.8 : 1.2;
+        if (play) battedTrail.mesh.material.uniforms.uHead.value = Math.min(1, t / Math.min(play.ball.durationS, play.pickupT, play.durationS));
+        // it steps back once the ball is in a glove
+        battedTrail.mesh.material.uniforms.uA.value =
+          (contact?.sweet ? 1.8 : 1.2) * (play && play.pickupT < Infinity ? 1 - 0.7 * s(t, play.pickupT, play.pickupT + 0.6) : 1);
         battedTrail.mesh.material.uniforms.uPx.value = 2 * px;
         if (!live) battedTrail.mesh.visible = false;
       }
@@ -1327,7 +1392,9 @@ export const BullpenCanvas3D: React.FC = () => {
         else ball.group.position.copy(stand.position);
         ball.group.quaternion.setFromAxisAngle(axis, turn).multiply(q0);
       }
-      const least = ((batted ? BATTED_PX : BALL_PX) * px * cam.pos.distanceTo(ball.group.position)) / BALL_RADIUS_M;
+      // in a glove it needs no help to be seen
+      const leastPx = batted ? (playBall.caught ? HELD_PX : BATTED_PX) : BALL_PX;
+      const least = (leastPx * px * cam.pos.distanceTo(ball.group.position)) / BALL_RADIUS_M;
       ball.group.scale.setScalar(Math.max(1, least));
 
       // --- paths and arrivals
@@ -1363,7 +1430,7 @@ export const BullpenCanvas3D: React.FC = () => {
       el.removeEventListener('keydown', nudge);
       window.removeEventListener('pointerup', unlock);
       window.removeEventListener('keydown', unlock);
-      for (const o of [zone, cells, cursor, inside, outside, caption, landing, arrow, ghost, ...trails, ...marks, meet, zoneTracker, pitchTrail, battedTrail, ball, rig, batter, field]) o.dispose();
+      for (const o of [zone, cells, cursor, inside, outside, caption, landing, arrow, ghost, ...trails, ...marks, meet, zoneTracker, pitchTrail, battedTrail, ball, rig, batter, fielders, field]) o.dispose();
       pane.geometry.dispose();
       pane.material.dispose();
       mitt.traverse((o) => {

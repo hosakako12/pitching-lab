@@ -62,8 +62,8 @@ export const battingFlight = (flightMs: number) => clamp((flightMs / 1000) * FLI
 export const PARK = { wallR: 120, wallH: 3.6, standsR: 121, standsDepth: 13, standsH: 9 } as const;
 
 /** Where the fielders stand: spray angle (deg, + right field) and distance from the plate (m). */
-const INFIELD: ReadonlyArray<readonly [number, number]> = [[-34, 33], [-12, 41], [12, 41], [34, 33]];
-const OUTFIELD: ReadonlyArray<readonly [number, number]> = [[-27, 88], [0, 96], [27, 88]];
+export const INFIELD: ReadonlyArray<readonly [number, number]> = [[-34, 33], [-12, 41], [12, 41], [34, 33]];
+export const OUTFIELD: ReadonlyArray<readonly [number, number]> = [[-27, 88], [0, 96], [27, 88]];
 /** Depth at which an infielder cuts a ground ball off. */
 const INFIELD_R = 38;
 

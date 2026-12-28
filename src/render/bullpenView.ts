@@ -163,6 +163,46 @@ export function followLook(ball: THREE.Vector3, usual: BullpenShot, out: THREE.V
   return out.set(pos.x + depth * Math.sin(yaw), pos.y + depth * Math.tan(pitch), pos.z - depth * Math.cos(yaw));
 }
 
+/** How far the lens lifts and backs off behind the plate for a ball in play (m). */
+export const PLAY_LIFT = { up: 3.4, back: 2.4 } as const;
+/** Where it may look from up there, and how low and high it follows the ball (rad). */
+const PLAY_YAW = 0.8;
+const PLAY_PITCH = { down: -0.3, up: 0.9 } as const;
+/** Half the view against the usual one: closed in on a catch far out, opened for a throw across the diamond. */
+const PLAY_ZOOM = { in: 0.34, out: 1.48 } as const;
+/** Share of half the view that the ball and the man may use. */
+const PLAY_FILL = 0.72;
+
+/**
+ * The broadcast camera of a ball in play: from over the plate, turned and zoomed so that the ball and `focus` (the
+ * fielder after it, or the man the throw goes to) are both in the view. When they are too far apart the ball counts.
+ */
+export function playShot(ball: THREE.Vector3, focus: THREE.Vector3, usual: BullpenShot, aspect: number, out: BullpenShot): BullpenShot {
+  const { clamp } = THREE.MathUtils;
+  const pos = out.pos.set(usual.pos.x, usual.pos.y + PLAY_LIFT.up, usual.pos.z + PLAY_LIFT.back);
+  const yawOf = (p: THREE.Vector3) => clamp(Math.atan2(p.x - pos.x, Math.max(0.5, pos.z - p.z)), -PLAY_YAW, PLAY_YAW);
+  const pitchOf = (p: THREE.Vector3) =>
+    clamp(Math.atan2(p.y - pos.y, Math.max(0.5, Math.hypot(p.x - pos.x, pos.z - p.z))), PLAY_PITCH.down, PLAY_PITCH.up);
+  const ballYaw = yawOf(ball);
+  const ballPitch = pitchOf(ball);
+  const dYaw = yawOf(focus) - ballYaw;
+  const dPitch = pitchOf(focus) - ballPitch;
+  const half = (usual.fov * Math.PI) / 360;
+  const need = Math.max(
+    Math.atan(Math.tan(Math.min(1.2, Math.abs(dYaw) / 2 / PLAY_FILL)) / aspect),
+    Math.abs(dPitch) / 2 / PLAY_FILL,
+  );
+  const v = clamp(need, half * PLAY_ZOOM.in, half * PLAY_ZOOM.out);
+  const h = Math.atan(Math.tan(v) * aspect);
+  // keep the pursuing fielder and landing ring clear of the bottom call-out while keeping the ball inside the top
+  const yaw = ballYaw + clamp(dYaw / 2, -h * PLAY_FILL, h * PLAY_FILL);
+  const pitch = ballPitch + clamp(dPitch * 0.58, -v * PLAY_FILL, v * 0.65);
+  const depth = usual.pos.z - usual.look.z;
+  out.look.set(pos.x + depth * Math.sin(yaw), pos.y + depth * Math.tan(pitch), pos.z - depth * Math.cos(yaw));
+  out.fov = (v * 360) / Math.PI;
+  return out;
+}
+
 /** A point on screen in CSS px, y up. */
 export interface ScreenPoint {
   x: number;
