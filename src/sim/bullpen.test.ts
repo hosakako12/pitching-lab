@@ -225,10 +225,9 @@ describe('break preview', () => {
     const [ff, sinker, sweeper, curve, split, change] = ['fourSeam', 'sinker', 'sweeper', 'curveball', 'splitter', 'changeup']
       .map((id) => preview(id, 'aim_zone', { lefty }));
     for (const p of [ff, sinker, sweeper, curve, split, change]) expect(p.to).toEqual([heart.targetX, heart.targetZ]);
-    // a four-seam: a compact lively climb into the mitt
-    expect(ff.dz).toBeGreaterThan(0.03);
-    expect(ff.dz).toBeLessThan(0.12);
-    expect(Math.abs(ff.dx)).toBeLessThan(0.03);
+    // a four-seam: zero break (does not rise)
+    expect(Math.abs(ff.dz)).toBeLessThan(0.005);
+    expect(Math.abs(ff.dx)).toBeLessThan(0.005);
     // a sweeper: a wide horizontal sweep to the glove side (larger sideways than downward)
     expect(-arm * sweeper.dx).toBeGreaterThan(0.24);
     expect(Math.abs(sweeper.dx)).toBeGreaterThan(Math.abs(sweeper.dz));
@@ -244,9 +243,9 @@ describe('break preview', () => {
     }
     expect(split.dz).toBeLessThan(-0.09);
     expect(Math.abs(split.dx)).toBeLessThan(Math.abs(split.dz) / 3);
-    // the tail is where the break started from: above the mitt for the drop, below it for the hop
+    // the tail is where the break started from: above the mitt for the drop
     expect(curve.from[1]).toBeGreaterThan(heart.targetZ);
-    expect(ff.from[1]).toBeLessThan(heart.targetZ);
+    expect(ff.from[1]).toBeCloseTo(heart.targetZ, 2);
   });
 
   it('同じ投げ出し flows from the mitt to the exact predicted arrival', () => {
@@ -322,13 +321,15 @@ describe('break preview', () => {
     expect(previewBend([0.1, 0.5], [0.1, 0.5], false)).toEqual([0.1, 0.5]);
   });
 
-  it('a four-seam hops by its post-tunnel hop share in コース狙い, and stays flat in 同じ投げ出し', () => {
+  it('a four-seam has zero break in コース狙い (no upward hop) and stays flat in 同じ投げ出し', () => {
     const ff = recipe('fourSeam');
     const aim = breakPreview({ input: ff, aimMode: 'aim_zone', ...heart });
     const same = breakPreview({ input: ff, aimMode: 'same_launch', ...heart });
-    expect(HOP_SHARE).toBe(0.25);
-    expect(aim.dz - same.dz).toBeGreaterThan(0.04);
-    expect(Math.abs(aim.dx - same.dx)).toBeLessThan(0.01);
+    expect(HOP_SHARE).toBe(0);
+    expect(Math.abs(aim.dx)).toBeLessThan(0.002);
+    expect(Math.abs(aim.dz)).toBeLessThan(0.002);
+    expect(Math.abs(same.dx)).toBeLessThan(0.01);
+    expect(Math.abs(same.dz)).toBeLessThan(0.01);
   });
 });
 
@@ -437,9 +438,9 @@ describe('zoneBreakPath (初動 → 終わり)', () => {
     // sinker runs arm-side (-x for RHP) and drops
     expect(sinker.end[0] - sinker.start[0]).toBeLessThan(-0.06);
     expect(sinker.start[1] - sinker.end[1]).toBeGreaterThan(0.05);
-    // four-seam stays compact with a slight lively rise
-    expect(fourSeam.end[1] - fourSeam.start[1]).toBeGreaterThan(0.03);
-    expect(fourSeam.end[1] - fourSeam.start[1]).toBeLessThan(0.12);
+    // four-seam has zero zone break (never rises)
+    expect(fourSeam.lengthM).toBeLessThan(0.002);
+    expect(fourSeam.end[1] - fourSeam.start[1]).toBeCloseTo(0, 3);
     // lefty exact mirror
     const leftSweeper = zoneBreakPath(throwBullpenPitch({ input: recipe('sweeper', { lefty: true }), ...heart }));
     expect(leftSweeper.start[0]).toBeCloseTo(-sweeper.start[0], 6);
