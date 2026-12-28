@@ -53,8 +53,18 @@ const REACH_Z = 2.05;
 const RELEASE_Z = 1.85;
 /** Seconds for the glove to go out for the ball. */
 const REACH_S = 0.42;
-/** Seconds for a fielder to turn. */
-const TURN_S = 0.24;
+/** Seconds for a fielder to turn: a flick of the shoulders for a small turn, a pivot for a big one. */
+const TURN_S = { min: 0.1, half: 0.11 } as const;
+const turnS = (from: number, to: number) => {
+  const d = Math.abs(Math.atan2(Math.sin(to - from), Math.cos(to - from)));
+  return TURN_S.min + (2 * TURN_S.half * d) / Math.PI;
+};
+/** Fastest a man may run anywhere in a play (m/s), and how long he wants to reach speed and to pull up (s). */
+const TOP_MS = 9.2;
+const SPEED_UP_S = 0.5;
+const PULL_UP_S = 0.4;
+/** A few steps take a moment: the least seconds for a run of `d` metres, from a standstill to a standstill. */
+const burstS = (d: number) => 0.5 * Math.sqrt(d);
 /** Longest a play is followed (s off the bat). */
 export const PLAY_MAX_S = 8.5;
 /** The throw back in is over by then: the later the pickup, the farther the cutoff man comes out for it. */
@@ -76,6 +86,11 @@ interface Leg {
   /** metres run before this leg */
   d0: number;
   length: number;
+  /** seconds to turn from yaw0 to yaw1 */
+  turnS: number;
+  /** of a run: shares of it spent getting up to speed and pulling up */
+  up: number;
+  down: number;
 }
 
 export interface FieldingPlay {
@@ -119,9 +134,14 @@ export interface FielderPoseState {
   target: V3;
   /** feet off the ground, for a ball over his head (m) */
   lift: number;
+  /**
+   * metres the leg he is in moves him over the ground, all told: a crow hop, the step of a throw. Its feet are planted
+   * by it, `legM * stepShare(progress)` being how far it has taken him so far (0 for a run, which has its stride)
+   */
+  legM: number;
 }
 export const createFielderState = (): FielderPoseState => ({
-  pos: [0, 0], yawRad: 0, speed: 0, phase: 'ready', progress: 0, runM: 0, glove: 0, hand: 0, target: [0, 0, 0], lift: 0,
+  pos: [0, 0], yawRad: 0, speed: 0, phase: 'ready', progress: 0, runM: 0, glove: 0, hand: 0, target: [0, 0, 0], lift: 0, legM: 0,
 });
 
 export interface PlayBall {
@@ -158,17 +178,30 @@ const turned = (from: number, to: number, k: number) => {
 const nearest = (ids: readonly FielderId[], to: Spot | V3): FielderId =>
   ids.reduce((a, b) => (dist(FIELDER_HOME[b], to) < dist(FIELDER_HOME[a], to) ? b : a));
 
-/** Shares of a run spent getting up to speed and pulling up, and its peak over its average pace. */
-const UP = 0.15;
-const DOWN = 0.15;
-const PEAK = 1 / (1 - (UP + DOWN) / 2);
-const runShare = (p: number) =>
-  p < UP ? (PEAK * p * p) / (2 * UP) : p <= 1 - DOWN ? PEAK * (p - UP / 2) : 1 - (PEAK * (1 - p) ** 2) / (2 * DOWN);
-const runPace = (p: number) => PEAK * Math.min(1, p / UP, (1 - p) / DOWN);
+/**
+ * A run gets up to speed over the share `up` of it, holds, and pulls up over the share `down`: the share of the way
+ * covered by `p` of its time, and its pace there over the average pace. The peak is 1 / (1 - (up + down) / 2).
+ */
+const runShare = (p: number, up: number, down: number) => {
+  const peak = 1 / (1 - (up + down) / 2);
+  return p < up ? (peak * p * p) / (2 * up) : p <= 1 - down ? peak * (p - up / 2) : 1 - (peak * (1 - p) ** 2) / (2 * down);
+};
+const runPace = (p: number, up: number, down: number) => Math.min(1, p / up, (1 - p) / down) / (1 - (up + down) / 2);
+/** How the way of a leg that is not a run goes by its time: the share covered by `p` (0..1). */
+export const stepShare = (p: number) => p * p * (3 - 2 * p);
+/**
+ * Shares of a run of `d` metres in `s` seconds spent speeding up and pulling up: as long as he likes, as long as his
+ * peak stays under the fastest a man runs. Too fast to ease at all, he still takes a step or two to get going.
+ */
+function rampsOf(d: number, s: number): [number, number] {
+  const sum = Math.max(0.06, Math.min(1, (SPEED_UP_S + PULL_UP_S) / s, 2 * (1 - d / s / TOP_MS)));
+  const up = (sum * SPEED_UP_S) / (SPEED_UP_S + PULL_UP_S);
+  return [up, sum - up];
+}
 
 const shareOf = (leg: Leg, t: number) => (leg.t1 === Infinity ? 1 : clamp((t - leg.t0) / Math.max(1e-6, leg.t1 - leg.t0), 0, 1));
-const movedOf = (leg: Leg, p: number) => (leg.phase === 'run' ? runShare(p) : p * p * (3 - 2 * p));
-const yawOf = (leg: Leg, t: number) => turned(leg.yaw0, leg.yaw1, smooth(t - leg.t0, 0, TURN_S));
+const movedOf = (leg: Leg, p: number) => (leg.phase === 'run' ? runShare(p, leg.up, leg.down) : stepShare(p));
+const yawOf = (leg: Leg, t: number) => turned(leg.yaw0, leg.yaw1, smooth(t - leg.t0, 0, leg.turnS));
 
 /** Writes what one fielder does, leg after leg. */
 class Track {
@@ -185,7 +218,11 @@ class Track {
   }
   private add(phase: FieldingPhase, until: number, to: Spot, yaw: number) {
     const length = dist(this.at, to);
-    const leg: Leg = { t0: this.t, t1: until, phase, from: this.at, to, yaw0: this.yaw, yaw1: yaw, d0: this.run, length };
+    const [up, down] = phase === 'run' ? rampsOf(length, until - this.t) : [0.5, 0.5];
+    const leg: Leg = {
+      t0: this.t, t1: until, phase, from: this.at, to, yaw0: this.yaw, yaw1: yaw, d0: this.run, length,
+      turnS: turnS(this.yaw, yaw), up, down,
+    };
     this.legs.push(leg);
     if (until !== Infinity) this.yaw = yawOf(leg, until);
     this.run += length;
@@ -193,11 +230,14 @@ class Track {
     this.t = until;
     return this;
   }
-  /** Runs to a spot at a pace, faster if he has to be there by a moment. Too close to run: he stays. */
+  /**
+   * Runs to a spot at a pace, faster if he has to be there by a moment. A few steps are not run at a sprint's pace: they
+   * take him the moment it takes to get going and stop again. Too close to run: he stays.
+   */
   go(to: Spot, pace: number, by = Infinity) {
     const d = dist(this.at, to);
     if (d < 0.4) return this;
-    return this.add('run', Math.max(this.t + 0.12, Math.min(by, this.t + d / pace)), to, yawTo(this.at, to));
+    return this.add('run', Math.max(this.t + 0.12, Math.min(by, this.t + Math.max(d / pace, burstS(d)))), to, yawTo(this.at, to));
   }
   /** Runs toward a spot, as far as he gets by a moment. */
   goToward(to: Spot, pace: number, until: number) {
@@ -524,7 +564,8 @@ function place(legs: readonly Leg[], t: number, out: FielderPoseState) {
   out.yawRad = yawOf(leg, t);
   out.phase = leg.phase;
   out.runM = leg.d0 + leg.length * moved;
-  const pace = leg.phase === 'run' ? runPace(p) : 6 * p * (1 - p);
+  out.legM = leg.phase === 'run' ? 0 : leg.length;
+  const pace = leg.phase === 'run' ? runPace(p, leg.up, leg.down) : 6 * p * (1 - p);
   out.speed = leg.t1 === Infinity || leg.length === 0 ? 0 : (leg.length / (leg.t1 - leg.t0)) * pace;
   // the last leg has no end: its pose settles in half a second
   out.progress = leg.t1 === Infinity ? clamp((t - leg.t0) / 0.5, 0, 1) : p;
@@ -532,6 +573,42 @@ function place(legs: readonly Leg[], t: number, out: FielderPoseState) {
 
 const holder = createFielderState();
 const chest: V3 = [0, 0, 0];
+const armAt: V3 = [0, 0, 0];
+/**
+ * The arm of a throw: the ball comes to the chest, the hands break, and the arm swings it down past the hip at its
+ * length, back, and up behind the ear with the elbow high, then whips it forward to the release. Every point (metres
+ * ahead of him, to his right, and up) is reached between two shares of the time from the glove to the release.
+ */
+const CHEST_BY = 0.42;
+const ARM: readonly (readonly [number, number, number, number, number])[] = [
+  [0.4, 0.55, 0.04, 0.3, 0.88],
+  [0.52, 0.68, -0.42, 0.42, 1.1],
+  [0.65, 0.86, -0.4, 0.34, 1.72],
+];
+const RELEASE_FROM = 0.84;
+/** About where his throwing shoulder is, that the arm swings round (metres ahead, to his right, up). */
+const SHOULDER = [-0.12, 0.18, 1.36] as const;
+const pivot: V3 = [0, 0, 0];
+const rel: V3 = [0, 0, 0];
+
+/** `v` swung toward `w` by `k` (0..1) round the origin, its length going from one to the other: an arc, not a chord. */
+function swing(v: V3, w: V3, k: number) {
+  if (k <= 0) return;
+  const lv = Math.hypot(v[0], v[1], v[2]);
+  const lw = Math.hypot(w[0], w[1], w[2]);
+  const th = lv > 1e-9 && lw > 1e-9 ? Math.acos(clamp((v[0] * w[0] + v[1] * w[1] + v[2] * w[2]) / (lv * lw), -1, 1)) : 0;
+  if (k >= 1 || th < 1e-4 || th > Math.PI - 1e-3) {
+    mix(v, v, w, Math.min(1, k));
+    return;
+  }
+  const s = Math.sin(th);
+  const a = Math.sin((1 - k) * th) / (s * lv);
+  const b = Math.sin(k * th) / (s * lw);
+  const len = lv + (lw - lv) * k;
+  for (let i = 0; i < 3; i++) v[i] = (a * v[i] + b * w[i]) * len;
+}
+/** When the throwing hand has the ball out of the glove: shares of the same time. */
+const HAND_TAKES = [0.3, 0.46] as const;
 
 /** Where the ball is `t` seconds off the bat: in the air, in the glove, in the throw, in the next glove. */
 export function playBallAt(play: FieldingPlay, t: number, out: PlayBall = createPlayBall()): PlayBall {
@@ -562,10 +639,22 @@ export function playBallAt(play: FieldingPlay, t: number, out: PlayBall = create
   if (received) return mix(pos, play.throwTo, chest, smooth(t - play.throwEndT, 0.1, 0.55)), out;
   const a = t - play.pickupT;
   if (play.throwStartT === Infinity) return mix(pos, play.pickup, chest, smooth(a, 0.08, 0.5)), out;
-  // from the glove to the chest, and up behind the ear
+  // from the glove to the chest, back past the hip, up behind the ear and out to the release
   const T = play.throwStartT - play.pickupT;
-  mix(pos, play.pickup, chest, smooth(a, 0, T * 0.55));
-  mix(pos, pos, play.throwFrom, smooth(a, T * 0.5, T));
+  mix(pos, play.pickup, chest, smooth(a, 0, T * CHEST_BY));
+  if (a <= T * ARM[0][0]) return out;
+  // round the shoulder from there on
+  beside(holder.pos, holder.yawRad, SHOULDER[0], SHOULDER[1], SHOULDER[2], pivot);
+  for (let i = 0; i < 3; i++) rel[i] = pos[i] - pivot[i];
+  for (const [from, to, ahead, right, z] of ARM) {
+    beside(holder.pos, holder.yawRad, ahead, right, z, armAt);
+    for (let i = 0; i < 3; i++) armAt[i] -= pivot[i];
+    swing(rel, armAt, smooth(a, T * from, T * to));
+  }
+  // the whip gathers speed into the release, where the throw takes over
+  for (let i = 0; i < 3; i++) armAt[i] = play.throwFrom[i] - pivot[i];
+  swing(rel, armAt, clamp((a - T * RELEASE_FROM) / (T * (1 - RELEASE_FROM)), 0, 1) ** 2);
+  for (let i = 0; i < 3; i++) pos[i] = pivot[i] + rel[i];
   return out;
 }
 
@@ -587,7 +676,8 @@ export function fielderStateAt(
     out.glove = smooth(t, catchT - REACH_S, catchT - 0.04);
   } else {
     mix(out.target, playBallAt(play, t, held).pos, NEVER, 0);
-    const throwing = first && play.throwStartT < Infinity ? smooth(t, catchT + (play.throwStartT - catchT) * 0.5, catchT + (play.throwStartT - catchT) * 0.7) : 0;
+    const T = play.throwStartT - catchT;
+    const throwing = first && play.throwStartT < Infinity ? smooth(t, catchT + T * HAND_TAKES[0], catchT + T * HAND_TAKES[1]) : 0;
     out.hand = throwing;
     out.glove = 1 - throwing;
   }

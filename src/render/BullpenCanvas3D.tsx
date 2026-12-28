@@ -1093,7 +1093,9 @@ export const BullpenCanvas3D: React.FC = () => {
     const stillBall = createPlayBall();
     const batted3 = new THREE.Vector3();
     const manState = createFielderState();
+    const receiverState = createFielderState();
     const man = new THREE.Vector3();
+    const receiverAt = new THREE.Vector3();
     const playLens: BullpenShot = { pos: new THREE.Vector3(), look: new THREE.Vector3(), fov: 0 };
     const watched = new THREE.Vector3();
     const PLATE = v3(0, 0.8);
@@ -1408,9 +1410,16 @@ export const BullpenCanvas3D: React.FC = () => {
       if (play && inPlay) {
         // without motion the lens settles once on the spot where the play is made and stays there
         const at = calm ? Math.min(play.pickupT, play.ball.hangS) : t;
-        const who = play.receiver && at >= play.pickupT + 0.12 ? play.receiver : play.fielder;
-        const { pos } = fielderStateAt(play, who, at, manState);
+        // from the man with the ball over to the man the throw goes to, a pan rather than a cut
+        const { pos } = fielderStateAt(play, play.fielder, at, manState);
         man.set(pos[0], 1, -pos[1]);
+        if (play.receiver) {
+          const over = s(at, play.pickupT + 0.1, play.throwStartT + 0.18);
+          if (over > 0) {
+            const { pos: to } = fielderStateAt(play, play.receiver, at, receiverState);
+            man.lerp(receiverAt.set(to[0], 1, -to[1]), over);
+          }
+        }
         if (calm) {
           const { pos: p } = playBallAt(play, at, stillBall);
           follow3.set(p[0], p[2], -p[1]);

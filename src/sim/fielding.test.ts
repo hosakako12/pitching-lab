@@ -332,3 +332,64 @@ describe('playRevealS: the moment a play has decided itself and may be told', ()
     for (const r of SWINGS.slice(0, 40)) expect(playRevealS(fieldingPlayOf(r)!)).toBe(playRevealS(fieldingPlayOf(r)!));
   });
 });
+
+describe('the way a fielder moves', () => {
+  it('gets up to speed and pulls up like a man, never from a standstill to a sprint at once', () => {
+    const dt = 1 / 60;
+    let most = 0;
+    let fastest = 0;
+    for (const play of all.slice(0, 160)) {
+      for (const id of FIELDER_IDS) {
+        let [x, y, v] = [NaN, NaN, NaN];
+        for (let t = 0; t <= play.durationS; t += dt) {
+          const { pos } = fielderStateAt(play, id, t);
+          const pace = Math.hypot(pos[0] - x, pos[1] - y) / dt;
+          if (Number.isFinite(v)) most = Math.max(most, Math.abs(pace - v) / dt);
+          if (Number.isFinite(pace)) fastest = Math.max(fastest, pace);
+          [x, y, v] = [pos[0], pos[1], pace];
+        }
+      }
+    }
+    // a sprinter's first step is about 6 to 10 m/s/s; a fielder's lunge at the ball a little more
+    expect(most).toBeLessThan(40);
+    expect(fastest).toBeLessThan(9.5);
+  });
+
+  it('turns a little quickly and a long way round in its time', () => {
+    for (const play of all.slice(0, 80)) {
+      for (const id of FIELDER_IDS) {
+        for (const leg of play.legs[id]) {
+          const turn = Math.abs(Math.atan2(Math.sin(leg.yaw1 - leg.yaw0), Math.cos(leg.yaw1 - leg.yaw0)));
+          expect(leg.turnS).toBeGreaterThanOrEqual(0.1);
+          expect(leg.turnS).toBeLessThanOrEqual(0.33);
+          if (turn < 0.2) expect(leg.turnS).toBeLessThan(0.12);
+          if (turn > 2.5) expect(leg.turnS).toBeGreaterThan(0.25);
+        }
+      }
+    }
+  });
+
+  it('swings the ball of a throw round the shoulder at the length of the arm, faster and faster into the release', () => {
+    let thrown = 0;
+    for (const play of all) {
+      if (play.throwStartT === Infinity) continue;
+      thrown++;
+      const T = play.throwStartT - play.pickupT;
+      for (let k = 0.5; k <= 1; k += 0.02) {
+        const t = play.pickupT + T * k;
+        const st = fielderStateAt(play, play.fielder, t);
+        const { pos } = playBallAt(play, t);
+        // about where the throwing shoulder is: never folded up against it
+        const c = Math.cos(st.yawRad);
+        const s = Math.sin(st.yawRad);
+        const sh = [st.pos[0] - 0.12 * s + 0.18 * c, st.pos[1] - 0.12 * c - 0.18 * s, 1.36];
+        expect(Math.hypot(pos[0] - sh[0], pos[1] - sh[1], pos[2] - sh[2]), `${play.outcome} at ${k.toFixed(2)}`).toBeGreaterThan(0.33);
+      }
+      // the hand is on its way at the release, not stopped
+      const at = playBallAt(play, play.throwStartT - 1e-4).pos;
+      const before = playBallAt(play, play.throwStartT - 0.01).pos;
+      expect(Math.hypot(at[0] - before[0], at[1] - before[1], at[2] - before[2]) / 0.01, play.outcome).toBeGreaterThan(8);
+    }
+    expect(thrown).toBeGreaterThan(20);
+  });
+});
