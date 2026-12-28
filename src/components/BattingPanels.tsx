@@ -150,9 +150,9 @@ export const BattingBar: React.FC = () => {
           ) : live ? (
             <span className="hint">画面を押さえて合わせ、指を離すとスイング（押し続ければ見逃し）</span>
           ) : mode === 'fixed' && !courseRandom ? (
-            <span className="hint">毎球「投げる」で構えた位置に来ます。押さえて離すとスイング</span>
+            <span className="hint">毎球「投げる」で構えた位置に来ます。押さえて離すと素振り・スイング</span>
           ) : (
-            <span className="hint">画面を押さえて合わせ、指を離すとスイング</span>
+            <span className="hint">画面を押さえて離すと素振り・スイング（投球前は素振りできます）</span>
           )}
         </p>
         <div className="tools">

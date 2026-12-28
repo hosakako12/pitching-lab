@@ -449,6 +449,56 @@ describe('batting practice', () => {
     expect(get().battingStats.ab).toBe(2);
   });
 
+  it('allows practice swings (素振り) before a pitch and during windup without affecting stats or live swing', () => {
+    // in aim phase: can practice swing repeatedly at the cursor spot without starting a pitch or counting stats
+    get().setBattingCursor(0.14, 0.92);
+    get().triggerPracticeSwing();
+    const first = get().battingPracticeSwing;
+    expect(first).toEqual({ at: Date.now(), cursor: [0.14, 0.92] });
+    expect(get().bullpenPhase).toBe('aim');
+    expect(get().battingSwing).toBeNull();
+    expect(get().battingStats).toEqual({ ab: 0, hits: 0, hrs: 0, whiffs: 0, takes: 0 });
+
+    vi.advanceTimersByTime(300);
+    get().setBattingCursor(-0.12, 0.64);
+    get().triggerPracticeSwing();
+    expect(get().battingPracticeSwing).toEqual({ at: Date.now(), cursor: [-0.12, 0.64] });
+    expect(get().battingPracticeSwing).not.toBe(first);
+
+    // starting a pitch clears any prior aim practice swing, but lifting during windup allows a practice swing
+    get().startBattingPitch(11);
+    expect(get().battingPracticeSwing).toBeNull();
+    vi.advanceTimersByTime(200);
+    get().triggerPracticeSwing();
+    expect(get().battingPracticeSwing).not.toBeNull();
+    expect(get().battingSwing).toBeNull();
+
+    // once the ball is in flight, practice swing is ignored and real swing takes over cleanly
+    vi.advanceTimersByTime(WINDUP_MS - 200);
+    expect(get().bullpenPhase).toBe('flight');
+    const beforeFlight = get().battingPracticeSwing;
+    get().triggerPracticeSwing();
+    expect(get().battingPracticeSwing).toBe(beforeFlight);
+    hit();
+    expect(get().battingSwing).not.toBeNull();
+    expect(get().battingPracticeSwing).toBeNull();
+
+    // during fresh result guard window, practice swing is blocked; after guard window it works again
+    vi.advanceTimersToNextTimer();
+    expect(get().bullpenPhase).toBe('result');
+    get().triggerPracticeSwing();
+    expect(get().battingPracticeSwing).toBeNull();
+    vi.advanceTimersByTime(BATTING_GUARD_MS);
+    get().triggerPracticeSwing();
+    expect(get().battingPracticeSwing).not.toBeNull();
+
+    // switching to pitching mode clears practice swing and blocks it
+    get().setBullpenRole('pitch');
+    expect(get().battingPracticeSwing).toBeNull();
+    get().triggerPracticeSwing();
+    expect(get().battingPracticeSwing).toBeNull();
+  });
+
   it('球種固定 throws exactly what is set up, to a new course every time or to the same spot', () => {
     get().setTarget(0.15, 0.55);
     get().applyRecipe('sweeper');

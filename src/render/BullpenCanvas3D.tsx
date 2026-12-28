@@ -2,7 +2,7 @@ import React, { useEffect, useRef } from 'react';
 import * as THREE from 'three';
 import { stadiumAudio } from '../audio/pitchAudio';
 import {
-  approachCue, battingBreakW, CORE_RADIUS_M, MEET_RADIUS_M, readShare, SWING_STYLES, type ApproachCue, type SwingStyle,
+  approachCue, battingBreakW, CORE_RADIUS_M, MEET_RADIUS_M, readShare, SWING_LEAD_MS, SWING_STYLES, type ApproachCue, type SwingStyle,
 } from '../sim/batting';
 import {
   AIM_MODE_COPY, arrivalHeight, insideSign, MAX_THROWS, sampleZoneBreak, TARGET_HOME, WINDUP_MS, zoneBreakPath,
@@ -13,7 +13,7 @@ import { BALL_RADIUS_M, sampleAtTime, STRIKE_ZONE, Y_PLATE } from '../sim/physic
 import { toRelease, type PitcherInput, type PitcherBaseProfile, type PitchSimulationResult } from '../sim/pitchModel';
 import {
   BATTED_PACE, battedShowMs, bullpenClock, selectBreakPreview, selectCourseSecret, selectGhostPreview, usePitchStore,
-  type BattingOutcome, type BattingSwing, type BullpenPhase, type BullpenRole,
+  type BattingOutcome, type BattingSwing, type BullpenPhase, type BullpenRole, type PracticeSwing,
 } from '../store/usePitchStore';
 import { createBaseball } from './baseballMesh';
 import { BatterRig, FOLLOW_MS, loadMoment, SWING, swingMoment } from './batterRig';
@@ -69,6 +69,7 @@ const MITT_SOLID = 0.94;
 const MITT_BAT = 0.14;
 /** Seconds after the follow-through, or after a pitch let go, before the batter takes his stance again. */
 const POSE_HOLD = 0.8;
+const PRACTICE_HOLD_MS = 220;
 const TAKE_HOLD = 0.25;
 
 const KEYS: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] };
@@ -921,15 +922,27 @@ export const BullpenCanvas3D: React.FC = () => {
       if (drag?.id !== e.pointerId) return;
       const st = usePitchStore.getState();
       if (st.bullpenRole === 'bat') {
+        const started = drag.since;
         // the point of the lift itself is not aimed at: a thumb rolls off the glass
         // (nor is anything undone if the cursor has been put elsewhere since the finger last moved it)
         const at = drag.samples.at(-1)?.at.every((v, i) => v === st.battingCursor[i]) ? liftSpot(drag.samples, e.timeStamp) : null;
         drag = null;
-        if (st.bullpenPhase !== 'flight' || st.battingSwing) return;
+        if (st.bullpenPhase === 'flight') {
+          if (st.battingSwing) return;
+          if (at) aim(...at);
+          // a frame that takes long holds the event back: the swing counts from when the finger really left
+          const heldBack = THREE.MathUtils.clamp(performance.now() - e.timeStamp, 0, MAX_HELD_BACK_MS);
+          st.triggerBattingSwing(bullpenClock() - heldBack);
+          return;
+        }
+        // lifting a finger that was held down to take the pitch is not a practice swing
+        if (st.bullpenPhase === 'result') {
+          if (started <= st.battingResultAt || !st.battingReaim()) return;
+          st.triggerPracticeSwing();
+          return;
+        }
         if (at) aim(...at);
-        // a frame that takes long holds the event back: the swing counts from when the finger really left
-        const heldBack = THREE.MathUtils.clamp(performance.now() - e.timeStamp, 0, MAX_HELD_BACK_MS);
-        st.triggerBattingSwing(bullpenClock() - heldBack);
+        st.triggerPracticeSwing();
         return;
       }
       const p = !drag.moved && cast(e.clientX, e.clientY);
@@ -1006,6 +1019,7 @@ export const BullpenCanvas3D: React.FC = () => {
     let lastRole: BullpenRole | null = null;
     let batFor: BullpenThrow | null = null;
     let swingFor: BattingSwing | null = null;
+    let practiceFor: PracticeSwing | null = null;
     let zonePathFor: BullpenThrow | null = null;
     let zonePath: ZoneBreakPath | null = null;
     /** what the batter is doing: waiting in his stance, loading, or swinging */
@@ -1137,12 +1151,24 @@ export const BullpenCanvas3D: React.FC = () => {
           pitchTrail.update((k, _, out) => out.copy(p[k]));
         }
       }
-      // the swing at the pitch in the air, and what it does to the ball
+      // the swing at the pitch in the air, or a practice swing (素振り) before it
       const swing = bat ? st.battingSwing : null;
+      const practice = bat ? st.battingPracticeSwing : null;
       const contact = swing?.result.contact ?? null;
+      let restartSwing = false;
       if (swing !== swingFor) {
         swingFor = swing;
-        if (swing && st.soundEnabled) stadiumAudio.playSwingWhoosh();
+        if (swing) {
+          restartSwing = true;
+          if (st.soundEnabled) stadiumAudio.playSwingWhoosh();
+        }
+      }
+      if (practice !== practiceFor) {
+        practiceFor = practice;
+        if (practice) {
+          restartSwing = true;
+          if (st.soundEnabled) stadiumAudio.playSwingWhoosh();
+        }
       }
 
       // --- the delivery: set, windup and release on the store's clock, then the follow-through
@@ -1210,26 +1236,32 @@ export const BullpenCanvas3D: React.FC = () => {
         if (live && since > (contact ? battedShowMs(swing!.result) / 1000 + 0.5 : HOLD)) live = null;
       } else if (live && (since > HOLD || (since > 0.4 && (drag?.moved || res !== heldWith)))) live = null;
 
-      // --- the batter: loads with the delivery, swings when told to, and takes his stance again
+      // --- the batter: loads with the delivery, swings on a pitch or practice swing (素振り), and takes his stance again
       let does: typeof batterDoes = 'rest';
       let batterV: number = SWING.stance;
+      let swingCursor = st.battingCursor;
       if (swing && phaseNow !== 'aim') {
         const meets = (contact ? st.battingArriveAt : swing.contactAt) - swing.at;
         if (clock - swing.at < meets + FOLLOW_MS + POSE_HOLD * 1000) {
           does = 'swing';
           batterV = swingMoment(clock - swing.at, meets);
+          swingCursor = swing.cursor;
         }
+      } else if (practice && clock - practice.at < SWING_LEAD_MS + FOLLOW_MS + PRACTICE_HOLD_MS) {
+        does = 'swing';
+        batterV = swingMoment(clock - practice.at, SWING_LEAD_MS);
+        swingCursor = practice.cursor;
       } else if (phaseNow === 'delivery' || phaseNow === 'flight' || (live && since < TAKE_HOLD)) {
         does = 'load';
         batterV = loadMoment(clock - (phaseNow === 'delivery' ? st.bullpenWindupAt + WINDUP_MS : st.bullpenLaunchAt));
       }
-      if (does !== batterDoes) {
+      if (does !== batterDoes || (restartSwing && does === 'swing')) {
         // the stride grows out of the stance by itself; everything else is eased into
         if (does === 'swing') batter.crossfade(0.04);
         else if (batterDoes !== 'rest' || does === 'rest') batter.crossfade(calm ? 0.15 : 0.45);
         batterDoes = does;
       }
-      const [swingX, swingZ] = swing ? swing.cursor : st.battingCursor;
+      const [swingX, swingZ] = swingCursor;
       batter.update(batterV, swingX, swingZ, thrownInput.lefty, dt, now / 1000, calm ? 0 : 1);
 
       // --- lens: over the catcher, opened for a pitch caught outside the frame while it is live

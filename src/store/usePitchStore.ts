@@ -67,6 +67,12 @@ export interface BattingSwing {
   result: SwingResult;
 }
 
+/** A practice swing (素振り) made by lifting the finger outside live pitch flight: visual and audio only, never counted. */
+export interface PracticeSwing {
+  at: number;
+  cursor: [number, number];
+}
+
 /** One pitch at bat, over. */
 export interface BattingOutcome {
   /** number within the session, from 1 */
@@ -166,6 +172,8 @@ interface PitchStoreState {
   /** The batter was not told where the pitch under way goes: settled when its delivery starts */
   battingSecret: boolean;
   battingSwing: BattingSwing | null;
+  /** Practice swing (素振り) when lifting the finger before pitch flight */
+  battingPracticeSwing: PracticeSwing | null;
   /** The pitch before, told in full; null again once the next delivery starts */
   battingLast: BattingOutcome | null;
   battingStats: BattingStats;
@@ -230,13 +238,15 @@ interface PitchStoreState {
    * is a little before a busy page hears of it.
    */
   triggerBattingSwing: (at?: number) => void;
+  /** 素振り: practice swing when lifting the finger while waiting or during windup (never affects stats or live pitch). */
+  triggerPracticeSwing: (at?: number) => void;
   /** The space bar in batting practice: the next pitch, or the swing at the one in the air */
   battingAction: () => void;
   resetBattingStats: () => void;
 }
 
 /** Nothing pitched yet. */
-const NO_PITCH = { battingPitch: null, battingSwing: null, battingLast: null };
+const NO_PITCH = { battingPitch: null, battingSwing: null, battingPracticeSwing: null, battingLast: null };
 
 const initialInput: PitcherInput = {
   ...PITCH_RECIPES[0].input,
@@ -680,6 +690,7 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
       bullpenPhase: 'aim',
       bullpenLock: null,
       battingSwing: null,
+      ...(bullpenPhase !== 'aim' ? { battingPracticeSwing: null } : {}),
       // every pitch is met from the middle of the zone; a cursor moved while waiting for the next one stays
       ...(bullpenRole === 'bat' && bullpenPhase !== 'aim' ? { battingCursor: TARGET_HOME } : {}),
     });
@@ -781,10 +792,23 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
       batterLefty: pitch.result.input.lefty,
       style: s.battingStyle,
     });
-    set({ battingSwing: { at, contactAt, cursor: s.battingCursor, style: s.battingStyle, result } });
+    set({
+      battingSwing: { at, contactAt, cursor: s.battingCursor, style: s.battingStyle, result },
+      battingPracticeSwing: null,
+    });
     // a hit is told when the ball meets the bat, a miss when both have crossed the plate
     const over = result.contact ? s.battingArriveAt : Math.max(contactAt, s.battingArriveAt);
     schedule(over - now, settleBatting);
+  },
+
+  triggerPracticeSwing: (liftedAt) => {
+    const s = get();
+    if (s.cameraView !== 'bullpen' || s.bullpenRole !== 'bat') return;
+    if (s.bullpenPhase === 'flight') return;
+    const now = bullpenClock();
+    if (s.bullpenPhase === 'result' && now - s.battingResultAt < BATTING_GUARD_MS) return;
+    const at = liftedAt !== undefined && Number.isFinite(liftedAt) ? Math.min(now, liftedAt) : now;
+    set({ battingPracticeSwing: { at, cursor: [...s.battingCursor] } });
   },
 
   battingAction: () => {
@@ -814,6 +838,7 @@ function settleBatting() {
   usePitchStore.setState({
     bullpenPhase: 'result',
     battingResultAt: bullpenClock(),
+    battingPracticeSwing: null,
     battingLast: { n: s.battingCount, pitch, swing, result },
     battingStats: addToStats(s.battingStats, result.outcome),
   });
