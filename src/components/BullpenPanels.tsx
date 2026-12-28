@@ -86,51 +86,10 @@ export const BullpenLog: React.FC = () => {
 /** "外角ボール" already says that it is one. */
 const callOf = (t: BullpenThrow) => (t.callJa === 'ストライク' ? `${t.courseJa} · ストライク` : t.courseJa);
 
-/** Result of the last pitch, the switches and the throw: one tap runs the whole delivery. */
-export const BullpenBar: React.FC = () => {
-  const last = usePitchStore((s) => s.bullpenThrows[0]);
-  const mode = usePitchStore((s) => s.bullpenAimMode);
-  const scatter = usePitchStore((s) => s.bullpenScatter);
-  const setScatter = usePitchStore((s) => s.setBullpenScatter);
-  const busy = usePitchStore((s) => s.bullpenPhase === 'delivery' || s.bullpenPhase === 'flight');
-  const clear = usePitchStore((s) => s.clearBullpenThrows);
-  const pitch = usePitchStore((s) => s.throwBullpen);
-  return (
-    <section className="timeline bullpen">
-      <div className="result">
-        <p aria-live="polite">
-          {last ? (
-            <>
-              <b>
-                <i className="tag">{last.n} 結果</i>
-                {callOf(last)}
-              </b>
-              {last.missCm >= 1 && <span>{AIM_MODE_COPY[last.aimMode].missJa(Math.round(last.missCm))}</span>}
-              {last.deltaKmh !== null && last.deltaSpreadCm !== null ? (
-                <span>前回比 {signed(last.deltaKmh)} km/h · 到達差 {Math.round(last.deltaSpreadCm)} cm</span>
-              ) : (
-                <span>{Math.round(last.result.release.kmh)} km/h · 横 {signed(last.result.hbCm)} 縦 {signed(last.result.ivbCm)} cm</span>
-              )}
-            </>
-          ) : (
-            <span className="hint">{AIM_MODE_COPY[mode].hintJa}</span>
-          )}
-        </p>
-        <div className="tools">
-          <button type="button" className={`quiet ${scatter ? 'on' : ''}`} aria-pressed={scatter} onClick={() => setScatter(!scatter)}>
-            実戦ブレ {scatter ? '有' : '無'}
-          </button>
-          {last && <button type="button" className="quiet" onClick={clear}>クリア</button>}
-        </div>
-      </div>
-      <button type="button" className="throw" aria-disabled={busy} onClick={pitch}>投球</button>
-    </section>
-  );
-};
-
 /**
- * The call-out under the zone once the ball is in the glove: the course and the call, the speed and the break, and how
- * the hand had changed the recipe. It takes the place of the read-out there for as long as it is up.
+ * The call-out under the zone once the ball is in the glove: the course and the call, the speed and the break, how
+ * the hand had changed the recipe, and how far the ball missed the glove. It takes the place of the read-out there for
+ * as long as it is up.
  */
 export const BullpenCallout: React.FC = () => {
   const phase = usePitchStore((s) => s.bullpenPhase);
@@ -138,11 +97,12 @@ export const BullpenCallout: React.FC = () => {
   if (phase !== 'result' || !last) return null;
   return (
     <div key={last.n} className="callout" role="status">
-      <span className="call">{callOf(last)}</span>
+      <span className="call"><i className="tag">{last.n}</i>{callOf(last)}</span>
       <span className="nums">
         {Math.round(last.result.release.kmh)}<small>km/h</small> 横{signed(last.result.hbCm)} 縦{signed(last.result.ivbCm)}<small>cm</small>
         {last.gripJa ? <em>{last.gripJa}</em> : last.custom ? <em>改</em> : null}
       </span>
+      {last.missCm >= 1 && <span className="nums miss">{AIM_MODE_COPY[last.aimMode].missJa(Math.round(last.missCm))}</span>}
     </div>
   );
 };

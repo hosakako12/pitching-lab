@@ -737,6 +737,278 @@ input[type='range']::-moz-range-thumb { width: 20px; height: 20px; border: 0; bo
   .power { justify-content: flex-start; gap: 28px; }
 }
 
+/* ==========================================================================================================================
+   投げる / 打つ: the ballpark fills the whole screen (ProSpi A). No deck: the controls float over the view in dark glass,
+   and every setting waits in ☰. These come last and are more specific than the layouts above, on every screen size.
+   ========================================================================================================================== */
+.shell.full { padding: 0; }
+.device.full {
+  max-width: none;
+  height: 100%;
+  flex-direction: column;
+  border: 0;
+  border-radius: 0;
+}
+.device.full .view { flex: 1 1 100%; height: 100%; }
+/* darker at the top and the foot, where the glass sits, clear over the pitcher and the zone */
+.device.full .view::before { height: 128px; background: linear-gradient(to bottom, rgba(8, 9, 10, 0.62), rgba(8, 9, 10, 0.28) 55%, transparent); }
+.device.full .view::after { height: 240px; background: linear-gradient(to top, rgba(8, 9, 10, 0.78) 0%, rgba(8, 9, 10, 0.38) 55%, transparent 100%); }
+.device.full.at-bat .view::after { height: 170px; }
+
+/* dark glass: white text stays legible over the grass and the dirt */
+.full .top .title, .menu-btn, .pill, .dock .seg, .dock-strip, .tune, .dock .readout {
+  background: rgba(10, 12, 14, 0.52);
+  -webkit-backdrop-filter: blur(12px) saturate(1.25);
+  backdrop-filter: blur(12px) saturate(1.25);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12), 0 4px 18px rgba(0, 0, 0, 0.22);
+}
+
+/* top HUD: the pitch (or the session) in a compact pill on the left, ☰ メニュー on the right */
+.full .top { padding: max(10px, calc(var(--safe-t) + 6px)) max(10px, var(--safe-r)) 0 max(10px, var(--safe-l)); align-items: flex-start; gap: 10px; }
+.full .top .title { min-width: 0; max-width: calc(100% - 118px); padding: 6px 12px 7px; border-radius: 14px; }
+.full .top h1 { font-size: 19px; line-height: 1.25; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.full .top p { margin-top: 2px; font-size: 13px; overflow: hidden; text-overflow: ellipsis; }
+.full .top p small { margin-right: 8px; }
+.full .top nav { margin-top: 0; }
+.menu-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 40px;
+  padding: 0 14px 0 11px;
+  border-radius: 20px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--t1);
+  text-shadow: none;
+}
+.menu-btn[aria-expanded='true'] { background: rgba(255, 255, 255, 0.2); }
+.full .log { top: calc(max(10px, var(--safe-t) + 6px) + 70px); }
+
+/* the floating dock over the foot of the ballpark */
+.dock {
+  left: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 0 max(10px, var(--safe-r)) max(10px, var(--safe-b)) max(10px, var(--safe-l));
+}
+.dock-read, .dock-bar { width: 100%; max-width: 720px; }
+.dock-read { position: relative; }
+.dock-bar { display: flex; flex-direction: column; gap: 8px; }
+.dock .readout {
+  position: static;
+  padding: 7px 12px;
+  border-radius: 14px;
+  text-shadow: none;
+}
+.dock .readout dd { font-size: 17px; }
+.dock .course span { font-size: 19px; }
+/* the call-out takes the place of the read-out, under the zone */
+.dock .callout { position: absolute; bottom: 0; max-width: 100%; z-index: 1; }
+.callout .tag {
+  display: inline-block;
+  margin-right: 7px;
+  padding: 0 6px;
+  border-radius: 8px;
+  font-style: normal;
+  font-size: 10.5px;
+  line-height: 16px;
+  font-weight: 600;
+  color: #0a0a0b;
+  background: var(--t1);
+  vertical-align: 2px;
+}
+.callout .nums.miss { color: rgba(244, 244, 242, 0.7); }
+
+/* 4シーム〜スプリット: a glass strip under the thumb, scrolled sideways */
+.dock-strip {
+  pointer-events: auto;
+  padding: 0 6px;
+  border-top: 0;
+  border-radius: 16px;
+  mask-image: none;
+}
+.dock-strip button { padding: 10px 10px; color: rgba(244, 244, 242, 0.66); }
+.dock-strip button.on { color: var(--t1); }
+.dock-row { display: flex; align-items: center; gap: 8px; min-height: 44px; }
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 40px;
+  padding: 0 14px;
+  border-radius: 20px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--t1);
+}
+.pill.on { background: rgba(255, 255, 255, 0.86); color: #0a0a0b; box-shadow: none; }
+.dock .seg { display: flex; padding: 2px; border-radius: 20px; }
+.dock .seg button { padding: 9px 12px; border-radius: 18px; font-size: 12.5px; line-height: 16px; color: rgba(244, 244, 242, 0.76); transition: background 0.2s, color 0.2s; }
+.dock .seg button.on { background: rgba(255, 255, 255, 0.22); color: var(--t1); font-weight: 600; }
+.dock .throw {
+  margin-left: auto;
+  padding: 12px 26px;
+  border-radius: 24px;
+  font-size: 15px;
+  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.35), 0 0 0 1px rgba(255, 255, 255, 0.4);
+}
+.dock .throw[aria-disabled='true'] { opacity: 0.42; }
+.dock .throw.at-bat { min-width: 96px; padding-inline: 16px; text-align: center; }
+.dock-hint {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.35;
+  color: rgba(244, 244, 242, 0.82);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dock.bat .dock-row { justify-content: space-between; }
+.pill.style { min-width: 64px; justify-content: center; }
+.pill.style.meet { color: #9fd7ff; }
+
+/* 握り・調整: a translucent sheet that slides up over the strip; the zone and the break arrow stay in sight above it */
+.tune {
+  --gutter: 14px;
+  --panel: 104px;
+  --icon: 48px;
+  pointer-events: auto;
+  max-height: min(42dvh, 330px);
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+  padding: 10px var(--gutter) 10px;
+  border-radius: 18px;
+  background: rgba(12, 13, 15, 0.72);
+  animation: tune-in 0.26s var(--ease) both;
+}
+.tune::-webkit-scrollbar { display: none; }
+.tune .controls, .tune .controls.random { padding: 0; border-top: 0; }
+.tune .panel { margin-top: 8px; max-height: none; }
+@keyframes tune-in { from { opacity: 0; transform: translateY(18px); } }
+
+/* ☰ the drawer: slides in from the right, over a dim backdrop that closes it */
+.drawer-back {
+  position: fixed;
+  inset: 0;
+  z-index: 9;
+  display: flex;
+  justify-content: flex-end;
+  background: rgba(0, 0, 0, 0.42);
+  animation: fade-in 0.2s var(--ease) both;
+}
+.drawer {
+  --gutter: 18px;
+  --panel: 112px;
+  --icon: 52px;
+  width: min(88vw, 400px);
+  height: 100%;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  padding: max(12px, var(--safe-t)) max(18px, var(--safe-r)) max(24px, var(--safe-b)) 18px;
+  background: rgba(16, 17, 19, 0.9);
+  -webkit-backdrop-filter: blur(20px) saturate(1.2);
+  backdrop-filter: blur(20px) saturate(1.2);
+  border-left: 1px solid var(--line);
+  box-shadow: -12px 0 40px rgba(0, 0, 0, 0.45);
+  animation: drawer-in 0.28s var(--ease) both;
+}
+.drawer:focus { outline: none; }
+.drawer header { display: flex; justify-content: space-between; align-items: center; margin-right: -12px; padding-bottom: 6px; }
+.drawer h2 { font-size: 18px; font-weight: 600; }
+.menu-group { padding: 12px 0; border-top: 1px solid var(--line); }
+.menu-group h3 { margin-bottom: 6px; font-size: 11.5px; font-weight: 600; letter-spacing: 0.08em; color: var(--t2); }
+.menu-group .field { padding: 8px 0; }
+.segment button[aria-disabled='true'] { opacity: 0.45; pointer-events: none; }
+.menu-modes { position: static; padding: 4px 0; border-top: 0; background: none; }
+.menu-strip { margin: 0 -10px; padding: 0; border-top: 0; }
+.drawer .controls { padding: 4px 0 4px; border-top: 0; }
+.drawer .panel { max-height: none; }
+.menu-actions { display: flex; gap: 10px; padding-top: 6px; }
+.menu-action { padding: 9px 14px; border-radius: 10px; background: rgba(255, 255, 255, 0.08); font-size: 13px; }
+.menu-action[aria-disabled='true'] { opacity: 0.4; pointer-events: none; }
+.menu-links { display: flex; flex-direction: column; }
+.menu-link { display: flex; align-items: center; gap: 10px; padding: 12px 2px; font-size: 14px; text-align: left; color: var(--t1); }
+@keyframes drawer-in { from { transform: translateX(100%); } }
+@keyframes fade-in { from { opacity: 0; } }
+
+@media (hover: hover) {
+  .menu-btn:hover, .pill:hover { background: rgba(30, 33, 36, 0.66); }
+  .pill.on:hover { background: rgba(255, 255, 255, 0.94); }
+  .menu-link:hover, .dock-strip button:hover { color: var(--t1); }
+}
+
+/* short and narrow phones: the dock stays one thumb high */
+@media (max-height: 700px) {
+  .full .top .title { padding: 5px 10px 6px; }
+  .full .top h1 { font-size: 17px; }
+  .full .top p { font-size: 12px; }
+  .full .log { top: calc(max(10px, var(--safe-t) + 6px) + 60px); }
+  .dock { gap: 6px; }
+  .dock-bar { gap: 6px; }
+  .dock .readout { padding: 5px 10px; }
+  .dock .readout dd { font-size: 15px; }
+  .dock .course span { font-size: 16px; }
+  .dock-strip button { padding-block: 8px; }
+  .pill, .menu-btn { height: 36px; }
+  .dock .throw { padding: 10px 22px; }
+  .tune { max-height: min(40dvh, 280px); }
+}
+@media (max-width: 400px) {
+  .tune-toggle span { display: none; }
+  .tune-toggle { width: 40px; padding: 0; justify-content: center; }
+  .dock .seg button { padding-inline: 9px; font-size: 12px; }
+  .dock .throw { padding-inline: 20px; }
+}
+@media (max-width: 343px) {
+  .dock .seg button { padding-inline: 6px; font-size: 11px; }
+  .dock .throw { padding-inline: 14px; font-size: 14px; }
+  .menu-btn span { display: none; }
+  .menu-btn { width: 40px; padding: 0; justify-content: center; }
+  .full .top .title { max-width: calc(100% - 54px); }
+}
+/* upright phones: the delta strip in the title wraps under the speed instead of widening the pill */
+@media (max-width: 479px) and (orientation: portrait) {
+  .full .top p:has(.vs) { display: flex; flex-wrap: wrap; align-items: baseline; row-gap: 2px; white-space: normal; }
+  .full .top p .vs { margin-left: 0; padding-left: 0; border-left: 0; }
+}
+/* a phone on its side: one row at the foot, the tuning sheet at the side, clear of the zone in the middle */
+@media (orientation: landscape) and (max-height: 599.98px) {
+  .dock-read, .dock-bar { max-width: none; }
+  .dock-bar { flex-direction: row; align-items: center; }
+  .dock-strip { flex: 1 1 0; min-width: 0; }
+  .dock-row { flex: none; }
+  .tune {
+    position: absolute;
+    right: 0;
+    bottom: calc(100% + 8px);
+    width: min(38vw, 340px);
+    max-height: calc(100dvh - 128px);
+  }
+  .dock .readout { padding: 4px 10px; }
+  .full .log { top: calc(max(10px, var(--safe-t) + 6px) + 56px); }
+}
+/* desktop and tablet: the same fullscreen ballpark; the dock is centred under the zone */
+@media (min-width: 860px) and (min-height: 600px) {
+  .full .top { padding: 20px 22px 0 24px; }
+  .full .top h1 { font-size: 22px; }
+  .full .top .title { padding: 8px 16px 9px; }
+  .full .log { top: 108px; left: 24px; }
+  .full .log.right { right: 24px; }
+  .dock { padding-bottom: 18px; gap: 10px; }
+  .dock-strip { flex-wrap: nowrap; justify-content: center; padding-block: 0; }
+  .tune { max-height: min(44dvh, 420px); }
+  .tune .grips { gap: 12px; }
+  .drawer .pitches, .menu-strip { flex-wrap: wrap; }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .sheet, .callout { animation: none; }
+  .sheet, .callout, .tune, .drawer, .drawer-back { animation: none; }
 }

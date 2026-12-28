@@ -61,6 +61,10 @@ for (const s of shots) {
       if (o.lefty !== undefined && g().input.lefty !== (o.lefty === '1')) g().toggleLefty();
       if (o.view) g().setReleaseCamAngle(o.view);
       if (o.cam) g().setCameraView(o.cam);
+      // 投げる / 打つ fullscreen: enter=pitch|bat, auto=0|1 (自動投球), menu=1 (☰ drawer), tune=1 (握り・調整 sheet)
+      if (o.auto !== undefined) g().setBattingAutoPitch(o.auto === '1');
+      if (o.enter) g().enterBullpen(o.enter);
+      if (o.tune !== undefined) g().setTuneOpen(o.tune === '1');
       if (o.tab) g().setActiveTab(o.tab);
       g().setShowProfileSheet(o.sheet === 'profile'); g().setShowMovementMap(o.sheet === 'map');
       if (o.t !== undefined) { g().setReleasePlaying(false); g().setReleaseTimeMs(Number(o.t)); }
@@ -69,6 +73,7 @@ for (const s of shots) {
       if (o.grip) g().setGripStyle(o.grip);
       for (let i = 0; i < Number(o.throws ?? 0); i++) { g().throwBullpen(); g().bullpenLaunch(); g().bullpenReady(); }
       if (o.alpha !== undefined) g().setInputPartial({ alpha: Number(o.alpha) });
+      if (o.menu !== undefined) g().setMenuOpen(o.menu === '1');
       await new Promise(r => setTimeout(r, Number(o.wait ?? 1100)));
       // bullpen: throws= pitches are thrown beforehand; act= starts a delivery and shoots that many ms later
       if (o.act !== undefined) {
@@ -84,7 +89,8 @@ for (const s of shots) {
         return b.width && (b.left < d.left - 0.5 || b.right > d.right + 0.5);
       }).map((e) => (e.className || e.tagName) + ':' + e.textContent.slice(0, 12));
       return 'view ' + Math.round(v.width) + 'x' + Math.round(v.height) + ' (' + Math.round((v.height / innerHeight) * 100) + '%), deck scrolls '
-        + (deck.scrollHeight - deck.clientHeight) + 'px, page overflow ' + (document.documentElement.scrollWidth - innerWidth) + 'px, outside: ' + JSON.stringify(out);
+        + (deck ? deck.scrollHeight - deck.clientHeight + 'px' : '(fullscreen, no deck)') + ', page overflow '
+        + (document.documentElement.scrollWidth - innerWidth) + 'px, phase ' + g().bullpenPhase + ', outside: ' + JSON.stringify(out);
     })()`,
   });
   const shot = await send('Page.captureScreenshot', { format: 'png' });

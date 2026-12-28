@@ -2,6 +2,7 @@ import type { SyntheticEvent } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import App from '../App';
+import { PITCH_RECIPES } from '../sim/pitchModel';
 import { usePitchStore } from '../store/usePitchStore';
 import { OWN_SPACE_AT_BAT, stopDisabled } from './disabledGuard';
 
@@ -12,10 +13,13 @@ const start = usePitchStore.getInitialState();
 const untouched = { ...start };
 afterEach(() => { Object.assign(start, untouched); });
 
+const page = (patch: Partial<State>) => {
+  Object.assign(start, patch);
+  return renderToStaticMarkup(<App />);
+};
 /** Label → flags for every button of the page. */
 const buttons = (patch: Partial<State>) => {
-  Object.assign(start, patch);
-  const html = renderToStaticMarkup(<App />);
+  const html = page(patch);
   return new Map([...html.matchAll(/<button([^>]*)>(.*?)<\/button>/gs)].map(([, attrs, inner]) => [
     /aria-label="([^"]*)"/.exec(attrs)?.[1] ?? inner.replace(/<[^>]*>/g, ''),
     {
@@ -25,49 +29,142 @@ const buttons = (patch: Partial<State>) => {
   ]));
 };
 const MODE_LABELS = ['手元', '弾道', '投げる', '打つ'] as const;
-const LOCKED_AT_BAT = ['変化量', '設定', '球種固定', 'ランダム', ...MODE_LABELS];
+const TAB_LABELS = ['握り', '縫い目', '捻転', '腕', '力'] as const;
+const PITCH = { cameraView: 'bullpen', bullpenRole: 'pitch' } as const;
+const BAT = { cameraView: 'bullpen', bullpenRole: 'bat' } as const;
+const FIRST_PITCH = PITCH_RECIPES[0].nameJa;
+const tabs = (html: string) => [...html.matchAll(/role="tab"[^>]*>([^<]*)</g)].map(([, l]) => l);
 
-describe('the unified mode bar', () => {
+describe('four modes, one tap away', () => {
   it.each([
     [{ cameraView: 'release' as const }, '手元'],
     [{ cameraView: 'pitcher' as const }, '弾道'],
-    [{ cameraView: 'bullpen' as const, bullpenRole: 'pitch' as const }, '投げる'],
-    [{ cameraView: 'bullpen' as const, bullpenRole: 'bat' as const }, '打つ'],
-  ])('shows all four modes with exactly one active: %j -> %s', (patch, active) => {
+  ])('the labs keep their deck with the mode bar: %j -> %s', (patch, active) => {
     const seen = buttons(patch);
     const pressed = MODE_LABELS.filter((label) => {
       expect(seen.has(label)).toBe(true);
       return seen.get(label)!.pressed;
     });
     expect(pressed).toEqual([active]);
+    expect(page(patch)).toContain('class="deck"');
   });
 
-  it('uses distinct action button copy so 投げる/打つ modes do not collide with the throw button', () => {
-    const pitchSeen = buttons({ cameraView: 'bullpen', bullpenRole: 'pitch', bullpenPhase: 'aim' });
-    expect(pitchSeen.has('投球')).toBe(true);
-    const batFirst = buttons({ cameraView: 'bullpen', bullpenRole: 'bat', bullpenPhase: 'aim', battingCount: 0 });
-    expect(batFirst.has('投球開始')).toBe(true);
-    const batNext = buttons({ cameraView: 'bullpen', bullpenRole: 'bat', bullpenPhase: 'aim', battingCount: 2, battingLast: null });
-    expect(batNext.has('次の球')).toBe(true);
+  it.each([[PITCH, '投げる'], [BAT, '打つ']] as const)('the ballpark has them in ☰ メニュー: %j -> %s', (patch, active) => {
+    const closed = buttons(patch);
+    expect(closed.has('メニュー')).toBe(true);
+    for (const label of MODE_LABELS) expect(closed.has(label)).toBe(false);
+    const open = buttons({ ...patch, menuOpen: true });
+    const pressed = MODE_LABELS.filter((label) => {
+      expect(open.has(label)).toBe(true);
+      return open.get(label)!.pressed;
+    });
+    expect(pressed).toEqual([active]);
+    expect(page({ ...patch, menuOpen: true })).toContain('role="dialog"');
   });
 });
 
-describe('the switches over the view and mode bar', () => {
-  it.each(['delivery', 'flight'] as const)('say that they do nothing while a pitch is on its way to the batter: %s', (bullpenPhase) => {
-    const seen = buttons({ cameraView: 'bullpen', bullpenRole: 'bat', bullpenPhase });
-    for (const label of LOCKED_AT_BAT) expect([label, seen.get(label)?.disabled]).toEqual([label, true]);
-    // the batting controls below the mode bar are out of the thumb's way
-    expect(seen.get('打ち方: 強振')?.disabled).toBe(false);
+describe('fullscreen ballpark', () => {
+  it.each([PITCH, BAT])('fills the whole screen with no deck under it: %j', (patch) => {
+    const html = page(patch);
+    expect(html).toContain('device pen full');
+    expect(html).not.toContain('class="deck"');
+    // the floating band the 3-D view frames the zone above
+    expect(html).toContain('data-reserve');
   });
 
-  it.each(['aim', 'result'] as const)('work again between two pitches: %s', (bullpenPhase) => {
-    const seen = buttons({ cameraView: 'bullpen', bullpenRole: 'bat', bullpenPhase });
-    for (const label of LOCKED_AT_BAT) expect([label, seen.get(label)?.disabled]).toEqual([label, false]);
+  it('投げる: the pitch strip and 投球 float over the foot of the ballpark, the tuning sheet opens on demand', () => {
+    const seen = buttons({ ...PITCH, bullpenPhase: 'aim' });
+    for (const { nameJa } of PITCH_RECIPES) expect(seen.has(nameJa)).toBe(true);
+    expect(seen.get(FIRST_PITCH)!.pressed).toBe(true);
+    for (const label of ['投球', '握り・調整', 'コース狙い', '同じ投げ出し']) expect(seen.has(label)).toBe(true);
+    expect(seen.get('握り・調整')!.pressed).toBe(false);
+    // closed: no tabs anywhere; open: all five, and the zone is still on screen above it
+    expect(tabs(page({ ...PITCH }))).toEqual([]);
+    const tuning = page({ ...PITCH, tuneOpen: true });
+    expect(tabs(tuning)).toEqual([...TAB_LABELS]);
+    expect(tuning).toContain('aria-label="握り・調整"');
+    expect(tuning).toContain('class="view tuning"');
   });
 
-  it('stay in use on the mound, where nothing is steered', () => {
-    const seen = buttons({ cameraView: 'bullpen', bullpenRole: 'pitch', bullpenPhase: 'flight' });
-    for (const label of ['変化量', '設定', ...MODE_LABELS]) expect([label, seen.get(label)?.disabled]).toEqual([label, false]);
+  it('投げる: a customised pitch is marked 改 in the floating strip', () => {
+    const recipe = PITCH_RECIPES[1];
+    const seen = buttons({ ...PITCH, baseRecipeId: recipe.id, input: { ...recipe.input, lefty: false, effort: recipe.input.effort - 0.1 } });
+    expect(seen.has(`${recipe.nameJa}（変更あり）`)).toBe(true);
+  });
+
+  it('打つ: nothing but the ballpark, ☰ and the swing badge: no pitch strip, no tabs', () => {
+    const html = page({ ...BAT, bullpenPhase: 'aim' });
+    const seen = buttons({ ...BAT, bullpenPhase: 'aim' });
+    expect(seen.has(FIRST_PITCH)).toBe(false);
+    expect(seen.has('投球')).toBe(false);
+    expect(tabs(html)).toEqual([]);
+    expect([...seen.keys()].sort()).toEqual(['メニュー', '打ち方: 強振']);
+  });
+
+  it('打つ: 次の球 only shows when 自動投球 is off', () => {
+    expect(buttons({ ...BAT, bullpenPhase: 'aim', battingAutoPitch: true }).has('投球開始')).toBe(false);
+    expect(buttons({ ...BAT, bullpenPhase: 'result', battingAutoPitch: true, battingCount: 2 }).has('次の球')).toBe(false);
+    expect(buttons({ ...BAT, bullpenPhase: 'aim', battingAutoPitch: false, battingCount: 0 }).has('投球開始')).toBe(true);
+    expect(buttons({ ...BAT, bullpenPhase: 'aim', battingAutoPitch: false, battingCount: 2 }).has('次の球')).toBe(true);
+    expect(buttons({ ...BAT, bullpenPhase: 'flight', battingAutoPitch: false, battingCount: 2 }).has('次の球')).toBe(false);
+  });
+});
+
+describe('☰ メニュー', () => {
+  it('打つ: every batting setting, the pitch and the five adjustments, and the rest', () => {
+    const seen = buttons({ ...BAT, menuOpen: true });
+    for (const label of ['球種固定', 'ランダム', 'コース固定', 'コースランダム', '強振', 'ミート', 'ON', 'OFF', '成績リセット', '変化量マップ', '投手・アプリ設定', '閉じる']) {
+      expect([label, seen.has(label)]).toEqual([label, true]);
+    }
+    expect(seen.get('ON')!.pressed).toBe(true);
+    expect(seen.get(FIRST_PITCH)!.pressed).toBe(true);
+    expect(tabs(page({ ...BAT, menuOpen: true }))).toEqual([...TAB_LABELS]);
+    // nothing to reset yet
+    expect(seen.get('成績リセット')!.disabled).toBe(true);
+  });
+
+  it('打つ, ランダム: only the arm, as before', () => {
+    const html = page({ ...BAT, menuOpen: true, battingPitchMode: 'random' });
+    expect(tabs(html)).toEqual([]);
+    expect(html).toContain('腕の角度だけ変えられます');
+    expect(buttons({ ...BAT, menuOpen: true, battingPitchMode: 'random' }).has(FIRST_PITCH)).toBe(false);
+    // and no course switch: the pitcher chooses that too
+    expect(buttons({ ...BAT, menuOpen: true, battingPitchMode: 'random' }).has('コース固定')).toBe(false);
+  });
+
+  it('投げる: the pitching settings', () => {
+    const seen = buttons({ ...PITCH, menuOpen: true });
+    for (const label of ['コース狙い', '同じ投げ出し', '有', '無', '履歴クリア', '変化量マップ', '投手・アプリ設定']) {
+      expect([label, seen.has(label)]).toEqual([label, true]);
+    }
+    expect(seen.has('成績リセット')).toBe(false);
+  });
+
+  it('makes the page behind it inert, like a sheet', () => {
+    expect(page({ ...BAT, menuOpen: true })).toMatch(/<main[^>]*inert/);
+    expect(page({ ...BAT, menuOpen: false })).not.toMatch(/<main[^>]*inert/);
+  });
+});
+
+describe('a thumb steering the meet cursor', () => {
+  const OVER_THE_VIEW = ['メニュー', '打ち方: 強振'];
+
+  it.each(['delivery', 'flight'] as const)('goes through everything over the ballpark while a pitch is live: %s', (bullpenPhase) => {
+    const seen = buttons({ ...BAT, bullpenPhase });
+    for (const label of OVER_THE_VIEW) expect([label, seen.get(label)?.disabled]).toEqual([label, true]);
+    expect(page({ ...BAT, bullpenPhase })).toContain('class="view steering"');
+  });
+
+  it.each(['aim', 'result'] as const)('finds them working again between two pitches: %s', (bullpenPhase) => {
+    const seen = buttons({ ...BAT, bullpenPhase });
+    for (const label of OVER_THE_VIEW) expect([label, seen.get(label)?.disabled]).toEqual([label, false]);
+  });
+
+  it('is no concern on the mound, where nothing is steered', () => {
+    const seen = buttons({ ...PITCH, bullpenPhase: 'flight' });
+    expect(seen.get('メニュー')?.disabled).toBe(false);
+    // only the throw waits for the ball
+    expect(seen.get('投球')?.disabled).toBe(true);
   });
 });
 

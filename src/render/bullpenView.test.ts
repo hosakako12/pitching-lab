@@ -6,20 +6,25 @@ import { PITCH_RECIPES, toRelease } from '../sim/pitchModel';
 import { MOUND, RUBBER_Z } from './bullpenField';
 import { BATTER_STEP_M, placeBatter } from './bullpenPlayers';
 import {
-  captionOffset, fitBullpenShot, flightWarp, headerPx, keepInView, pinToView, placeLabels, platePpm, screenFlight, traceArrow,
+  captionOffset, fitBullpenShot, flightWarp, footerPx, headerPx, keepInView, pinToView, placeLabels, platePpm, screenFlight, traceArrow,
   viewBoxPx, type ArrowTrace, type BullpenShot, type LabelBox, type ScreenPoint,
 } from './bullpenView';
 import { DELIVERY, PITCHER_HEIGHT, pitcherOutline } from './pitcherRig';
 import { resample, toThree } from './statcastScene';
 
-/** Size of the 3-D view (CSS px) in each layout, and the least width of the strike zone there (CSS px). */
+/**
+ * Size of the 3-D view (CSS px) in each layout, and the least width of the strike zone there (CSS px). In 投げる and 打つ
+ * the ballpark fills the whole screen (100dvh): the view is the screen itself.
+ */
 const VIEWS: Array<[string, number, number, number]> = [
-  ['320x568 portrait', 320, 352, 100],
-  ['375x667 portrait', 375, 413, 125],
-  ['390x844 portrait', 390, 520, 165],
-  ['430x932 portrait', 430, 577, 185],
-  ['844x390 landscape', 473, 390, 115],
-  ['1440x900 desktop', 830, 860, 280],
+  ['320x568 portrait', 320, 568, 140],
+  ['375x667 portrait', 375, 667, 175],
+  ['390x844 portrait', 390, 844, 185],
+  ['430x932 portrait', 430, 932, 205],
+  ['844x390 landscape', 844, 390, 95],
+  ['667x375 landscape', 667, 375, 90],
+  ['1440x900 desktop', 1440, 900, 250],
+  ['1280x800 desktop', 1280, 800, 215],
 ];
 const SLOTS = [-20, 10, 40, 65, 75];
 
@@ -84,11 +89,40 @@ describe.each(VIEWS)('%s', (_, W, H, least) => {
     expect(platePpm(W, H) * 2 * hw).toBeLessThan(w * 1.03);
   });
 
-  it('keeps the zone centred, over the call-out below it', () => {
-    // one line on the shortest screens, two above (index.css .callout)
-    const callout = H < 400 ? 45 + 22 : H < 500 ? 45 + 36 : H < 700 ? 50 + 45 : 64 + 45;
+  it('keeps the zone centred, over the floating dock and the call-out that sits on it', () => {
+    // the call-out stands on the dock (index.css .dock-read): one line on the shortest screens, two above
+    const callout = footerPx(H) + 8 + (H < 600 ? 24 : 48);
     for (const x of [-hw, hw]) expect(px(cam, x, z0).y + H / 2).toBeGreaterThan(callout);
     expect(Math.abs(px(cam, 0, 0.78).x)).toBeLessThan(0.5);
+  });
+
+  it('keeps the whole reach of the glove clear of the dock, the title and the edges', () => {
+    for (const x of TARGET_BOUNDS.x) {
+      for (const z of TARGET_BOUNDS.z) {
+        const p = px(cam, x, z);
+        expect(p.y + H / 2).toBeGreaterThanOrEqual(footerPx(H) + 11);
+        expect(H / 2 - p.y).toBeGreaterThan(headerPx(H));
+      }
+    }
+  });
+
+  it('lifts the zone over a taller dock (the 握り・調整 sheet) and keeps the scene whole under a taller title', () => {
+    const tuning = { top: headerPx(H), bottom: Math.round(H * (H < 600 ? 0.2 : 0.42)) };
+    const lifted = lensOf(fitBullpenShot(W, H, null, tuning));
+    const low = px(lifted, 0, TARGET_BOUNDS.z[0]);
+    expect(low.y + H / 2).toBeGreaterThanOrEqual(tuning.bottom + 11);
+    // the zone stays in sight above the sheet: smaller, but still there to aim at
+    const w = px(lifted, hw, 0.78).x - px(lifted, -hw, 0.78).x;
+    expect(w).toBeGreaterThan(Math.min(least, 60) * 0.9);
+    expect(px(lifted, 0, z1).y).toBeLessThan(H / 2 - tuning.top);
+    // and the ring of a pitch is pinned inside the smaller frame
+    const [, pz] = pinToView(0, 0, W, H, tuning);
+    expect(pz).toBeGreaterThan(0);
+    // a notch over the title: the cap stays under it
+    const notched = { top: headerPx(H) + 40, bottom: footerPx(H) };
+    const under = lensOf(fitBullpenShot(W, H, null, notched));
+    const cap = screen(new THREE.Vector3(0, MOUND.top + 1.87, RUBBER_Z), under);
+    expect(H / 2 - cap.y).toBeGreaterThanOrEqual(notched.top - 1);
   });
 
   it('shows the whole cursor everywhere it can be aimed', () => {
@@ -129,9 +163,10 @@ describe.each(VIEWS)('%s', (_, W, H, least) => {
     // real sizes over real distances
     const real = (PITCHER_HEIGHT / (usual.pos.z - RUBBER_Z)) / ((2 * hw) / (usual.pos.z + Y_PLATE));
     expect(tall / w).toBeCloseTo(real, 1);
+    // fullscreen upright phone: as big as the width allows, ProSpi-like
     if (W === 390) {
-      expect(tall).toBeGreaterThanOrEqual(70);
-      expect(tall).toBeLessThanOrEqual(95);
+      expect(tall).toBeGreaterThanOrEqual(90);
+      expect(tall).toBeLessThanOrEqual(115);
     }
   });
 
@@ -158,8 +193,8 @@ describe.each(VIEWS)('%s', (_, W, H, least) => {
     const w = px(cam, hw, 0.78).x - px(cam, -hw, 0.78).x;
     expect(d / w).toBeCloseTo(BALL_RADIUS_M / hw, 6);
     if (W === 390) {
-      expect(d).toBeGreaterThanOrEqual(28);
-      expect(d).toBeLessThanOrEqual(32);
+      expect(d).toBeGreaterThanOrEqual(29);
+      expect(d).toBeLessThanOrEqual(34);
     }
   });
 

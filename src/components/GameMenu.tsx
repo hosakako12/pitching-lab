@@ -1,0 +1,196 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { Menu, ScatterChart, SlidersHorizontal, X } from 'lucide-react';
+import { SWING_STYLES } from '../sim/batting';
+import type { CompareMode } from '../sim/pitchModel';
+import { selectAtBatLive, usePitchStore, type BattingPitchMode } from '../store/usePitchStore';
+import { useAppMode, type AppMode } from './appMode';
+import { stopDisabled } from './disabledGuard';
+import { PitchStrip, TunePanel } from './PitchDeck';
+
+const MODES: Array<[AppMode, string]> = [['release', '手元'], ['flight', '弾道'], ['pitch', '投げる'], ['bat', '打つ']];
+const PITCH_MODES: Array<[BattingPitchMode, string]> = [['fixed', '球種固定'], ['random', 'ランダム']];
+const AIM_MODES: Array<[CompareMode, string]> = [['aim_zone', 'コース狙い'], ['same_launch', '同じ投げ出し']];
+
+/**
+ * ☰ メニュー over the ballpark. A thumb steering the meet cursor goes through it: it never opens the menu, nor calls a
+ * live pitch off.
+ */
+export const MenuButton: React.FC = () => {
+  const steering = usePitchStore(selectAtBatLive);
+  const open = usePitchStore((s) => s.menuOpen);
+  const setOpen = usePitchStore((s) => s.setMenuOpen);
+  return (
+    <button
+      type="button" className="menu-btn" aria-label="メニュー" aria-haspopup="dialog" aria-expanded={open}
+      aria-disabled={steering} onClick={() => setOpen(true)}
+    >
+      <Menu size={18} strokeWidth={1.8} aria-hidden="true" />
+      <span>メニュー</span>
+    </button>
+  );
+};
+
+/** A labelled row of choices, one of them on. */
+function Choice<T extends string | boolean>({ label, value, options, onPick, disabled = false }: {
+  label: string;
+  value: T;
+  options: Array<[T, string]>;
+  onPick: (v: T) => void;
+  disabled?: boolean;
+}) {
+  return (
+    <div className="field">
+      <span>{label}</span>
+      <div className="segment" role="group" aria-label={label}>
+        {options.map(([v, l]) => (
+          <button
+            key={String(v)} type="button" className={value === v ? 'on' : ''} aria-pressed={value === v}
+            aria-disabled={disabled || undefined} onClick={() => onPick(v)}
+          >
+            {l}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** 打撃設定: the pitch, the course, the swing and the rhythm of batting practice. */
+const BattingSettings: React.FC = () => {
+  const s = usePitchStore();
+  const live = selectAtBatLive(s);
+  return (
+    <section className="menu-group" aria-label="打撃設定">
+      <h3>打撃設定</h3>
+      <Choice label="球種" value={s.battingPitchMode} options={PITCH_MODES} onPick={s.setBattingPitchMode} disabled={live} />
+      {s.battingPitchMode === 'fixed' && (
+        <Choice
+          label="コース" value={s.battingCourseRandom}
+          options={[[false, 'コース固定'], [true, 'コースランダム']]} onPick={s.setBattingCourseRandom}
+        />
+      )}
+      <Choice
+        label="打ち方" value={s.battingStyle}
+        options={[['power', SWING_STYLES.power.labelJa], ['meet', SWING_STYLES.meet.labelJa]]} onPick={s.setBattingStyle}
+      />
+      <Choice
+        label="自動投球（打ったあと自動で次の球）" value={s.battingAutoPitch}
+        options={[[true, 'ON'], [false, 'OFF']]} onPick={s.setBattingAutoPitch}
+      />
+      <div className="menu-actions">
+        <button type="button" className="menu-action" aria-disabled={s.battingCount === 0} onClick={s.resetBattingStats}>
+          成績リセット
+        </button>
+      </div>
+    </section>
+  );
+};
+
+/** 投球設定: how the glove is read, human error, and the record of the session. */
+const PitchingSettings: React.FC = () => {
+  const s = usePitchStore();
+  return (
+    <section className="menu-group" aria-label="投球設定">
+      <h3>投球設定</h3>
+      <Choice label="狙い方" value={s.bullpenAimMode} options={AIM_MODES} onPick={s.setBullpenAimMode} />
+      <Choice label="実戦ブレ" value={s.bullpenScatter} options={[[true, '有'], [false, '無']]} onPick={s.setBullpenScatter} />
+      <div className="menu-actions">
+        <button
+          type="button" className="menu-action" aria-disabled={s.bullpenThrows.length === 0}
+          onClick={s.clearBullpenThrows}
+        >
+          履歴クリア
+        </button>
+      </div>
+    </section>
+  );
+};
+
+/**
+ * The slide-in drawer of 投げる / 打つ: every setting of the fullscreen ballpark, out of the way until it is opened. App
+ * closes it on Escape and makes the page behind it inert; the focus comes here and goes back to ☰ after.
+ */
+export const GameMenu: React.FC = () => {
+  const open = usePitchStore((s) => s.menuOpen);
+  if (!open) return null;
+  return <Drawer />;
+};
+
+const Drawer: React.FC = () => {
+  const { mode, go } = useAppMode();
+  const close = () => usePitchStore.getState().setMenuOpen(false);
+  const random = usePitchStore((s) => s.battingPitchMode === 'random');
+  const box = useRef<HTMLDivElement>(null);
+  // read while rendering: once the page is inert the opener has already lost its focus
+  const [opener] = useState(() => (typeof document === 'undefined' ? null : document.activeElement));
+  useEffect(() => {
+    box.current?.focus({ preventScroll: true });
+    return () => {
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true });
+    };
+  }, [opener]);
+  // a sheet opened from here takes the menu's place, so the pitcher never gets a moment to throw in between
+  const openSheet = (which: 'map' | 'profile') => {
+    const st = usePitchStore.getState();
+    if (which === 'map') st.setShowMovementMap(true);
+    else st.setShowProfileSheet(true);
+    st.setMenuOpen(false);
+  };
+  const bat = mode === 'bat';
+  return (
+    <div className="drawer-back" onClick={close}>
+      <div
+        ref={box} className="drawer" role="dialog" aria-modal="true" aria-label="メニュー" tabIndex={-1}
+        onClickCapture={stopDisabled} onClick={(e) => e.stopPropagation()}
+      >
+        <header>
+          <h2>メニュー</h2>
+          <button type="button" className="icon" onClick={close} aria-label="閉じる">
+            <X size={18} strokeWidth={1.6} />
+          </button>
+        </header>
+
+        <section className="menu-group" aria-label="モード切替">
+          <h3>モード切替</h3>
+          <nav className="modes menu-modes" aria-label="モード">
+            {MODES.map(([id, l], i) => (
+              <React.Fragment key={id}>
+                {i === 2 && <span className="modes-sep" aria-hidden="true" />}
+                <button
+                  type="button" className={mode === id ? 'mode on' : 'mode'} aria-pressed={mode === id}
+                  onClick={() => {
+                    // closed first: entering 打つ then gives the batter the full beat before the first pitch
+                    close();
+                    go(id);
+                  }}
+                >
+                  {l}
+                </button>
+              </React.Fragment>
+            ))}
+          </nav>
+        </section>
+
+        {bat ? <BattingSettings /> : <PitchingSettings />}
+
+        <section className="menu-group" aria-label="球種・握り調整">
+          <h3>球種・握り調整</h3>
+          {!(bat && random) && <PitchStrip className="menu-strip" />}
+          <TunePanel random={bat && random} className="menu-tune" />
+        </section>
+
+        <section className="menu-group" aria-label="その他">
+          <h3>その他</h3>
+          <div className="menu-links">
+            <button type="button" className="menu-link" onClick={() => openSheet('map')}>
+              <ScatterChart size={17} strokeWidth={1.6} aria-hidden="true" />変化量マップ
+            </button>
+            <button type="button" className="menu-link" onClick={() => openSheet('profile')}>
+              <SlidersHorizontal size={17} strokeWidth={1.6} aria-hidden="true" />投手・アプリ設定
+            </button>
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+};

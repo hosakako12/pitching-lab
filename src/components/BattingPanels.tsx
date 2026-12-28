@@ -1,27 +1,6 @@
 import React from 'react';
-import { averageJa, OUTCOME_JA, SWING_STYLES, TIMING_JA } from '../sim/batting';
-import { findRecipe } from '../sim/bullpen';
-import { selectAtBatLive, usePitchStore, type BattingOutcome, type BattingPitchMode } from '../store/usePitchStore';
-import { ArmAngleControl } from './ArmAngleControl';
-import { signed } from './format';
-
-const PITCH_MODES: Array<[BattingPitchMode, string]> = [['fixed', '球種固定'], ['random', 'ランダム']];
-
-/** The pitch set up in the deck every time, or one the pitcher keeps to himself. */
-export const BattingPitchSwitch: React.FC = () => {
-  const mode = usePitchStore((s) => s.battingPitchMode);
-  const setMode = usePitchStore((s) => s.setBattingPitchMode);
-  const live = usePitchStore(selectAtBatLive);
-  return (
-    <div className="seg" role="group" aria-label="球種の決め方">
-      {PITCH_MODES.map(([id, l]) => (
-        <button key={id} type="button" className={mode === id ? 'on' : ''} aria-pressed={mode === id} aria-disabled={live} onClick={() => setMode(id)}>
-          {l}
-        </button>
-      ))}
-    </div>
-  );
-};
+import { averageJa, OUTCOME_JA, TIMING_JA } from '../sim/batting';
+import { usePitchStore, type BattingOutcome } from '../store/usePitchStore';
 
 /** Title of the view while the pitcher keeps the pitch to himself: nothing about it until it is over. */
 export const RandomPitchTitle: React.FC = () => {
@@ -99,76 +78,3 @@ export const BattingCallout: React.FC = () => {
   );
 };
 
-/** The last pitch told in full, the course switch and the pitch-start button (no swing button: lift the finger to swing). */
-export const BattingBar: React.FC = () => {
-  const last = usePitchStore((s) => s.battingLast);
-  const phase = usePitchStore((s) => s.bullpenPhase);
-  const mode = usePitchStore((s) => s.battingPitchMode);
-  const courseRandom = usePitchStore((s) => s.battingCourseRandom);
-  const setCourseRandom = usePitchStore((s) => s.setBattingCourseRandom);
-  const style = usePitchStore((s) => s.battingStyle);
-  const setStyle = usePitchStore((s) => s.setBattingStyle);
-  const seen = usePitchStore((s) => s.battingCount > 0);
-  const reset = usePitchStore((s) => s.resetBattingStats);
-  const startPitch = usePitchStore((s) => s.startBattingPitch);
-  const live = phase === 'delivery' || phase === 'flight';
-  const r = last?.pitch.result;
-  return (
-    <section className="timeline bullpen">
-      <div className="result batting">
-        <p aria-live="polite">
-          {last && r ? (
-            <>
-              <b>
-                <i className="tag">{last.n} 結果</i>
-                {OUTCOME_JA[last.result.outcome]}
-                {last.result.timing && ` · ${TIMING_JA[last.result.timing]}`}
-              </b>
-              <span>
-                {findRecipe(last.pitch.baseRecipeId ?? '')?.shortJa ?? r.pitchLabelJa}{last.pitch.custom ? '改' : ''}{' '}
-                {Math.round(r.release.kmh)} km/h
-              </span>
-              <span>横{signed(r.hbCm)} 縦{signed(r.ivbCm)}</span>
-            </>
-          ) : live ? (
-            <span className="hint">画面を押さえて合わせ、指を離すとスイング（押し続ければ見逃し）</span>
-          ) : mode === 'fixed' && !courseRandom ? (
-            <span className="hint">「投げる」モードで構えた位置に毎球来ます。押さえて離すと素振り・スイング</span>
-          ) : (
-            <span className="hint">画面を押さえて離すと素振り・スイング（投球前は素振りできます）</span>
-          )}
-        </p>
-        <div className="tools">
-          <button
-            type="button" className="quiet" aria-label={`打ち方: ${SWING_STYLES[style].labelJa}`}
-            onClick={() => setStyle(style === 'power' ? 'meet' : 'power')}
-          >
-            {SWING_STYLES[style].labelJa}
-          </button>
-          {mode === 'fixed' && (
-            <button
-              type="button" className={`quiet ${courseRandom ? '' : 'on'}`} aria-pressed={!courseRandom}
-              onClick={() => setCourseRandom(!courseRandom)}
-            >
-              {courseRandom ? 'コースランダム' : 'コース固定'}
-            </button>
-          )}
-          {seen && <button type="button" className="quiet" onClick={reset}>リセット</button>}
-        </div>
-      </div>
-      {!live && (
-        <button type="button" className="throw at-bat" onClick={() => startPitch()}>
-          {seen ? '次の球' : '投球開始'}
-        </button>
-      )}
-    </section>
-  );
-};
-
-/** The deck while the pitcher chooses: only his arm is left to set. */
-export const RandomDeck: React.FC = () => (
-  <section className="controls random">
-    <p className="mix">球種とコースは投手まかせ。腕の角度だけ変えられます</p>
-    <div className="panel"><ArmAngleControl /></div>
-  </section>
-);

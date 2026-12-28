@@ -109,6 +109,22 @@ export const cancelBullpenTimer = () => {
   clearTimeout(bullpenTimer);
   bullpenTimer = undefined;
 };
+
+/**
+ * ProSpi A rhythm at bat: the pitcher sets and throws again by himself. A beat to get the thumb ready on entering 打つ,
+ * a breath (or a 素振り) between two pitches, and a short beat after a menu or sheet closes.
+ */
+export const BATTING_FIRST_MS = 1100;
+export const BATTING_NEXT_MS = 1500;
+export const BATTING_RESUME_MS = 1000;
+
+/** The next pitch the pitcher throws by himself: a timer of its own, so the timers of the pitch never cancel it. */
+let autoTimer: ReturnType<typeof setTimeout> | undefined;
+/** Drops the pitch the pitcher was about to throw by himself (the store is told by `cancelAutoPitch`). */
+export const cancelAutoPitchTimer = () => {
+  clearTimeout(autoTimer);
+  autoTimer = undefined;
+};
 export type ReleaseCameraAngle = 'fingers' | 'behind' | 'side';
 export type ControlTab = 'grip' | 'seam' | 'wrist' | 'arm' | 'power';
 
@@ -181,6 +197,17 @@ interface PitchStoreState {
   battingCount: number;
   /** bullpenClock() when the last result came up */
   battingResultAt: number;
+  /** ProSpi A rhythm: the next pitch comes by itself a moment after the last one is over */
+  battingAutoPitch: boolean;
+  /** bullpenClock() when the pitcher throws by himself, 0 when he is not about to */
+  battingAutoAt: number;
+
+  /** ☰ the menu drawer over 投げる / 打つ */
+  menuOpen: boolean;
+  /** 握り・調整: the translucent tuning sheet over the bottom of 投げる */
+  tuneOpen: boolean;
+  /** The page is in a background tab */
+  pageHidden: boolean;
 
   // Actions
   setInputPartial: (patch: Partial<PitcherInput>, triggerThrow?: boolean) => void;
@@ -245,6 +272,11 @@ interface PitchStoreState {
   /** The space bar in batting practice: the next pitch, or the swing at the one in the air */
   battingAction: () => void;
   resetBattingStats: () => void;
+  /** 自動投球 ON / OFF. Off, the batter asks for every pitch with 次の球 (or the space bar). */
+  setBattingAutoPitch: (on: boolean) => void;
+  setMenuOpen: (open: boolean) => void;
+  setTuneOpen: (open: boolean) => void;
+  setPageHidden: (hidden: boolean) => void;
 }
 
 /** Nothing pitched yet. */
@@ -357,6 +389,11 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
   battingStats: NO_STATS,
   battingCount: 0,
   battingResultAt: 0,
+  battingAutoPitch: true,
+  battingAutoAt: 0,
+  menuOpen: false,
+  tuneOpen: false,
+  pageHidden: false,
 
   setInputPartial: (patch, triggerThrow = false) => {
     const s = get();
@@ -554,6 +591,7 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
     };
     const nextRes = recompute({ ...s, ...next });
     set({ ...next, currentResult: nextRes, ...(s.releasePlaying ? {} : retime(s, nextRes)) });
+    syncAutoPitch(BATTING_FIRST_MS);
   },
   setReleaseCamAngle: (releaseCamAngle) => set({ releaseCamAngle }),
   setReleaseTimeMs: (releaseTimeMs) =>
@@ -589,8 +627,8 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
 
   toggleSound: () => set((s) => ({ soundEnabled: !s.soundEnabled })),
   setInsetExpanded: (insetExpanded) => set({ insetExpanded }),
-  setShowMovementMap: (showMovementMap) => set({ showMovementMap }),
-  setShowProfileSheet: (showProfileSheet) => set({ showProfileSheet }),
+  setShowMovementMap: (showMovementMap) => pausing(() => set({ showMovementMap })),
+  setShowProfileSheet: (showProfileSheet) => pausing(() => set({ showProfileSheet })),
   setDragging: (isDragging) => set({ isDragging }),
 
   throwCurrentPitch: (saveToHistory = true) => {
@@ -696,6 +734,8 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
       // every pitch is met from the middle of the zone; a cursor moved while waiting for the next one stays
       ...(bullpenRole === 'bat' && bullpenPhase !== 'aim' ? { battingCursor: TARGET_HOME } : {}),
     });
+    // ProSpi A: a breath (or a 素振り), and the pitcher throws the next one by himself
+    if (bullpenRole === 'bat' && bullpenPhase !== 'aim') syncAutoPitch(BATTING_NEXT_MS);
   },
 
   clearBullpenThrows: () => {
@@ -712,6 +752,7 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
     // the launch rule may change with the side
     const nextRes = recompute({ ...s, ...next });
     set({ ...next, currentResult: nextRes, ...(s.releasePlaying ? {} : retime(s, nextRes)) });
+    syncAutoPitch(BATTING_FIRST_MS);
   },
 
   enterBullpen: (bullpenRole) => {
@@ -735,6 +776,8 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
     };
     const nextRes = recompute({ ...s, ...next });
     set({ ...next, currentResult: nextRes, ...(s.releasePlaying ? {} : retime(s, nextRes)) });
+    // into the box: a beat to see the pitcher set and get the thumb ready, then the first pitch comes by itself
+    syncAutoPitch(BATTING_FIRST_MS);
   },
 
   // the pitch under way was chosen before: a change counts from the next one on
@@ -771,7 +814,9 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
       const [targetX, targetZ] = pickBattingCourse(new SeededRng(seed), s.baseRecipeId);
       lock = { ...setup, targetX, targetZ };
     } else lock = setup;
+    cancelAutoPitchTimer();
     set({
+      battingAutoAt: 0,
       bullpenPhase: 'delivery',
       bullpenWindupAt: now,
       bullpenLock: lock,
@@ -851,7 +896,56 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
       ...(phase === 'aim' ? { battingLast: null } : {}),
     });
   },
+
+  setBattingAutoPitch: (battingAutoPitch) => {
+    if (battingAutoPitch === get().battingAutoPitch) return;
+    set({ battingAutoPitch });
+    syncAutoPitch(BATTING_RESUME_MS);
+  },
+  // a control that disappears under the finger never gets its pointerup
+  setMenuOpen: (menuOpen) => pausing(() => set({ menuOpen, isDragging: false })),
+  setTuneOpen: (tuneOpen) => set({ tuneOpen, isDragging: false }),
+  setPageHidden: (pageHidden) => pausing(() => set({ pageHidden })),
 }));
+
+/** Something is over the view, or the page is out of sight: the pitcher must not throw by himself meanwhile. */
+const autoPaused = (s: PitchStoreState): boolean => s.menuOpen || s.showMovementMap || s.showProfileSheet || s.pageHidden;
+
+/** Whether the pitcher may throw by himself now. */
+const autoReady = (s: PitchStoreState): boolean =>
+  s.cameraView === 'bullpen' && s.bullpenRole === 'bat' && s.battingAutoPitch && s.bullpenPhase === 'aim' && !autoPaused(s);
+
+/** Stops the pitch the pitcher was about to throw by himself. */
+function cancelAutoPitch() {
+  cancelAutoPitchTimer();
+  if (usePitchStore.getState().battingAutoAt !== 0) usePitchStore.setState({ battingAutoAt: 0 });
+}
+
+/** The pitcher throws by himself in `ms` if he may, and does not if he may not. */
+function syncAutoPitch(ms: number) {
+  cancelAutoPitchTimer();
+  const s = usePitchStore.getState();
+  if (!autoReady(s)) {
+    if (s.battingAutoAt !== 0) usePitchStore.setState({ battingAutoAt: 0 });
+    return;
+  }
+  usePitchStore.setState({ battingAutoAt: bullpenClock() + ms });
+  autoTimer = setTimeout(() => {
+    autoTimer = undefined;
+    const st = usePitchStore.getState();
+    if (st.battingAutoAt !== 0) usePitchStore.setState({ battingAutoAt: 0 });
+    if (autoReady(st)) st.startBattingPitch();
+  }, Math.max(0, ms));
+}
+
+/** Runs a change that may open or close something over the view: pauses the pitcher, or lets him go on a beat later. */
+function pausing(change: () => void) {
+  const was = autoPaused(usePitchStore.getState());
+  change();
+  const now = autoPaused(usePitchStore.getState());
+  if (now) cancelAutoPitch();
+  else if (was) syncAutoPitch(BATTING_RESUME_MS);
+}
 
 /** The pitch at bat is over: tells what it was and what became of it. */
 function settleBatting() {

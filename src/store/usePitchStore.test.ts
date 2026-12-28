@@ -4,7 +4,8 @@ import { INPUT_LIMITS, PITCH_RECIPES, simulateBreakingPitch, type GripStyleId, t
 import { PROFILE_LIMITS } from '../sim/sanitize';
 import { SWING_LEAD_MS } from '../sim/batting';
 import {
-  BATTED_MAX_MS, BATTING_GUARD_MS, BATTING_HOLD_MS, cancelBullpenTimer, RESULT_HOLD_MS, selectAtBatLive, selectBaseResult, selectBreakPreview, selectCourseSecret,
+  BATTED_MAX_MS, BATTING_FIRST_MS, BATTING_GUARD_MS, BATTING_HOLD_MS, BATTING_NEXT_MS, BATTING_RESUME_MS, battedShowMs,
+  cancelAutoPitchTimer, cancelBullpenTimer, RESULT_HOLD_MS, selectAtBatLive, selectBaseResult, selectBreakPreview, selectCourseSecret,
   selectGhostPreview, selectRecipeDelta, usePitchStore,
 } from './usePitchStore';
 
@@ -279,9 +280,12 @@ describe('batting practice', () => {
     vi.setSystemTime(1_000_000);
     get().setCameraView('bullpen');
     get().setBullpenRole('bat');
+    // the mechanics of one pitch, asked for by hand: the automatic rhythm has a suite of its own below
+    get().setBattingAutoPitch(false);
   });
   afterEach(() => {
     cancelBullpenTimer();
+    cancelAutoPitchTimer();
     vi.useRealTimers();
   });
   /** Starts a pitch and waits until the ball leaves the hand. */
@@ -695,6 +699,182 @@ describe('batting practice', () => {
     toFlight();
     toResult();
     expect(get().battingLast!.n).toBe(1);
+  });
+});
+
+describe('ProSpi A rhythm at bat: the pitcher throws by himself', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000_000);
+  });
+  afterEach(() => {
+    cancelBullpenTimer();
+    cancelAutoPitchTimer();
+    vi.useRealTimers();
+  });
+  /** Lets the pitch under way run out without a swing: in the air, taken, and the result shown in full. */
+  const takeAndShow = () => {
+    vi.advanceTimersByTime(WINDUP_MS);
+    expect(get().bullpenPhase).toBe('flight');
+    vi.advanceTimersByTime(get().battingArriveAt - Date.now());
+    expect(get().bullpenPhase).toBe('result');
+    vi.advanceTimersByTime(BATTING_HOLD_MS + battedShowMs(get().battingLast!.result));
+    expect(get().bullpenPhase).toBe('aim');
+  };
+
+  it('is on by default, and throws the first pitch a beat after 打つ is entered', () => {
+    expect(initial.battingAutoPitch).toBe(true);
+    get().setCameraView('release');
+    get().enterBullpen('bat');
+    expect(get().bullpenPhase).toBe('aim');
+    expect(get().battingAutoAt).toBe(Date.now() + BATTING_FIRST_MS);
+    expect(BATTING_FIRST_MS).toBeGreaterThanOrEqual(1000);
+    expect(BATTING_FIRST_MS).toBeLessThanOrEqual(1200);
+    vi.advanceTimersByTime(BATTING_FIRST_MS - 1);
+    expect(get().bullpenPhase).toBe('aim');
+    vi.advanceTimersByTime(1);
+    expect(get()).toMatchObject({ bullpenPhase: 'delivery', battingAutoAt: 0 });
+  });
+
+  it('throws the next pitch by itself once the result has been shown, again and again', () => {
+    expect(BATTING_NEXT_MS).toBeGreaterThanOrEqual(1400);
+    expect(BATTING_NEXT_MS).toBeLessThanOrEqual(1600);
+    get().enterBullpen('bat');
+    vi.advanceTimersByTime(BATTING_FIRST_MS);
+    for (let n = 1; n <= 3; n++) {
+      takeAndShow();
+      expect(get().battingCount).toBe(n);
+      // a breath, or a 素振り, before the next one
+      const due = get().battingAutoAt;
+      // (the arrival falls between two milliseconds: the fake clock may have run past it by one)
+      expect(Math.abs(due - Date.now() - BATTING_NEXT_MS)).toBeLessThanOrEqual(1);
+      vi.advanceTimersByTime(BATTING_NEXT_MS / 2);
+      get().triggerPracticeSwing();
+      expect(get().battingPracticeSwing).not.toBeNull();
+      vi.advanceTimersByTime(due - Date.now() - 1);
+      expect(get().bullpenPhase).toBe('aim');
+      vi.advanceTimersByTime(1);
+      expect(get().bullpenPhase).toBe('delivery');
+    }
+  });
+
+  it('a swing and a hit do not break the rhythm', () => {
+    get().enterBullpen('bat');
+    vi.advanceTimersByTime(BATTING_FIRST_MS + WINDUP_MS);
+    const { arrivalX, arrivalZ } = get().battingPitch!;
+    get().setBattingCursor(arrivalX, arrivalZ);
+    vi.advanceTimersByTime(get().battingArriveAt - SWING_LEAD_MS - Date.now());
+    get().triggerBattingSwing();
+    vi.advanceTimersByTime(SWING_LEAD_MS + 1);
+    expect(get().bullpenPhase).toBe('result');
+    vi.advanceTimersByTime(BATTING_HOLD_MS + battedShowMs(get().battingLast!.result) + BATTING_NEXT_MS);
+    expect(get()).toMatchObject({ bullpenPhase: 'delivery', battingCount: 1 });
+  });
+
+  it('re-aiming during the result cuts it short and the next pitch still comes by itself', () => {
+    get().enterBullpen('bat');
+    vi.advanceTimersByTime(BATTING_FIRST_MS + WINDUP_MS);
+    vi.advanceTimersByTime(get().battingArriveAt - Date.now());
+    expect(get().bullpenPhase).toBe('result');
+    vi.advanceTimersByTime(BATTING_GUARD_MS);
+    expect(get().battingReaim()).toBe(true);
+    expect(get().bullpenPhase).toBe('aim');
+    vi.advanceTimersByTime(BATTING_NEXT_MS);
+    expect(get().bullpenPhase).toBe('delivery');
+  });
+
+  it.each([
+    ['menu', (open: boolean) => get().setMenuOpen(open)],
+    ['movement map', (open: boolean) => get().setShowMovementMap(open)],
+    ['pitcher sheet', (open: boolean) => get().setShowProfileSheet(open)],
+    ['hidden tab', (open: boolean) => get().setPageHidden(open)],
+  ] as const)('never throws while the %s is open, and resumes a beat after it closes', (_, cover) => {
+    get().enterBullpen('bat');
+    vi.advanceTimersByTime(BATTING_FIRST_MS / 2);
+    cover(true);
+    expect(get().battingAutoAt).toBe(0);
+    vi.advanceTimersByTime(60_000);
+    expect(get().bullpenPhase).toBe('aim');
+    cover(false);
+    expect(get().battingAutoAt).toBe(Date.now() + BATTING_RESUME_MS);
+    vi.advanceTimersByTime(BATTING_RESUME_MS);
+    expect(get().bullpenPhase).toBe('delivery');
+
+    // opened while a result is up: the result ends, but the pitcher waits until it closes
+    vi.advanceTimersByTime(WINDUP_MS);
+    vi.advanceTimersByTime(get().battingArriveAt - Date.now());
+    expect(get().bullpenPhase).toBe('result');
+    cover(true);
+    vi.advanceTimersByTime(BATTING_HOLD_MS + BATTED_MAX_MS + 60_000);
+    expect(get().bullpenPhase).toBe('aim');
+    cover(false);
+    vi.advanceTimersByTime(BATTING_RESUME_MS);
+    expect(get().bullpenPhase).toBe('delivery');
+  });
+
+  it('a sheet opened from the menu keeps the pitcher waiting all the way through', () => {
+    get().enterBullpen('bat');
+    get().setMenuOpen(true);
+    get().setShowMovementMap(true);
+    get().setMenuOpen(false);
+    vi.advanceTimersByTime(60_000);
+    expect(get()).toMatchObject({ bullpenPhase: 'aim', battingAutoAt: 0 });
+    get().setShowMovementMap(false);
+    vi.advanceTimersByTime(BATTING_RESUME_MS);
+    expect(get().bullpenPhase).toBe('delivery');
+  });
+
+  it('自動投球 OFF: nothing comes until 次の球 (or the space bar), and ON again resumes the rhythm', () => {
+    get().enterBullpen('bat');
+    get().setBattingAutoPitch(false);
+    expect(get().battingAutoAt).toBe(0);
+    vi.advanceTimersByTime(60_000);
+    expect(get().bullpenPhase).toBe('aim');
+    get().battingAction();
+    expect(get().bullpenPhase).toBe('delivery');
+    takeAndShow();
+    vi.advanceTimersByTime(60_000);
+    expect(get().bullpenPhase).toBe('aim');
+    get().setBattingAutoPitch(true);
+    vi.advanceTimersByTime(BATTING_RESUME_MS);
+    expect(get().bullpenPhase).toBe('delivery');
+  });
+
+  it('the space bar throws at once instead of waiting for the beat, and the pending pitch is not thrown twice', () => {
+    get().enterBullpen('bat');
+    get().battingAction();
+    expect(get()).toMatchObject({ bullpenPhase: 'delivery', battingAutoAt: 0 });
+    const windup = get().bullpenWindupAt;
+    vi.advanceTimersByTime(BATTING_FIRST_MS);
+    expect(get().bullpenWindupAt).toBe(windup);
+  });
+
+  it('leaving 打つ calls the pending pitch off, and the mound never throws by itself', () => {
+    for (const leave of [() => get().enterBullpen('pitch'), () => get().setCameraView('release')]) {
+      get().enterBullpen('bat');
+      leave();
+      expect(get().battingAutoAt).toBe(0);
+      vi.advanceTimersByTime(60_000);
+      expect(get().bullpenPhase).toBe('aim');
+      expect(get().battingCount).toBe(0);
+    }
+    get().enterBullpen('pitch');
+    get().setMenuOpen(true);
+    get().setMenuOpen(false);
+    vi.advanceTimersByTime(60_000);
+    expect(get()).toMatchObject({ bullpenPhase: 'aim', bullpenThrows: [] });
+  });
+});
+
+describe('the menu and the tuning sheet', () => {
+  it('drop a drag that was under way, and the tuning sheet is no pause for the pitcher', () => {
+    get().setDragging(true);
+    get().setMenuOpen(true);
+    expect(get()).toMatchObject({ menuOpen: true, isDragging: false });
+    get().setMenuOpen(false);
+    get().setDragging(true);
+    get().setTuneOpen(true);
+    expect(get()).toMatchObject({ tuneOpen: true, isDragging: false });
   });
 });
 

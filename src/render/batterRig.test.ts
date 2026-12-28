@@ -5,7 +5,7 @@ import { STRIKE_ZONE, Y_PLATE } from '../sim/physics';
 import {
   BAT, BATTER_HEIGHT, BATTER_PARTS, BATTER_SEG, BatterPoser, BatterRig, FOLLOW_MS, loadMoment, SWING, swingMoment,
 } from './batterRig';
-import { fitBattingShot, fitBullpenShot, followLook, headerPx } from './bullpenView';
+import { fitBattingShot, fitBullpenShot, followLook, footerPx, headerPx } from './bullpenView';
 
 const MOMENTS = Array.from({ length: 61 }, (_, i) => (i / 60) * SWING.finish);
 /** Cursor spots over the whole of its reach. */
@@ -168,8 +168,10 @@ describe('BatterRig', () => {
   });
 });
 
+/** 打つ fills the whole screen (100dvh): the view is the screen itself. */
 const VIEWS: Array<[string, number, number]> = [
-  ['320x568', 320, 352], ['375x667', 375, 413], ['390x844', 390, 520], ['844x390', 473, 390], ['1440x900', 830, 860],
+  ['320x568', 320, 568], ['375x667', 375, 667], ['390x844', 390, 844], ['430x932', 430, 932], ['844x390', 844, 390],
+  ['1440x900', 1440, 900],
 ];
 describe.each(VIEWS)('at bat, %s', (_, W, H) => {
   const cam = (lefty: boolean, shot = fitBattingShot(W, H, lefty)) => {
@@ -193,16 +195,19 @@ describe.each(VIEWS)('at bat, %s', (_, W, H) => {
 
   it('keeps the zone and the whole reach of the cursor in view, over the call-out', () => {
     const zone = plate(hw, 0.78).x - plate(-hw, 0.78).x;
-    expect(zone / W).toBeGreaterThan(0.25);
+    // a quarter of an upright phone; on a wide screen the height is what limits it
+    expect(zone).toBeGreaterThan(Math.min(0.25 * W, 0.24 * H));
     for (const x of TARGET_BOUNDS.x) {
       for (const z of TARGET_BOUNDS.z) {
         const p = plate(x, z);
         expect(W / 2 - Math.abs(p.x)).toBeGreaterThan(11);
         expect(H / 2 - Math.abs(p.y)).toBeGreaterThan(11);
+        // nothing of the reach under the thin row of the swing switch
+        expect(p.y + H / 2).toBeGreaterThanOrEqual(footerPx(H, 'bat') + 11);
       }
     }
-    // (index.css .callout.bat) one line on the shortest screens, two above
-    const callout = H < 400 ? 45 + 28 : H < 500 ? 45 + 42 : H < 700 ? 50 + 48 : 64 + 48;
+    // (index.css .dock-read .callout.bat) on the dock: one line on the shortest screens, two above
+    const callout = footerPx(H, 'bat') + 8 + (H < 600 ? 28 : 48);
     expect(plate(0, z0).y + H / 2).toBeGreaterThan(callout);
   });
 

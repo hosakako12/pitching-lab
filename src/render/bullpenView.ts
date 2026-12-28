@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { TARGET_BOUNDS } from '../sim/bullpen';
+import { PREVIEW_BOX, TARGET_BOUNDS } from '../sim/bullpen';
 import { STRIKE_ZONE, Y_PLATE } from '../sim/physics';
 import { MOUND, RUBBER_Z } from './bullpenField';
 
@@ -33,6 +33,26 @@ export function headerPx(viewHeight: number): number {
   return viewHeight >= 700 ? 88 : viewHeight >= 500 ? 74 : 64;
 }
 
+/**
+ * Height (CSS px) of the floating controls over the bottom of the fullscreen ballpark, before the ones on screen have
+ * been measured: on the mound the pitch strip and 投球, at bat the one thin row of the swing switch. The read-out and the
+ * call-out sit just over this band, under the strike zone, in the reach of the glove below it.
+ */
+export function footerPx(viewHeight: number, role: 'pitch' | 'bat' = 'pitch'): number {
+  if (role === 'bat') return viewHeight >= 700 ? 64 : viewHeight >= 500 ? 56 : 48;
+  return viewHeight >= 700 ? 118 : viewHeight >= 500 ? 104 : 58;
+}
+
+/** CSS px over the top (the title) and the foot (the floating controls) of the view that the scene keeps clear of. */
+export interface ViewInsets {
+  top: number;
+  bottom: number;
+}
+
+/** The insets of a view of this height before the ones on screen have been measured. */
+export const viewInsets = (viewHeight: number, role: 'pitch' | 'bat' = 'pitch'): ViewInsets =>
+  ({ top: headerPx(viewHeight), bottom: footerPx(viewHeight, role) });
+
 /** The view less a small margin, in CSS px from its centre, y up: where numbers, arrows and the caption may go. */
 export function viewBoxPx(viewWidth: number, viewHeight: number, margin = 4) {
   return { left: margin - viewWidth / 2, right: viewWidth / 2 - margin, bottom: margin - viewHeight / 2, top: viewHeight / 2 - margin };
@@ -63,39 +83,54 @@ function bisect(fn: (x: number) => number, lo: number, hi: number): number {
  * horizon, everything up to `high` (rad) below the header. Height to spare is shared above and below.
  */
 function fitLens(
-  viewWidth: number, viewHeight: number, low: number, wide: number, high: number, least = 0,
+  viewWidth: number, viewHeight: number, insets: ViewInsets, low: number, wide: number, high: number, least = 0,
   /** longest lens allowed, and the share of the height to spare that goes above */
   most = Infinity, above = 0.5,
 ): Lens {
-  const yTop = viewHeight / 2 - headerPx(viewHeight);
-  const yLow = EDGE_PX - viewHeight / 2;
+  const yTop = viewHeight / 2 - insets.top;
+  const yLow = insets.bottom + EDGE_PX - viewHeight / 2;
   const lowRise = rise(low, CAMERA_FROM_PLATE_M);
   const tiltFor = (f: number) =>
     bisect((t) => (1 - above) * (f * Math.tan(high + t) - yTop) + above * (f * Math.tan(lowRise + t) - yLow), -0.6, 0.9);
   const tall = bisect((f) => f * Math.tan(high + tiltFor(f)) - yTop, 20, 20000);
-  const f = Math.max(least, Math.min(
+  let f = Math.max(least, Math.min(
     tall,
     most,
     (ZONE_MAX_SHARE * viewWidth * CAMERA_FROM_PLATE_M) / (2 * HW),
     // tilted, the lens is a touch nearer to the plate's plane than its distance on the ground
     ((viewWidth / 2 - EDGE_PX) * CAMERA_FROM_PLATE_M * 0.97) / wide,
   ));
-  return { f, tilt: tiltFor(f) };
+  let tilt = tiltFor(f);
+  // a tall fullscreen view tilts the lens down a lot, and the top of the plate's plane comes nearer and wider: the box
+  // the preview arrows are kept in must still fit across the view at its top corners
+  for (let i = 0; i < 4 && f > least; i++) {
+    const widest = Math.max(...PREVIEW_BOX.z.map((z) =>
+      (f * PREVIEW_BOX.x[1]) / (CAMERA_FROM_PLATE_M * Math.cos(tilt) + (CAMERA_POS.y - z) * Math.sin(tilt))));
+    const room = viewWidth / 2 - 1;
+    if (widest <= room) break;
+    f = Math.max(least, f * (room / widest) * 0.998);
+    tilt = tiltFor(f);
+  }
+  return { f, tilt };
 }
 
-const usualLens = (viewWidth: number, viewHeight: number) =>
-  fitLens(viewWidth, viewHeight, TARGET_BOUNDS.z[0], TARGET_BOUNDS.x[1], CAP_RISE);
+const usualLens = (viewWidth: number, viewHeight: number, insets: ViewInsets) =>
+  fitLens(viewWidth, viewHeight, insets, TARGET_BOUNDS.z[0], TARGET_BOUNDS.x[1], CAP_RISE);
 
 /** CSS px per metre at the plate in the usual framing. */
-export const platePpm = (viewWidth: number, viewHeight: number): number =>
-  usualLens(viewWidth, viewHeight).f / CAMERA_FROM_PLATE_M;
+export const platePpm = (viewWidth: number, viewHeight: number, insets = viewInsets(viewHeight)): number =>
+  usualLens(viewWidth, viewHeight, insets).f / CAMERA_FROM_PLATE_M;
 
 /** The spot on the plate's plane nearest to an arrival that the usual framing shows: a wild pitch is marked at the edge. */
-export function pinToView(x: number, z: number, viewWidth: number, viewHeight: number): [number, number] {
-  const { f, tilt } = usualLens(viewWidth, viewHeight);
+export function pinToView(
+  x: number, z: number, viewWidth: number, viewHeight: number, insets = viewInsets(viewHeight),
+): [number, number] {
+  const { f, tilt } = usualLens(viewWidth, viewHeight, insets);
   /** height on the plate's plane seen at `y` CSS px above the centre of the view */
   const heightAt = (y: number) => CAMERA_POS.y + CAMERA_FROM_PLATE_M * Math.tan(Math.atan(y / f) - tilt);
-  const pz = THREE.MathUtils.clamp(z, heightAt(EDGE_PX - viewHeight / 2), heightAt(viewHeight / 2 - headerPx(viewHeight)));
+  const pz = THREE.MathUtils.clamp(
+    z, heightAt(insets.bottom + EDGE_PX - viewHeight / 2), heightAt(viewHeight / 2 - insets.top),
+  );
   const depth = CAMERA_FROM_PLATE_M * Math.cos(tilt) + (CAMERA_POS.y - pz) * Math.sin(tilt);
   const wide = ((viewWidth / 2 - EDGE_PX) * depth) / f;
   return [THREE.MathUtils.clamp(x, -wide, wide), pz];
@@ -106,12 +141,14 @@ export function pinToView(x: number, z: number, viewWidth: number, viewHeight: n
  * pitch to pitch, so aiming never has to be learned again; only for a pitch caught outside it (`arrival`) does the lens
  * open, as long as that pitch is live.
  */
-export function fitBullpenShot(viewWidth: number, viewHeight: number, arrival?: readonly [number, number]): BullpenShot {
-  let lens = usualLens(viewWidth, viewHeight);
+export function fitBullpenShot(
+  viewWidth: number, viewHeight: number, arrival?: readonly [number, number] | null, insets = viewInsets(viewHeight),
+): BullpenShot {
+  let lens = usualLens(viewWidth, viewHeight, insets);
   if (arrival) {
     const [x, z] = arrival;
     lens = fitLens(
-      viewWidth, viewHeight,
+      viewWidth, viewHeight, insets,
       Math.min(TARGET_BOUNDS.z[0], z - CATCH_M),
       Math.max(TARGET_BOUNDS.x[1], Math.abs(x) + CATCH_M),
       Math.max(CAP_RISE, rise(z + CATCH_M, CAMERA_FROM_PLATE_M)),
@@ -137,9 +174,11 @@ const BATTER_SIDE_M = 0.82;
  * little shorter and turned a touch to the batter's side, so that he stands in it beside the zone. Most of the height
  * to spare is over him.
  */
-export function fitBattingShot(viewWidth: number, viewHeight: number, batterLefty = false): BullpenShot {
+export function fitBattingShot(
+  viewWidth: number, viewHeight: number, batterLefty = false, insets = viewInsets(viewHeight, 'bat'),
+): BullpenShot {
   const most = ((viewWidth / 2) * CAMERA_FROM_PLATE_M) / BATTER_HALF_M;
-  const lens = fitLens(viewWidth, viewHeight, TARGET_BOUNDS.z[0], TARGET_BOUNDS.x[1], CAP_RISE, 0, most, 0.62);
+  const lens = fitLens(viewWidth, viewHeight, insets, TARGET_BOUNDS.z[0], TARGET_BOUNDS.x[1], CAP_RISE, 0, most, 0.62);
   const shot = shotOf(lens, viewHeight);
   const missing = Math.max(0, BATTER_SIDE_M * (lens.f / CAMERA_FROM_PLATE_M) - viewWidth / 2);
   shot.look.x = (batterLefty ? 1 : -1) * (missing / lens.f) * (shot.pos.z - shot.look.z);

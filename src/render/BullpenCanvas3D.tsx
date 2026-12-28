@@ -21,7 +21,8 @@ import { BatterRig, FOLLOW_MS, loadMoment, SWING, swingMoment } from './batterRi
 import { createBullpenField } from './bullpenField';
 import {
   CAMERA_FROM_PLATE_M, captionOffset, fitBattingShot, fitBullpenShot, flightWarp, followLook, keepInView, pinToView, placeLabels,
-  platePpm, playShot, screenFlight, traceArrow, viewBoxPx, type ArrowTrace, type BullpenShot, type LabelBox, type ScreenPoint,
+  platePpm, playShot, screenFlight, traceArrow, viewBoxPx, viewInsets, type ArrowTrace, type BullpenShot, type LabelBox,
+  type ScreenPoint, type ViewInsets,
 } from './bullpenView';
 import { mittRecoil } from './cameraRig';
 import { Hairlines, loadMitt, loop } from './catcherStage';
@@ -842,6 +843,30 @@ export const BullpenCanvas3D: React.FC = () => {
     const post = createStudioPost(renderer, scene, camera, 0.24);
     let viewHeight = 1;
     let viewWidth = 1;
+    /**
+     * CSS px of the title over the top of the fullscreen view (under the notch too) and of the floating controls over its
+     * foot (the pitch strip, 投球, the tuning sheet): the scene is framed between them. Measured from the header and from
+     * the band that marks itself `data-reserve`, a few times a second.
+     */
+    let reserve: ViewInsets = viewInsets(1);
+    let reserveAt = -Infinity;
+    const measureReserve = (now: number, bat: boolean) => {
+      if (now - reserveAt < 120) return;
+      reserveAt = now;
+      const fallback = viewInsets(viewHeight, bat ? 'bat' : 'pitch');
+      const v = el.getBoundingClientRect();
+      const band = el.parentElement?.querySelector<HTMLElement>('[data-reserve]');
+      const head = el.parentElement?.querySelector<HTMLElement>('.top');
+      let { top, bottom } = fallback;
+      if (v.height > 0 && band) bottom = v.bottom - band.getBoundingClientRect().top;
+      // never less than the usual room: the cap must not touch the title even where it is short
+      if (v.height > 0 && head) top = Math.max(top, head.getBoundingClientRect().bottom - v.top + 4);
+      // in steps, so the lens does not hunt after every pixel; never so much that the scene has no room left
+      const step = (px: number, most: number) => THREE.MathUtils.clamp(Math.round(px / 8) * 8, 0, Math.round(most));
+      const b = step(bottom, viewHeight * 0.52);
+      const t = step(top, viewHeight * 0.3);
+      if (b !== reserve.bottom || t !== reserve.top) reserve = { top: t, bottom: b };
+    };
     const resize = () => {
       const w = Math.max(1, el.clientWidth);
       const h = Math.max(1, el.clientHeight);
@@ -1062,7 +1087,7 @@ export const BullpenCanvas3D: React.FC = () => {
         caption.box({ x: glovePt.x + captionAt.x, y: glovePt.y + captionAt.y }),
       ];
       const offsets = placeLabels(
-        throws.map((t) => onScreen(v3(...pinToView(t.arrivalX, t.arrivalZ, viewWidth, viewHeight)))),
+        throws.map((t) => onScreen(v3(...pinToView(t.arrivalX, t.arrivalZ, viewWidth, viewHeight, reserve)))),
         (i) => marks[i].tag.box({ x: 0, y: 0 }),
         { gap: LABEL_GAP_PX, ring: MARK_PX * 1.25, avoid, bounds: viewBoxPx(viewWidth, viewHeight) },
       );
@@ -1083,7 +1108,7 @@ export const BullpenCanvas3D: React.FC = () => {
         r.mesh.material.uniforms.uA.value = i === 0 ? 1.5 : 0.3 - 0.04 * i;
         r.mesh.material.uniforms.uHead.value = 1;
         marks[i].set(t, i === 0 ? 1 : 0.85 - 0.07 * i);
-        marks[i].at(...pinToView(t.arrivalX, t.arrivalZ, viewWidth, viewHeight));
+        marks[i].at(...pinToView(t.arrivalX, t.arrivalZ, viewWidth, viewHeight, reserve));
       });
     };
 
@@ -1124,13 +1149,17 @@ export const BullpenCanvas3D: React.FC = () => {
 
       // --- a view of another size, or of the other side
       let relayout = false;
+      // the controls over the foot of the view, re-measured only between pitches: the lens never moves under a thumb
+      if (phaseNow === 'aim' || usualFor === '') measureReserve(now, bat);
       const sizeKey = `${viewWidth}x${viewHeight}`;
-      const frameKey = bat ? `${sizeKey} bat ${lefty}` : sizeKey;
-      const resized = !usualFor.startsWith(sizeKey);
+      // another band of controls is no new size: the lens glides to the new framing instead of jumping
+      const insetKey = `${reserve.top}/${reserve.bottom}`;
+      const frameKey = bat ? `${sizeKey} ${insetKey} bat ${lefty}` : `${sizeKey} ${insetKey}`;
+      const resized = !usualFor.startsWith(`${sizeKey} `);
       if (frameKey !== usualFor) {
         usualFor = frameKey;
-        usual = bat ? fitBattingShot(viewWidth, viewHeight, lefty) : fitBullpenShot(viewWidth, viewHeight);
-        ppm = platePpm(viewWidth, viewHeight);
+        usual = bat ? fitBattingShot(viewWidth, viewHeight, lefty, reserve) : fitBullpenShot(viewWidth, viewHeight, null, reserve);
+        ppm = platePpm(viewWidth, viewHeight, reserve);
         if (listed) list(listed);
         relayout = true;
       }
@@ -1273,10 +1302,10 @@ export const BullpenCanvas3D: React.FC = () => {
       batter.update(batterV, swingX, swingZ, thrownInput.lefty, dt, now / 1000, calm ? 0 : 1);
 
       // --- lens: over the catcher, opened for a pitch caught outside the frame while it is live
-      const want = bat ? frameKey : `${sizeKey} ${live?.n ?? ''}`;
+      const want = bat ? frameKey : `${frameKey} ${live?.n ?? ''}`;
       if (want !== shotFor) {
         shotFor = want;
-        shot = live && !bat ? fitBullpenShot(viewWidth, viewHeight, [live.arrivalX, live.arrivalZ]) : usual;
+        shot = live && !bat ? fitBullpenShot(viewWidth, viewHeight, [live.arrivalX, live.arrivalZ], reserve) : usual;
       }
       // --- the fielders' play on the ball off the bat, at its own pace
       const play = live && contact && since >= 0 ? playNow : null;
@@ -1534,7 +1563,7 @@ export const BullpenCanvas3D: React.FC = () => {
         const { arrivalX, arrivalZ } = listed[0];
         // while a wild pitch is live the lens is open for it: its ring is where it really arrived
         if (live) marks[0].at(arrivalX, arrivalZ);
-        else marks[0].at(...pinToView(arrivalX, arrivalZ, viewWidth, viewHeight));
+        else marks[0].at(...pinToView(arrivalX, arrivalZ, viewWidth, viewHeight, reserve));
         marks[0].show((live ? s(w, 0.95, 1) : 1) > 0.01);
       }
       const pulse = since >= 0 ? Math.exp(-since * 7) : 0;
