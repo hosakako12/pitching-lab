@@ -58,9 +58,9 @@ export const BullpenLog: React.FC = () => {
   if (!throws.length) return null;
   // once a recipe has been thrown with another grip, its plain throws name their grip too: 標準 against 浅め
   const changed = new Set(throws.filter((t) => t.gripJa).map((t) => t.baseRecipeId));
-  // on the side the ball does not come from
+  // across from the batter, who stands on the pitcher's own side: screen left for a right-hander
   return (
-    <ol className={`log ${lefty ? 'right' : ''}`} aria-label="投球の記録（番号は着弾マーカーと対応）">
+    <ol className={`log ${lefty ? '' : 'right'}`} aria-label="投球の記録（番号は着弾マーカーと対応）">
       {throws.map(({ n, result: r, gripJa, custom, baseRecipeId }) => (
         <li key={n}>
           <i style={{ borderColor: r.pitchColor }} />
@@ -128,8 +128,8 @@ export const BullpenBar: React.FC = () => {
 };
 
 /**
- * The call-out over the view once the ball is in the glove: the course and the call, the speed and the break, and how
- * the hand had changed the recipe.
+ * The call-out under the zone once the ball is in the glove: the course and the call, the speed and the break, and how
+ * the hand had changed the recipe. It takes the place of the read-out there for as long as it is up.
  */
 export const BullpenCallout: React.FC = () => {
   const phase = usePitchStore((s) => s.bullpenPhase);

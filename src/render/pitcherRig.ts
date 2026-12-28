@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { MOUND, moundHeight, RUBBER_Z } from './bullpenField';
 
 /**
- * The pitcher on the mound, seen from behind: an articulated figure (about 1.82 m) driven by a keyframed delivery.
+ * The pitcher on the mound, seen from the front (from behind the plate): an articulated figure (about 1.82 m) driven by a keyframed delivery.
  *
  * Everything is posed in the rig's own frame, that of a right-hander: origin at the front edge of the rubber on top of
  * the mound, +z toward the plate, +y up, -x the throwing (right) side. A left-hander is the same figure mirrored in x.
@@ -387,20 +387,22 @@ class Limb {
   }
 }
 
-function backNumber(n: string): THREE.CanvasTexture {
+/** Lettering sewn on the jersey: the number on the back, the team across the chest. */
+function lettering(text: string, width: number, font: string): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
-  canvas.width = canvas.height = 128;
+  canvas.width = width;
+  canvas.height = 128;
   const g = canvas.getContext('2d');
   if (g) {
-    g.font = '700 92px "Arial Black", Impact, sans-serif';
+    g.font = font;
     g.textAlign = 'center';
     g.textBaseline = 'middle';
     g.lineWidth = 9;
     g.lineJoin = 'round';
     g.strokeStyle = '#e9ecef';
-    g.strokeText(n, 64, 70);
+    g.strokeText(text, width / 2, 70);
     g.fillStyle = '#16213a';
-    g.fillText(n, 64, 70);
+    g.fillText(text, width / 2, 70);
   }
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -428,11 +430,12 @@ export class PitcherRig {
   private readonly limbs: Array<[Limb, keyof PitcherJoints, keyof PitcherJoints]> = [];
   private readonly balls: Array<[THREE.Mesh, keyof PitcherJoints]> = [];
   private readonly handR: THREE.Mesh;
-  private readonly number: THREE.Mesh;
+  /** number and team name: turned back on a mirrored left-hander, so that they can be read */
+  private readonly letters: THREE.Mesh[] = [];
   private readonly shadow: THREE.Mesh<THREE.CircleGeometry, THREE.ShaderMaterial>;
   private readonly geometries = new Set<THREE.BufferGeometry>();
   private readonly materials: THREE.Material[] = [];
-  private readonly texture: THREE.CanvasTexture;
+  private readonly textures: THREE.CanvasTexture[] = [];
 
   constructor() {
     const mat = (color: string, roughness = 0.75, extra: THREE.MeshStandardMaterialParameters = {}) => {
@@ -462,19 +465,26 @@ export class PitcherRig {
     belt.scale.z = 0.76;
     for (const x of [-0.1, 0.1]) add(this.pelvisG, sphere(0.085), jersey).position.set(x, -0.04, 0);
 
-    // trunk: jersey, shoulders, piping and the number on the back
+    // trunk: jersey, shoulders, piping, the team across the chest and the number on the back
     const torso = add(this.chestG, new THREE.CapsuleGeometry(0.13, 0.22, 6, 18), jersey);
     torso.position.y = 0.25;
     torso.scale.set(1.36, 1, 0.84);
     for (const x of [-0.19, 0.19]) add(this.chestG, sphere(0.068), jersey).position.set(x, 0.41, -0.01);
     const placket = add(this.chestG, new THREE.BoxGeometry(0.012, 0.36, 0.006), navy);
     placket.position.set(0, 0.25, 0.112);
-    this.texture = backNumber('18');
-    const numberMat = new THREE.MeshStandardMaterial({ map: this.texture, transparent: true, roughness: 0.8, alphaTest: 0.05 });
-    this.materials.push(numberMat);
-    this.number = add(this.chestG, new THREE.PlaneGeometry(0.19, 0.19), numberMat);
-    this.number.position.set(0, 0.29, -0.111);
-    this.number.rotation.y = Math.PI;
+    const sew = (text: string, width: number, font: string, w: number, h: number) => {
+      const map = lettering(text, width, font);
+      this.textures.push(map);
+      const m = new THREE.MeshStandardMaterial({ map, transparent: true, roughness: 0.8, alphaTest: 0.05 });
+      this.materials.push(m);
+      const mesh = add(this.chestG, new THREE.PlaneGeometry(w, h), m);
+      this.letters.push(mesh);
+      return mesh;
+    };
+    const number = sew('18', 128, '700 92px "Arial Black", Impact, sans-serif', 0.19, 0.19);
+    number.position.set(0, 0.29, -0.111);
+    number.rotation.y = Math.PI;
+    sew('LAB', 256, 'italic 700 96px "Arial Black", Impact, sans-serif', 0.24, 0.12).position.set(0, 0.32, 0.117);
 
     // head and cap
     add(this.headG, sphere(0.1), skin).scale.set(1, 1.12, 1.02);
@@ -486,6 +496,15 @@ export class PitcherRig {
     brim.scale.set(1, 1, 0.8);
     brim.rotation.x = 0.12;
     for (const x of [-0.098, 0.098]) add(this.headG, sphere(0.022), skin).position.set(x, -0.005, -0.005);
+    // the face under the brim: eyes and nose
+    for (const x of [-0.036, 0.036]) {
+      const eye = add(this.headG, sphere(0.012), cleat);
+      eye.position.set(x, 0.002, 0.092);
+      eye.scale.set(1.3, 0.7, 0.6);
+    }
+    const nose = add(this.headG, sphere(0.014), skin);
+    nose.position.set(0, -0.022, 0.101);
+    nose.scale.set(0.8, 1.3, 1);
 
     // feet: cleats with the ankle at the origin, toes toward +z
     for (const g of [this.footL, this.footR]) {
@@ -561,8 +580,8 @@ export class PitcherRig {
    */
   update(u: number, release: THREE.Vector3, alpha: number, lefty: boolean, dt: number, time: number, breath = 1) {
     this.root.scale.x = lefty ? -1 : 1;
-    // the number reads the right way round on either hand
-    this.number.scale.x = lefty ? -1 : 1;
+    // the lettering reads the right way round on either hand
+    for (const l of this.letters) l.scale.x = lefty ? -1 : 1;
     this.poser.setRelease(toRig(release, lefty, this.releaseLocal), alpha);
     const j = this.poser.pose(u, time, breath);
     copyJoints(j, this.shown);
@@ -604,18 +623,19 @@ export class PitcherRig {
   dispose() {
     for (const g of this.geometries) g.dispose();
     for (const m of this.materials) m.dispose();
-    this.texture.dispose();
+    for (const t of this.textures) t.dispose();
   }
 }
 
 /**
- * Points of the figure the camera must keep under the zone (scene frame): the top of the cap and both shoulders.
- * `release` in the scene frame.
+ * Points of the figure the camera must keep between the header and the zone (scene frame): the top of the cap, the head,
+ * both shoulders and the soles under both ankles. `release` in the scene frame.
  */
 export function pitcherOutline(u: number, release: THREE.Vector3, alpha: number, lefty: boolean): THREE.Vector3[] {
   const poser = new PitcherPoser();
   poser.setRelease(toRig(release, lefty), alpha);
   const j = poser.pose(u, 0, 0);
   const top = new THREE.Vector3(0, HEAD_TOP, 0).applyQuaternion(j.headQ).add(j.head);
-  return [top, j.head.clone(), j.shoulderL.clone(), j.shoulderR.clone()].map((p) => fromRig(p, lefty));
+  const sole = (ankle: THREE.Vector3) => ankle.clone().setY(ankle.y - ANKLE_H);
+  return [top, j.head.clone(), j.shoulderL.clone(), j.shoulderR.clone(), sole(j.ankleL), sole(j.ankleR)].map((p) => fromRig(p, lefty));
 }

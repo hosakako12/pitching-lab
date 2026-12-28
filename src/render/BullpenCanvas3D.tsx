@@ -9,11 +9,10 @@ import { toRelease, type PitcherInput, type PitcherBaseProfile, type PitchSimula
 import { bullpenClock, selectBreakPreview, selectGhostPreview, usePitchStore, type BullpenPhase } from '../store/usePitchStore';
 import { createBaseball } from './baseballMesh';
 import { createBullpenField } from './bullpenField';
-import { BullpenPlayers } from './bullpenPlayers';
+import { BullpenBatter } from './bullpenPlayers';
 import {
-  batterStage, captionOffset, fitBullpenShot, flightWarp, keepInView, onStage, pinToView, pitcherStage, placeLabels,
-  screenFlight, stageFlight, toGo, traceArrow, viewBoxPx, zoneLayout, type ArrowTrace, type BullpenShot, type LabelBox,
-  type PitcherStage, type ScreenPoint,
+  CAMERA_FROM_PLATE_M, captionOffset, fitBullpenShot, flightWarp, keepInView, pinToView, placeLabels, platePpm, screenFlight,
+  traceArrow, viewBoxPx, type ArrowTrace, type BullpenShot, type LabelBox, type ScreenPoint,
 } from './bullpenView';
 import { mittRecoil } from './cameraRig';
 import { Hairlines, loadMitt, loop } from './catcherStage';
@@ -28,8 +27,11 @@ const s = THREE.MathUtils.smoothstep;
 const N = 90;
 /** Seconds the caught ball stays in the glove before the next one is ready. */
 const HOLD = 1.5;
-/** Sizes on screen (CSS px): least ball radius, numbered marker radius, gap from ring to number, font of the number. */
-const BALL_PX = 4.5;
+/**
+ * Sizes on screen (CSS px): least ball radius (needed only out by the mound, the ball is drawn at its real size from
+ * there on), numbered marker radius, gap from ring to number, font of the number.
+ */
+const BALL_PX = 2.3;
 const MARK_PX = 5;
 const LABEL_GAP_PX = 2;
 const LABEL_FONT_PX = 12;
@@ -37,8 +39,12 @@ const LABEL_FONT_PX = 12;
 const CURSOR_PX = 11;
 /** A finger that moves less than this (CSS px) taps; more, it drags the cursor along from where it was. */
 const TAP_PX = 6;
+/** The glove waits this far behind the front of the plate (m), see-through until the ball is in it. */
+const MITT_BACK_M = 0.14;
+const MITT_CLEAR = 0.3;
+const MITT_SOLID = 0.94;
 
-const KEYS: Record<string, [number, number]> = { ArrowLeft: [1, 0], ArrowRight: [-1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] };
+const KEYS: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] };
 
 /** One flight on the ground's terms: a pitch that would pass below it takes a hop. */
 const hop = (p: THREE.Vector3) => p.setY(arrivalHeight(p.y));
@@ -131,12 +137,12 @@ class Marker {
   at(x: number, z: number) {
     this.ring.position.set(x, z, -Y_PLATE);
   }
-  /** `px` = metres per CSS px at the plate. The screen's right is the world's -x. */
+  /** `px` = metres per CSS px at the plate */
   update(px: number, camera: THREE.Camera, scale: number) {
     this.ring.scale.setScalar(MARK_PX * px * scale);
     this.ring.quaternion.copy(camera.quaternion);
     this.label.position.copy(this.ring.position);
-    this.label.position.x -= this.offset.x * px;
+    this.label.position.x += this.offset.x * px;
     this.label.position.y += this.offset.y * px;
     this.tag.scale(px);
   }
@@ -355,8 +361,8 @@ function releaseOfPitch(res: PitchSimulationResult): THREE.Vector3 {
 }
 
 /**
- * The bullpen as ProSpi shows it: from behind the pitcher on the mound, the catcher and the batter beyond. Aim the
- * glove, throw with one tap and compare the pitches of the session.
+ * The bullpen as ProSpi shows it: from behind home plate, the pitcher on the mound beyond the strike zone and the batter
+ * beside it, all at their real size. Aim the glove, throw with one tap and compare the pitches of the session.
  */
 export const BullpenCanvas3D: React.FC = () => {
   const ref = useRef<HTMLDivElement>(null);
@@ -380,55 +386,52 @@ export const BullpenCanvas3D: React.FC = () => {
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(16, 1, 0.3, 400);
 
-    // --- the ballpark at night: field, mound, wall, stands and sky, lit by the banks of lights
+    // --- the ballpark at night: field, mound, outfield wall, stands and sky, lit by the banks of lights
     const field = createBullpenField();
     scene.add(field.group);
     const env = createSoftboxEnvironment(renderer);
     scene.environment = env.texture;
-    scene.environmentRotation.set(0, Math.PI, 0);
     scene.environmentIntensity = 0.32;
     const sky = new THREE.HemisphereLight('#9fb4dc', '#26341f', 0.75);
-    // lights behind the camera on the pitcher's back, and a rim from the bank over the plate
+    // lights behind the camera on the pitcher's front, and a rim from the banks over the outfield
     const key = new THREE.DirectionalLight('#fff3e4', 2.1);
-    key.position.set(-8, 20, -42);
+    key.position.set(-9, 18, 30);
     const rim = new THREE.DirectionalLight('#dfe8ff', 1.3);
-    rim.position.set(9, 16, 24);
+    rim.position.set(9, 16, -30);
     const spot = new THREE.SpotLight('#fff0df', 11, 7, 0.24, 1, 2);
     scene.add(sky, key, rim, spot, spot.target);
 
-    // --- the pitcher on the mound, the catcher and the batter
+    // --- the pitcher on the mound and the batter in his box
     const rig = new PitcherRig();
-    const stageGroup = new THREE.Group();
-    stageGroup.add(rig.root);
-    scene.add(stageGroup);
-    const players = new BullpenPlayers(fail);
-    scene.add(players.group);
+    const batter = new BullpenBatter(fail);
+    scene.add(rig.root, batter.group);
 
-    // --- plate and strike zone
+    // --- strike zone, drawn over the glove so that its nine cells can always be read
     const v3 = (x: number, y: number, z = -Y_PLATE) => new THREE.Vector3(x, y, z);
     const { halfWidth: hw, zBottom: z0, zTop: z1 } = STRIKE_ZONE;
-    const zone = new Hairlines(1.6, '#ffffff');
+    const zone = new Hairlines(1.6, '#ffffff', false);
+    zone.mesh.renderOrder = 4;
     zone.set(loop([v3(-hw, z0), v3(hw, z0), v3(hw, z1), v3(-hw, z1)]));
     zone.alpha(0.92);
-    const cells = new Hairlines(1, '#ffffff');
+    const cells = new Hairlines(1, '#ffffff', false);
+    cells.mesh.renderOrder = 4;
     cells.set([1, 2].flatMap((i) => {
       const x = -hw + (2 * hw * i) / 3;
       const y = z0 + ((z1 - z0) * i) / 3;
       return [v3(x, z0), v3(x, z1), v3(-hw, y), v3(hw, y)];
     }));
     cells.alpha(0.4);
-    // a faint glass over the zone so its grid reads against the catcher and the wall
+    // a faint glass over the zone so its grid reads against the field
     const pane = new THREE.Mesh(
       new THREE.PlaneGeometry(2 * hw, z1 - z0),
       new THREE.MeshBasicMaterial({ color: '#c8d4ff', transparent: true, opacity: 0.07, depthWrite: false }),
     );
     pane.position.set(0, (z0 + z1) / 2, -Y_PLATE);
-    pane.rotation.y = Math.PI;
-    pane.renderOrder = 4;
+    pane.renderOrder = 1;
 
-    // --- which side is inside for the batter, under the corners of the zone
+    // --- which side is inside for the batter, beside the lower corners of the zone and over the read-outs
     const SIDE_X = hw + 0.1;
-    const SIDE_Y = z0 - 0.05;
+    const SIDE_Y = z0 + 0.07;
     const inside = new Tag(11, 500, 'rgba(244, 244, 242, 0.62)');
     const outside = new Tag(11, 500, 'rgba(244, 244, 242, 0.62)');
     inside.set('内角');
@@ -465,6 +468,8 @@ export const BullpenCanvas3D: React.FC = () => {
     for (const r of trails) {
       r.mesh.material.uniforms.uFlat.value = 0.55;
       r.mesh.visible = false;
+      // before the glove, whose depth would cut the end of the path off
+      r.mesh.renderOrder = 1;
     }
     const marks = Array.from({ length: MAX_THROWS }, () => new Marker());
     scene.add(
@@ -475,13 +480,30 @@ export const BullpenCanvas3D: React.FC = () => {
 
     // --- glove and ball. The glove model faces +z, the pitcher stands at -z
     const mittMaterial = createMittMaterial();
+    mittMaterial.transparent = true;
+    mittMaterial.opacity = MITT_CLEAR;
+    // see-through as one piece: its depth goes in first, so the far side of the glove never shows through the near one
+    const mittDepth = new THREE.MeshBasicMaterial({
+      colorWrite: false, transparent: true, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1,
+    });
     const stand = new THREE.Group();
     stand.rotation.y = Math.PI;
     const mitt = new THREE.Group();
     stand.add(mitt);
     scene.add(stand);
     loadMitt(mittMaterial).then((o) => {
-      if (!disposed) mitt.add(o);
+      if (disposed) return;
+      const meshes: THREE.Mesh[] = [];
+      o.traverse((m) => {
+        if (m instanceof THREE.Mesh) meshes.push(m);
+      });
+      for (const m of meshes) {
+        m.renderOrder = 3;
+        const depth = new THREE.Mesh(m.geometry, mittDepth);
+        depth.renderOrder = 2;
+        m.add(depth);
+      }
+      mitt.add(o);
     }).catch(() => fail('ミットのモデルを読み込めませんでした'));
     const ball = createBaseball(BALL_RADIUS_M, createContactUniforms());
     ball.group.visible = false;
@@ -583,19 +605,11 @@ export const BullpenCanvas3D: React.FC = () => {
     const glove = new THREE.Vector3(TARGET_HOME[0], TARGET_HOME[1], -Y_PLATE);
     let shot!: BullpenShot;
     let shotFor = '';
-    /** the usual framing of a view of this size, and the pitcher's stage below its zone */
+    /** the usual framing of a view of this size */
     let usual!: BullpenShot;
-    let stage!: PitcherStage;
-    let batter = { scale: 1, shift: 0 };
     /** CSS px per metre at the plate in the usual framing */
-    let platePpm = 1;
+    let ppm = 1;
     let usualFor = '';
-    const staged = new THREE.Vector3();
-    /** a point of a thrown pitch as shown (in place): over the ground, and out of the staged hand */
-    const flightPoint = (p: THREE.Vector3, res: PitchSimulationResult) => {
-      const r = releaseOfPitch(res);
-      return stageFlight(hop(p), r, onStage(stage, r, staged));
-    };
     /** the hand, cursor and mode the numbers were last laid out around */
     let layoutFor = '';
     const cam: BullpenShot = { pos: new THREE.Vector3(), look: new THREE.Vector3(), fov: 0 };
@@ -639,10 +653,10 @@ export const BullpenCanvas3D: React.FC = () => {
         r.mesh.visible = !!t;
         marks[i].show(!!t);
         if (!t) return;
-        const p = resample(t.result.trajectory, N).map((k) => flightPoint(k, t.result));
+        const p = resample(t.result.trajectory, N).map(hop);
         r.update((k, _, out) => out.copy(p[k]));
         r.mesh.material.uniforms.uC.value.set(t.result.pitchColor);
-        // older paths stay faint: they cross the pitcher on their way in
+        // older paths stay faint: they start in front of the pitcher
         r.mesh.material.uniforms.uA.value = i === 0 ? 1.5 : 0.3 - 0.04 * i;
         r.mesh.material.uniforms.uHead.value = 1;
         marks[i].set(t, i === 0 ? 1 : 0.85 - 0.07 * i);
@@ -664,19 +678,14 @@ export const BullpenCanvas3D: React.FC = () => {
       const phaseNow = st.bullpenPhase;
       const lock = st.bullpenLock;
 
-      // --- a view of another size: the zone, the pitcher below it and the paths out of his hand
+      // --- a view of another size
       let relayout = false;
       const sizeKey = `${viewWidth}x${viewHeight}`;
       const resized = sizeKey !== usualFor;
       if (resized) {
         usualFor = sizeKey;
         usual = fitBullpenShot(viewWidth, viewHeight);
-        stage = pitcherStage(usual, viewWidth, viewHeight);
-        batter = batterStage(viewWidth, viewHeight);
-        platePpm = zoneLayout(viewWidth, viewHeight).ppm;
-        stageGroup.scale.setScalar(stage.scale);
-        onStage(stage, tmp.set(0, 0, 0), stageGroup.position);
-        stageGroup.updateMatrixWorld();
+        ppm = platePpm(viewWidth, viewHeight);
         if (listed) list(listed);
         relayout = true;
       }
@@ -726,7 +735,7 @@ export const BullpenCanvas3D: React.FC = () => {
       }
       if (live && (since > HOLD || (since > 0.4 && (drag?.moved || res !== heldWith)))) live = null;
 
-      // --- lens: behind the pitcher on the zone, opened for a pitch caught outside the frame while it is live
+      // --- lens: over the catcher, opened for a pitch caught outside the frame while it is live
       const want = `${sizeKey} ${live?.n ?? ''}`;
       if (want !== shotFor) {
         shotFor = want;
@@ -740,16 +749,16 @@ export const BullpenCanvas3D: React.FC = () => {
       const fade = calm ? 1 : 1 - Math.exp(-dt * 12);
       arrow.follow(selectBreakPreview(st), st.targetX, st.targetZ, follow, fade, ready);
       ghost.follow(selectGhostPreview(st), st.targetX, st.targetZ, follow, fade, ready);
-      // the caption keeps off the arrow where it meets the cursor (screen x is the world's -x)
+      // the caption keeps off the arrow where it meets the cursor, and off the log
       const rel = arrow.rel;
       const aimZone = st.bullpenAimMode === 'aim_zone';
       const nearX = aimZone ? rel[2] - rel[4] : rel[2] - rel[0];
       const nearZ = aimZone ? rel[3] - rel[5] : rel[3] - rel[1];
       const nl = Math.hypot(nearX, nearZ);
       captionAt = Math.hypot(rel[4] - rel[0], rel[5] - rel[1]) > 0.04 && arrow.shown > 0.5 && nl > 1e-6
-        ? captionOffset(st.targetX, st.targetZ, -nearX / nl, nearZ / nl, caption.width + 4, lefty ? 1 : -1)
-        : captionOffset(st.targetX, st.targetZ, 0, 0, caption.width + 4, lefty ? 1 : -1);
-      captionAt.x = keepInView(captionAt.x, -st.targetX * platePpm, caption.width + 4, viewWidth);
+        ? captionOffset(st.targetX, st.targetZ, nearX / nl, nearZ / nl, caption.width + 4, lefty ? -1 : 1)
+        : captionOffset(st.targetX, st.targetZ, 0, 0, caption.width + 4, lefty ? -1 : 1);
+      captionAt.x = keepInView(captionAt.x, st.targetX * ppm, caption.width + 4, viewWidth);
 
       const layoutKey = [lefty, st.targetX.toFixed(3), st.targetZ.toFixed(3), st.bullpenAimMode, captionAt.x, captionAt.y].join();
       if (relayout || layoutFor !== layoutKey) {
@@ -769,18 +778,18 @@ export const BullpenCanvas3D: React.FC = () => {
       // breath, a nudge at the release and a knock from the catch
       const kick = calm || !live ? 0 : Math.exp(-age * 9);
       const knock = calm || since < 0 ? 0 : Math.exp(-since * 11) * Math.sin(since * 55);
-      const breath = calm ? 0 : 0.004;
+      const breath = calm ? 0 : 0.016;
       camera.position.copy(cam.pos);
       camera.fov = cam.fov * (1 - 0.012 * kick);
       goal.copy(cam.look);
       goal.x += breath * Math.sin(now * 0.0009);
-      goal.y += breath * Math.sin(now * 0.0013 + 1) - 0.012 * knock;
+      goal.y += breath * Math.sin(now * 0.0013 + 1) - 0.09 * knock;
       camera.lookAt(goal);
       camera.updateProjectionMatrix();
       camera.updateMatrixWorld();
       /** metres per CSS px, for one metre of distance */
       const px = (2 * Math.tan((camera.fov * Math.PI) / 360)) / viewHeight;
-      const plateM = px * (-Y_PLATE - cam.pos.z);
+      const plateM = px * CAMERA_FROM_PLATE_M;
 
       // --- inside and outside for the batter on the pitcher's own side
       const sx = insideSign(lefty) * SIDE_X;
@@ -800,21 +809,25 @@ export const BullpenCanvas3D: React.FC = () => {
       if (!live && !calm) goal.y += 0.004 * Math.sin(now * 0.0019);
       glove.lerp(goal, Math.max(1 - Math.exp(-dt * (drag ? 40 : 16)), s(w, 0.6, 0.95)));
       const back = mittRecoil(since);
-      stand.position.set(glove.x, glove.y - back * 0.18, glove.z + back);
+      // set back from the front of the plate along the line of sight: it stays under the cursor
+      stand.position.copy(glove).lerp(cam.pos, MITT_BACK_M / CAMERA_FROM_PLATE_M);
+      stand.position.y -= back * 0.18;
+      stand.position.z += back;
+      mittMaterial.opacity = live ? THREE.MathUtils.lerp(MITT_CLEAR, MITT_SOLID, s(age, dur - 0.03, dur + 0.05)) : MITT_CLEAR;
       mitt.rotation.set(-0.7 * low - back * 1.3, reach * 0.25, -reach * 0.5 - back * 0.9);
       const grab = since >= 0 ? 1 - Math.exp(-since * 30) : 0;
       mitt.scale.set(1 - 0.06 * grab, 1, 1 + 0.05 * grab);
-      spot.position.set(glove.x + 0.9, glove.y + 1.5, glove.z - 1.5);
+      spot.position.set(glove.x + 0.9, glove.y + 1.5, glove.z + 1.5);
       spot.target.position.copy(glove);
-      players.update(stand.position, glove.x, cam.pos, lefty, batter);
+      batter.stand(lefty);
 
       cursor.mesh.position.set(tx, tz, -Y_PLATE);
       cursor.mesh.scale.setScalar(CURSOR_PX * plateM);
       cursor.mat.color.set(drag ? '#ff5a3c' : '#ffffff');
       cursor.alpha(drag ? 1 : live || phaseNow === 'delivery' ? 0.4 : 0.9);
-      // the caption rides beside the glove, off the top of the reach and off the arrow (screen right is the world's -x)
+      // the caption rides beside the glove, off the top of the reach and off the arrow
       caption.scale(plateM);
-      caption.sprite.position.set(st.targetX - captionAt.x * plateM, st.targetZ + captionAt.y * plateM, -Y_PLATE);
+      caption.sprite.position.set(st.targetX + captionAt.x * plateM, st.targetZ + captionAt.y * plateM, -Y_PLATE);
       caption.sprite.material.opacity = drag ? 1 : 0.85;
       caption.sprite.visible = ready;
 
@@ -841,26 +854,21 @@ export const BullpenCanvas3D: React.FC = () => {
       if (inHand) {
         ball.group.position.copy(rig.ball);
         ball.group.quaternion.copy(q0);
-        ball.group.scale.setScalar(stage.scale);
       } else if (live) {
         if (live.result !== spinFor) {
           spinFor = live.result;
           omega = worldSpin(live.result, axis, q0);
           turn = 0;
         }
-        /** from its size in the staged hand (0) to its real one at the plate (1) */
-        let grown = 1;
         if (flying) {
           const T = live.result.flightTimeMs / 1000;
-          const at = toThree(sampleAtTime(live.result.trajectory, T * w).p);
-          grown = 1 - toGo(at.z, releaseOfPitch(live.result).z);
-          ball.group.position.copy(flightPoint(at, live.result));
+          ball.group.position.copy(hop(toThree(sampleAtTime(live.result.trajectory, T * w).p)));
           turn = omega * T * w * 0.25;
         } else ball.group.position.copy(stand.position);
         ball.group.quaternion.setFromAxisAngle(axis, turn).multiply(q0);
-        const least = (BALL_PX * px * cam.pos.distanceTo(ball.group.position)) / BALL_RADIUS_M;
-        ball.group.scale.setScalar(Math.max(THREE.MathUtils.lerp(stage.scale, 1, grown), least));
       }
+      const least = (BALL_PX * px * cam.pos.distanceTo(ball.group.position)) / BALL_RADIUS_M;
+      ball.group.scale.setScalar(Math.max(1, least));
 
       // --- paths and arrivals
       trails.forEach((r, i) => {
@@ -895,13 +903,14 @@ export const BullpenCanvas3D: React.FC = () => {
       el.removeEventListener('keydown', nudge);
       window.removeEventListener('pointerup', unlock);
       window.removeEventListener('keydown', unlock);
-      for (const o of [zone, cells, cursor, inside, outside, caption, landing, arrow, ghost, ...trails, ...marks, ball, rig, players, field]) o.dispose();
+      for (const o of [zone, cells, cursor, inside, outside, caption, landing, arrow, ghost, ...trails, ...marks, ball, rig, batter, field]) o.dispose();
       pane.geometry.dispose();
       pane.material.dispose();
       mitt.traverse((o) => {
         if (o instanceof THREE.Mesh) o.geometry.dispose();
       });
       mittMaterial.dispose();
+      mittDepth.dispose();
       spot.dispose();
       key.dispose();
       rim.dispose();

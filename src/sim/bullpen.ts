@@ -239,7 +239,7 @@ export function recipeDelta(current: PitchSimulationResult, base: PitchSimulatio
 /** Part of the plate's plane the bullpen lens always shows (Statcast m): the arrow is shortened to stay inside it. */
 export const PREVIEW_BOX: Record<'x' | 'z', [number, number]> = {
   x: [TARGET_BOUNDS.x[0] - 0.05, TARGET_BOUNDS.x[1] + 0.05],
-  z: [0.15, TARGET_BOUNDS.z[1] + 0.01],
+  z: [TARGET_BOUNDS.z[0] - 0.015,TARGET_BOUNDS.z[1] + 0.01],
 };
 
 type P2 = [number, number];

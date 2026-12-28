@@ -3,7 +3,8 @@ import { MOUND_RUBBER_Y, STRIKE_ZONE, Y_PLATE } from '../sim/physics';
 
 /**
  * The ballpark around the bullpen, in the scene's frame (origin at the rear tip of home plate, +x the catcher's right,
- * +y up, -z toward the mound): a night game, dark enough for the zone, the ball and the arrows to stand out.
+ * +y up, -z toward the mound), at its real size: a night game seen from behind the plate out to center field, dark
+ * enough for the zone, the ball and the arrows to stand out.
  */
 
 /** Three.js z of the front edge of the pitching rubber. */
@@ -25,8 +26,15 @@ const HOME_DIRT_R = 3.96;
 const HOME_DIRT_Z = -Y_PLATE / 2;
 /** Batter's boxes: 4 x 6 ft, 6 in off the plate, centred on its middle. */
 const BOX = { inner: STRIKE_ZONE.halfWidth + 0.1524, outer: STRIKE_ZONE.halfWidth + 0.1524 + 1.219, front: HOME_DIRT_Z - 0.914, back: HOME_DIRT_Z + 0.914 };
-/** Backstop: 60 ft behind the plate. */
-const BACKSTOP_R = 18.3;
+/** Bases 90 ft apart, and the edge of the infield dirt: 95 ft from the middle of the mound. */
+const BASE_M = 27.43;
+const INFIELD_R = 28.96;
+/** The outfield wall and the warning track in front of it, from the plate. */
+const WALL_R = 120;
+const WALL_H = 3.6;
+const TRACK_M = 5;
+/** Top of the stands over the outfield: low enough for a strip of night sky above them. */
+const STANDS_H = 9;
 
 const GROUND_GLSL = /* glsl */ `
   uniform vec2 uMound; // centre z, radius
@@ -52,17 +60,31 @@ const GROUND_GLSL = /* glsl */ `
     return max(c, seg(p, vec2(lo.x, hi.y), lo, w));
   }
   vec3 surface(vec2 p){
-    // mowed grass: stripes that run toward the plate, crossed faintly the other way
-    float stripe = step(.5, fract(p.x/3.2 + .25));
-    float cross = step(.5, fract(p.y/4.6));
-    float n = noise(p*7.) * .5 + noise(p*31.) * .5;
+    // metres of ground under one pixel: detail finer than that fades to its mean instead of shimmering far out
+    float fp = max(length(dFdx(p)), length(dFdy(p)));
+    float fine = 1. - smoothstep(.02, .12, fp);
+    float mid = 1. - smoothstep(.1, .6, fp);
+    // mowed grass: stripes that run out from the plate, crossed faintly the other way
+    float edge = clamp(fwidth(p.x)/3.2, .004, .25);
+    float saw = abs(fract(p.x/3.2 + .25) - .5) * 2.;
+    float stripe = smoothstep(.5 - edge, .5 + edge, saw);
+    float cross = mix(.5, step(.5, fract(p.y/4.6)), 1. - smoothstep(.3, 1.4, fp));
+    float n = mix(.5, noise(p*7.), mid) * .5 + mix(.5, noise(p*31.), fine) * .5;
     vec3 grass = vec3(.018, .062, .022) * (.84 + .2*stripe + .05*cross + .12*n);
-    // dirt: around the plate and the mound, with a soft lip of grass
+    // dirt: around the plate and the mound, the skin of the infield outside its grass, and the warning track
     float home = length(p - vec2(0., ${HOME_DIRT_Z.toFixed(4)}));
     float mound = length(p - vec2(0., uMound.x));
     float dirtMask = max(1. - smoothstep(${(HOME_DIRT_R - 0.05).toFixed(3)}, ${(HOME_DIRT_R + 0.05).toFixed(3)}, home),
                          1. - smoothstep(uMound.y - .05, uMound.y + .05, mound));
-    vec3 dirt = vec3(.115, .056, .028) * (.82 + .3*noise(p*13.) + .1*noise(p*61.));
+    // along the first-base and the third-base line, from the plate
+    vec2 b = vec2(p.x - p.y, -p.x - p.y) * .70711;
+    float lip = max(.05, fp);
+    float lo = min(b.x, b.y), hi = max(b.x, b.y);
+    float turf = smoothstep(.9 - lip, .9 + lip, lo) * (1. - smoothstep(${(BASE_M - 0.9).toFixed(2)} - lip, ${(BASE_M - 0.9).toFixed(2)} + lip, hi));
+    float skin = smoothstep(-.9 - lip, -.9 + lip, lo) * (1. - smoothstep(${INFIELD_R.toFixed(2)} - lip, ${INFIELD_R.toFixed(2)} + lip, mound));
+    dirtMask = max(dirtMask, skin * (1. - turf));
+    dirtMask = max(dirtMask, smoothstep(${(WALL_R - TRACK_M).toFixed(1)} - lip, ${(WALL_R - TRACK_M).toFixed(1)} + lip, length(p)));
+    vec3 dirt = vec3(.115, .056, .028) * (.82 + .3*mix(.5, noise(p*13.), mid) + .1*mix(.5, noise(p*61.), fine));
     vec3 c = mix(grass, dirt, dirtMask);
     // chalk: the batter's boxes, the catcher's box and the foul lines out of the boxes
     float w = .076;
@@ -72,9 +94,9 @@ const GROUND_GLSL = /* glsl */ `
     chalk = max(chalk, seg(p, vec2(-.546, uBoxBack), vec2(-.546, uBoxBack + 2.44), w));
     chalk = max(chalk, seg(p, vec2(.546, uBoxBack), vec2(.546, uBoxBack + 2.44), w));
     chalk = max(chalk, seg(p, vec2(-.546, uBoxBack + 2.44), vec2(.546, uBoxBack + 2.44), w));
-    // foul lines leave the outer front corner of each box at 45 degrees toward first and third
-    chalk = max(chalk, seg(p, vec2(uBox.y, uBox.z), vec2(uBox.y + 60., uBox.z - 60.), w));
-    chalk = max(chalk, seg(p, vec2(-uBox.y, uBox.z), vec2(-uBox.y - 60., uBox.z - 60.), w));
+    // foul lines run along the sides of the plate's tip, from the front of each box out to the wall
+    chalk = max(chalk, seg(p, vec2(-uBox.z, uBox.z), vec2(${(WALL_R * Math.SQRT1_2).toFixed(2)}, ${(-WALL_R * Math.SQRT1_2).toFixed(2)}), w));
+    chalk = max(chalk, seg(p, vec2(uBox.z, uBox.z), vec2(${(-WALL_R * Math.SQRT1_2).toFixed(2)}, ${(-WALL_R * Math.SQRT1_2).toFixed(2)}), w));
     float worn = .55 + .45*noise(p*19.);
     c = mix(c, vec3(.62, .62, .6), chalk * worn * dirtMask + chalk * (1. - dirtMask));
     return c;
@@ -142,20 +164,20 @@ function moundGeometry(): THREE.BufferGeometry {
   return g;
 }
 
-/** The padded wall behind the plate and the lower deck above it. */
-function backstopMaterial(): THREE.ShaderMaterial {
+/** The padded outfield wall. */
+function wallMaterial(): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     side: THREE.DoubleSide,
     vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix*modelViewMatrix*vec4(position,1.); }',
     fragmentShader: /* glsl */ `
       varying vec2 vUv;
       void main(){
-        // padded panels with seams, a lighter cap and a dark kick plate
-        float panel = fract(vUv.x * 38.);
-        float seam = smoothstep(.0, .04, panel) * smoothstep(1., .96, panel);
-        vec3 c = vec3(.012, .045, .028) * (.7 + .3*seam);
+        // padded panels with seams, the yellow home-run line on top and a dark kick plate
+        float panel = fract(vUv.x * 60.);
+        float seam = smoothstep(.0, .06, panel) * smoothstep(1., .94, panel);
+        vec3 c = vec3(.007, .026, .019) * (.7 + .3*seam);
         c *= .75 + .35*smoothstep(.0, .9, vUv.y);
-        c = mix(c, vec3(.05, .07, .06), smoothstep(.93, .96, vUv.y));
+        c = mix(c, vec3(.15, .115, .02), smoothstep(.93, .96, vUv.y));
         c *= mix(.6, 1., smoothstep(.0, .07, vUv.y));
         gl_FragColor = vec4(c, 1.);
       }`,
@@ -171,19 +193,41 @@ function standsMaterial(): THREE.ShaderMaterial {
       float hash(vec2 p){ vec3 q = fract(vec3(p.xyx)*.1031); q += dot(q, q.yzx+33.33); return fract((q.x+q.y)*q.z); }
       void main(){
         // rows of seats and a crowd: specks of shirts in the dark
-        vec2 cell = vec2(vUv.x * 900., vUv.y * 46.);
+        vec2 cell = vec2(vUv.x * 420., vUv.y * 9.);
         float row = smoothstep(.0, .2, fract(cell.y)) * smoothstep(1., .75, fract(cell.y));
         float h = hash(floor(cell));
         vec3 shirt = mix(vec3(.05, .05, .06), vec3(.16, .1, .07) + .12*vec3(hash(floor(cell)+3.), hash(floor(cell)+7.), hash(floor(cell)+11.)), step(.35, h));
-        vec3 c = mix(vec3(.006, .008, .012), shirt * .55, row);
-        c *= .45 + .55*vUv.y;
-        // the facade of the deck above, with its row of lights
-        float facade = smoothstep(.9, .93, vUv.y);
-        float bulbs = step(.8, fract(vUv.x * 160.)) * smoothstep(.955, .965, vUv.y) * smoothstep(.985, .975, vUv.y);
-        c = mix(c, vec3(.03, .035, .05), facade);
-        c += vec3(2.4, 2.2, 1.9) * bulbs;
+        // kept dim: the ball and the pitcher are seen against them
+        vec3 c = mix(vec3(.006, .008, .012), shirt * .26, row);
+        c = mix(c, vec3(.016, .02, .03), smoothstep(.93, .95, vUv.y));
         gl_FragColor = vec4(c, 1.);
       }`,
+  });
+}
+
+/** A bank of floodlights: rows of bulbs brighter than white, so that they bloom. */
+function lampMaterial(): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix*modelViewMatrix*vec4(position,1.); }',
+    fragmentShader: /* glsl */ `
+      varying vec2 vUv;
+      void main(){
+        vec2 q = fract(vUv * vec2(6., 3.)) - .5;
+        float bulb = 1. - smoothstep(.2, .46, length(q));
+        gl_FragColor = vec4(vec3(.02, .022, .028) + vec3(2.6, 2.5, 2.25) * bulb, 1.);
+      }`,
+  });
+}
+
+/** The haze that hangs around a bank of floodlights. */
+function hazeMaterial(): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    vertexShader: 'varying vec2 q; void main(){ q = uv*2.-1.; gl_Position = projectionMatrix*modelViewMatrix*vec4(position,1.); }',
+    fragmentShader:
+      'varying vec2 q; void main(){ float f = max(0., 1. - dot(q, q)); gl_FragColor = vec4(vec3(.075, .082, .1)*f*f*f, 1.); }',
   });
 }
 
@@ -223,9 +267,9 @@ export function createBullpenField(): BullpenField {
 
   // ground and mound share one surface
   const ground = groundMaterial();
-  const plane = add(new THREE.PlaneGeometry(240, 240, 1, 1), ground);
+  const plane = add(new THREE.PlaneGeometry(260, 150, 1, 1), ground);
   plane.rotation.x = -Math.PI / 2;
-  plane.position.z = -10;
+  plane.position.z = -60;
   plane.renderOrder = -10;
   const mound = add(moundGeometry(), ground);
   mound.position.y = 0.002;
@@ -245,12 +289,37 @@ export function createBullpenField(): BullpenField {
   plate.rotation.x = -Math.PI / 2;
   plate.position.y = 0.006;
 
-  // the backstop wall and the lower deck behind and around the plate
-  const arc = (Math.PI * 2) / 3;
-  const wall = add(new THREE.CylinderGeometry(BACKSTOP_R, BACKSTOP_R, 3.2, 96, 1, true, -arc / 2, arc), backstopMaterial());
-  wall.position.set(0, 1.6, HOME_DIRT_Z);
-  const deck = add(new THREE.CylinderGeometry(52, BACKSTOP_R + 0.4, 26, 96, 1, true, -arc * 0.75, arc * 1.5), standsMaterial());
-  deck.position.set(0, 3.2 + 13, HOME_DIRT_Z);
+  // the bases, as far as the pitcher leaves them in view
+  const d = BASE_M * Math.SQRT1_2;
+  for (const [x, z] of [[d, -d], [0, -2 * d], [-d, -d]]) {
+    const base = add(new THREE.BoxGeometry(0.38, 0.08, 0.38), white);
+    base.position.set(x, 0.04, z);
+    base.rotation.y = Math.PI / 4;
+  }
+
+  // the outfield wall and the stands over it, from foul pole to foul pole (a cylinder's angle runs from +z)
+  const arc = Math.PI * 0.6;
+  const from = Math.PI - arc / 2;
+  const wall = add(new THREE.CylinderGeometry(WALL_R, WALL_R, WALL_H, 96, 1, true, from, arc), wallMaterial());
+  wall.position.y = WALL_H / 2;
+  const deckH = STANDS_H - WALL_H;
+  const deck = add(new THREE.CylinderGeometry(WALL_R + 14, WALL_R + 1, deckH, 96, 1, true, from, arc), standsMaterial());
+  deck.position.y = WALL_H + deckH / 2;
+  // the batter's eye: nothing but dark behind the pitcher and the ball
+  const eye = add(new THREE.PlaneGeometry(26, STANDS_H + 1.5), new THREE.MeshBasicMaterial({ color: new THREE.Color(0.004, 0.011, 0.01) }));
+  eye.position.set(0, WALL_H + (STANDS_H + 1.5) / 2 - 1, -WALL_R - 0.6);
+
+  // floodlights over the stands on both sides
+  const lamps = lampMaterial();
+  const haze = hazeMaterial();
+  for (const x of [-46, -20, 20, 46]) {
+    const z = -Math.sqrt((WALL_R + 16) ** 2 - x * x);
+    const bank = add(new THREE.PlaneGeometry(4.6, 2.3), lamps);
+    bank.position.set(x, 14, z);
+    const glow = add(new THREE.PlaneGeometry(34, 26), haze);
+    glow.position.set(x, 14, z + 0.5);
+    glow.renderOrder = -8;
+  }
 
   const sky = add(new THREE.SphereGeometry(260, 32, 16), skyMaterial());
   sky.renderOrder = -20;

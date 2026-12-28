@@ -169,8 +169,8 @@ describe('session', () => {
 });
 
 describe('what the cursor means', () => {
-  it('inside is the arm side: the right of the screen for a right-hander, the left for a left-hander', () => {
-    // Statcast -x is the pitcher's right, which the bullpen lens shows on the right of the screen
+  it('inside is the arm side: the left of the screen for a right-hander, the right for a left-hander', () => {
+    // Statcast -x is the pitcher's right, which the bullpen lens behind the plate shows on the left of the screen
     expect(insideSign(false)).toBe(-1);
     expect(insideSign(true)).toBe(1);
     for (const lefty of [false, true]) {

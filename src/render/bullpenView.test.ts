@@ -1,24 +1,58 @@
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
-import { breakPreview, TARGET_BOUNDS, throwBullpenPitch } from '../sim/bullpen';
-import { MOUND_RUBBER_Y, STRIKE_ZONE, Y_PLATE } from '../sim/physics';
+import { breakPreview, courseLabelJa, insideSign, TARGET_BOUNDS, throwBullpenPitch } from '../sim/bullpen';
+import { BALL_RADIUS_M, STRIKE_ZONE, Y_PLATE } from '../sim/physics';
 import { PITCH_RECIPES, toRelease } from '../sim/pitchModel';
+import { MOUND, RUBBER_Z } from './bullpenField';
+import { BATTER_STEP_M, placeBatter } from './bullpenPlayers';
 import {
-  batterStage, captionOffset, fitBullpenShot, flightWarp, hudPx, keepInView, onStage, pinToView, pitcherStage, placeLabels, screenFlight,
-  stageFlight, traceArrow, viewBoxPx, type ArrowTrace, type BullpenShot, type LabelBox, type ScreenPoint,
+  captionOffset, fitBullpenShot, flightWarp, headerPx, keepInView, pinToView, placeLabels, platePpm, screenFlight, traceArrow,
+  viewBoxPx, type ArrowTrace, type BullpenShot, type LabelBox, type ScreenPoint,
 } from './bullpenView';
-import { DELIVERY, pitcherOutline } from './pitcherRig';
+import { DELIVERY, PITCHER_HEIGHT, pitcherOutline } from './pitcherRig';
 import { resample, toThree } from './statcastScene';
 
-/** Size of the 3-D view (CSS px) in each layout, and the least share of its width the strike zone may take. */
+/** Size of the 3-D view (CSS px) in each layout, and the least width of the strike zone there (CSS px). */
 const VIEWS: Array<[string, number, number, number]> = [
-  ['320x568 portrait', 320, 352, 0.36],
-  ['375x667 portrait', 375, 413, 0.36],
-  ['390x844 portrait', 390, 520, 0.44],
-  ['430x932 portrait', 430, 577, 0.44],
-  ['844x390 landscape', 473, 390, 0.27],
-  ['1440x900 desktop', 830, 860, 0.35],
+  ['320x568 portrait', 320, 352, 100],
+  ['375x667 portrait', 375, 413, 125],
+  ['390x844 portrait', 390, 520, 165],
+  ['430x932 portrait', 430, 577, 185],
+  ['844x390 landscape', 473, 390, 115],
+  ['1440x900 desktop', 830, 860, 280],
 ];
+const SLOTS = [-20, 10, 40, 65, 75];
+
+describe('the scene is life-size', () => {
+  it('stands the pitcher on the rubber, 1.82 m tall, on both hands', () => {
+    expect(RUBBER_Z).toBe(-18.44);
+    for (const lefty of [false, true]) {
+      const release = toThree(toRelease({ ...PITCH_RECIPES[0].input, lefty }).posWorld);
+      const [top, , , , soleL, soleR] = pitcherOutline(0, release, 40, lefty);
+      // a little under his height in the set: the knees are bent and the head is down
+      expect(top.y - MOUND.top).toBeGreaterThan(PITCHER_HEIGHT - 0.12);
+      expect(top.y - MOUND.top).toBeLessThanOrEqual(PITCHER_HEIGHT);
+      for (const sole of [soleL, soleR]) {
+        expect(Math.abs(sole.y - MOUND.top)).toBeLessThan(0.05);
+        expect(Math.abs(sole.z - RUBBER_Z)).toBeLessThan(0.6);
+      }
+    }
+  });
+
+  it('stands the batter in the real box at scale 1, on the side of the pitcher, his toes behind the chalk', () => {
+    const group = new THREE.Group();
+    for (const lefty of [false, true]) {
+      placeBatter(group, lefty);
+      expect(group.scale.toArray().map(Math.abs)).toEqual([1, 1, 1]);
+      group.updateMatrixWorld();
+      // the tip of the front shoe in the model (scripts/make_batter.py)
+      const toe = new THREE.Vector3(-0.66, 0.03, -0.4).applyMatrix4(group.matrixWorld);
+      expect(Math.sign(toe.x)).toBe(insideSign(lefty));
+      expect(Math.abs(toe.x)).toBeGreaterThan(STRIKE_ZONE.halfWidth + 0.1524 + 0.05);
+    }
+    expect(BATTER_STEP_M).toBeLessThan(0.25);
+  });
+});
 
 describe.each(VIEWS)('%s', (_, W, H, least) => {
   const lensOf = (shot: BullpenShot) => {
@@ -30,7 +64,6 @@ describe.each(VIEWS)('%s', (_, W, H, least) => {
   };
   const usual = fitBullpenShot(W, H);
   const cam = lensOf(usual);
-  const stage = pitcherStage(usual, W, H);
   const screen = (p: THREE.Vector3, lens: THREE.Camera = cam) => {
     const q = p.clone().project(lens);
     return { x: (q.x * W) / 2, y: (q.y * H) / 2 };
@@ -38,30 +71,23 @@ describe.each(VIEWS)('%s', (_, W, H, least) => {
   const px = (lens: THREE.Camera, x: number, z: number) => screen(new THREE.Vector3(x, z, -Y_PLATE), lens);
   const { halfWidth: hw, zBottom: z0, zTop: z1 } = STRIKE_ZONE;
 
-  it('gives the strike zone its ProSpi size: never a stamp again', () => {
-    const w = px(cam, -hw, 0.78).x - px(cam, hw, 0.78).x;
+  it('gives the real strike zone its ProSpi size', () => {
+    const w = px(cam, hw, 0.78).x - px(cam, -hw, 0.78).x;
     const h = px(cam, 0, z1).y - px(cam, 0, z0).y;
-    expect(w / W).toBeGreaterThanOrEqual(least);
-    expect(w / W).toBeLessThanOrEqual(0.56);
+    expect(w).toBeGreaterThanOrEqual(least);
+    expect(w / W).toBeLessThanOrEqual(0.5);
+    if (W === 390) expect(w / W).toBeGreaterThanOrEqual(0.42);
     // its true proportions
     expect(h / w).toBeCloseTo((z1 - z0) / (2 * hw), 1);
-    if (W === 390) {
-      expect(w).toBeGreaterThanOrEqual(185);
-      expect(h).toBeGreaterThanOrEqual(240);
-      expect(h).toBeLessThanOrEqual(285);
-    }
+    // the size the sprites and the caption reckon with
+    expect(platePpm(W, H) * 2 * hw).toBeGreaterThan(w * 0.97);
+    expect(platePpm(W, H) * 2 * hw).toBeLessThan(w * 1.03);
   });
 
-  it('keeps all nine zones and their corners clear of the read-outs, centred', () => {
-    const hud = hudPx(H);
-    for (const x of [-hw, -hw / 3, hw / 3, hw]) {
-      for (const z of [z0, z0 + 0.2, z0 + 0.4, z1]) {
-        const p = px(cam, x, z);
-        expect(Math.abs(p.x)).toBeLessThan(W / 2 - 40);
-        expect(H / 2 - p.y).toBeGreaterThan(hud.top);
-        expect(p.y + H / 2).toBeGreaterThan(hud.bottom);
-      }
-    }
+  it('keeps the zone centred, over the call-out below it', () => {
+    // one line on the shortest screens, two above (index.css .callout)
+    const callout = H < 400 ? 45 + 22 : H < 500 ? 45 + 36 : H < 700 ? 50 + 45 : 64 + 45;
+    for (const x of [-hw, hw]) expect(px(cam, x, z0).y + H / 2).toBeGreaterThan(callout);
     expect(Math.abs(px(cam, 0, 0.78).x)).toBeLessThan(0.5);
   });
 
@@ -75,47 +101,49 @@ describe.each(VIEWS)('%s', (_, W, H, least) => {
     }
   });
 
-  it('never lets the pitcher hide the zone: cap and shoulders stay under it through the whole delivery', () => {
-    const bottom = px(cam, 0, z0).y;
+  it('shows the whole pitcher between the header and the zone, cap to cleats, through the whole delivery', () => {
+    const zoneTop = px(cam, 0, z1).y;
+    let lowest = Infinity;
     let highest = -Infinity;
     for (const lefty of [false, true]) {
-      for (const alpha of [-20, 10, 40, 65, 75]) {
+      for (const alpha of SLOTS) {
         const release = toThree(toRelease({ ...PITCH_RECIPES[0].input, alpha, lefty }).posWorld);
         for (let u = 0; u <= DELIVERY.finish + 1e-9; u += 0.05) {
           for (const p of pitcherOutline(u, release, alpha, lefty)) {
-            const q = screen(onStage(stage, p));
+            const q = screen(p);
             highest = Math.max(highest, q.y);
-            expect(Math.abs(q.x)).toBeLessThan(W / 4);
+            lowest = Math.min(lowest, q.y);
+            expect(Math.abs(q.x)).toBeLessThan(W / 6);
           }
         }
       }
     }
-    expect(highest).toBeLessThan(bottom);
+    expect(lowest).toBeGreaterThan(zoneTop);
+    expect(H / 2 - highest).toBeGreaterThanOrEqual(headerPx(H) - 1);
   });
 
-  it('stands the pitcher in the lower third of the view, in the middle, his head no balloon', () => {
-    const release = toThree(toRelease({ ...PITCH_RECIPES[0].input, lefty: false }).posWorld);
-    const [top, head, left, right] = pitcherOutline(0, release, 40, false).map((p) => screen(onStage(stage, p)));
-    const share = (top.y + H / 2) / H;
-    expect(share).toBeGreaterThan(0.22);
-    expect(share).toBeLessThan(0.38);
-    expect(Math.abs(top.x)).toBeLessThan(W / 8);
-    // shoulders narrower than the strike zone
-    expect(Math.abs(left.x - right.x)).toBeLessThan(px(cam, -hw, 1).x - px(cam, hw, 1).x);
-    expect(top.y - head.y).toBeLessThan(0.1 * H);
+  it('sees the pitcher at his true size against the zone: 1.82 m at the mound', () => {
+    const at = (y: number) => screen(new THREE.Vector3(0, y, RUBBER_Z)).y;
+    const tall = at(MOUND.top + PITCHER_HEIGHT) - at(MOUND.top);
+    const w = px(cam, hw, 0.78).x - px(cam, -hw, 0.78).x;
+    // real sizes over real distances
+    const real = (PITCHER_HEIGHT / (usual.pos.z - RUBBER_Z)) / ((2 * hw) / (usual.pos.z + Y_PLATE));
+    expect(tall / w).toBeCloseTo(real, 1);
+    if (W === 390) {
+      expect(tall).toBeGreaterThanOrEqual(70);
+      expect(tall).toBeLessThanOrEqual(95);
+    }
   });
 
-  it('carries the ball from the staged hand to where it really arrives, in view all the way', () => {
+  it('flies the ball along the simulated path itself, out of the hand on the mound and in view all the way', () => {
     for (const { input } of PITCH_RECIPES) {
       for (const lefty of [false, true]) {
         const { result } = throwBullpenPitch({ input: { ...input, lefty }, targetX: 0, targetZ: 0.78 });
-        const release = toThree(result.release.posWorld);
-        const hand = onStage(stage, release);
-        const real = resample(result.trajectory, 40);
-        const path = real.map((p) => stageFlight(p.clone(), release, hand));
-        expect(path[0].distanceTo(hand)).toBeLessThan(1e-6);
-        expect(path[39].distanceTo(real[39])).toBeLessThan(1e-3);
-        for (let i = 1; i < 40; i++) expect(path[i].z).toBeGreaterThan(path[i - 1].z);
+        const path = resample(result.trajectory, 40);
+        expect(path[0].distanceTo(toThree(result.release.posWorld))).toBeLessThan(1e-6);
+        expect(path[0].z).toBeLessThan(-15.5);
+        // the last step of the integration ends a few centimetres past the front of the plate
+        expect(Math.abs(path[39].z + Y_PLATE)).toBeLessThan(0.1);
         for (const p of path) {
           const at = screen(p);
           expect(Math.abs(at.x), `${input.gripStyle} x`).toBeLessThan(W / 2);
@@ -125,13 +153,21 @@ describe.each(VIEWS)('%s', (_, W, H, least) => {
     }
   });
 
-  it("keeps the batter's head in the frame, beside the zone and under the header", () => {
-    const { scale, shift } = batterStage(W, H);
-    // the model's helmet: 0.66 m off the plate, its top at 1.7 m
-    const head = px(cam, -0.66 * scale + shift, 1.7 * scale);
-    expect(head.x).toBeLessThan(W / 2 - 20);
-    expect(head.x).toBeGreaterThan(px(cam, -hw, 1).x);
-    expect(H / 2 - head.y).toBeGreaterThan(40);
+  it('shows the ball at its real size at the plate', () => {
+    const d = px(cam, BALL_RADIUS_M, 0.78).x - px(cam, -BALL_RADIUS_M, 0.78).x;
+    const w = px(cam, hw, 0.78).x - px(cam, -hw, 0.78).x;
+    expect(d / w).toBeCloseTo(BALL_RADIUS_M / hw, 6);
+    if (W === 390) {
+      expect(d).toBeGreaterThanOrEqual(28);
+      expect(d).toBeLessThanOrEqual(32);
+    }
+  });
+
+  it("sees the batter beside the zone, never over it: his front elbow is the part nearest to it", () => {
+    // elbow of the model (scripts/make_batter.py), its inner side
+    const elbow = screen(new THREE.Vector3(-0.459 + 0.045 + BATTER_STEP_M, 1.172, 0.06));
+    expect(elbow.x).toBeLessThan(px(cam, -hw, z1).x);
+    expect(elbow.x).toBeGreaterThan(-W / 2);
   });
 
   it('opens up for a pitch caught outside the frame, never for one inside it, and marks it at the edge afterwards', () => {
@@ -174,7 +210,7 @@ describe.each(VIEWS)('%s', (_, W, H, least) => {
             const a = px(cam, p.bend[0], p.bend[1]);
             const b = px(cam, aimMode === 'aim_zone' ? p.to[0] : p.from[0], aimMode === 'aim_zone' ? p.to[1] : p.from[1]);
             const l = Math.hypot(a.x - b.x, a.y - b.y) || 1;
-            const at = captionOffset(targetX, targetZ, (a.x - b.x) / l, (a.y - b.y) / l, 74, lefty ? 1 : -1);
+            const at = captionOffset(targetX, targetZ, (a.x - b.x) / l, (a.y - b.y) / l, 74, lefty ? -1 : 1);
             inBand({ x: glove.x + keepInView(at.x, glove.x, 74, W), y: glove.y + at.y }, 74, 13);
           }
         }
@@ -182,20 +218,26 @@ describe.each(VIEWS)('%s', (_, W, H, least) => {
     }
   });
 
-  it("the pitcher's right is on the right of the screen", () => {
-    expect(px(cam, -0.3, 0.8).x).toBeGreaterThan(px(cam, 0.3, 0.8).x);
+  it("the catcher's right (+x) is on the right of the screen: inside to a right-hander on the left, to a left-hander on the right", () => {
+    expect(px(cam, 0.3, 0.8).x).toBeGreaterThan(px(cam, -0.3, 0.8).x);
+    for (const lefty of [false, true]) {
+      const left = courseLabelJa(-0.16, 0.78, lefty);
+      const right = courseLabelJa(0.16, 0.78, lefty);
+      expect([left, right]).toEqual(lefty ? ['外角', '内角'] : ['内角', '外角']);
+      expect(Math.sign(px(cam, insideSign(lefty) * 0.16, 0.78).x)).toBe(lefty ? 1 : -1);
+    }
   });
 
-  it('looks through a long lens from straight behind the mound: 6-7.2 m behind the rubber, above the cap', () => {
+  it('looks out at the mound from behind the plate, at the height of a catcher standing up', () => {
     expect(usual.pos.x).toBe(0);
     expect(usual.look.x).toBe(0);
-    expect(-MOUND_RUBBER_Y - usual.pos.z).toBeGreaterThanOrEqual(6);
-    expect(-MOUND_RUBBER_Y - usual.pos.z).toBeLessThanOrEqual(7.2);
-    expect(usual.pos.y).toBeGreaterThanOrEqual(2.65);
-    expect(usual.pos.y).toBeLessThanOrEqual(2.95);
-    expect(usual.look.z).toBe(-Y_PLATE);
-    expect(usual.fov).toBeGreaterThan(1);
-    expect(usual.fov).toBeLessThan(8);
+    expect(usual.pos.z).toBeGreaterThanOrEqual(2);
+    expect(usual.pos.z).toBeLessThanOrEqual(2.4);
+    expect(usual.pos.y).toBeGreaterThanOrEqual(1.18);
+    expect(usual.pos.y).toBeLessThanOrEqual(1.28);
+    expect(usual.look.z).toBeLessThan(-Y_PLATE);
+    expect(usual.fov).toBeGreaterThan(20);
+    expect(usual.fov).toBeLessThan(40);
   });
 });
 
@@ -319,9 +361,9 @@ describe('captionOffset', () => {
   it('never goes below the bottom of the reach, nor outward at the edge of the zone', () => {
     // a drop into a low mitt: the caption moves to the side instead of under the plate
     expect(captionOffset(0, 0.22, 0, 1, 60).y).toBe(0);
-    // at the right edge of the screen (world -x) a side caption goes left, and the other way round
-    expect(captionOffset(-0.42, 1.3, 0, -1, 60, 1).x).toBeLessThan(0);
-    expect(captionOffset(0.42, 1.3, 0, -1, 60, -1).x).toBeGreaterThan(0);
+    // at the right edge of the screen (+x) a side caption goes left, and the other way round, whatever side the log is on
+    expect(captionOffset(0.38, 1.3, 0, -1, 60, -1).x).toBeLessThan(0);
+    expect(captionOffset(-0.38, 1.3, 0, -1, 60, 1).x).toBeGreaterThan(0);
   });
 });
 

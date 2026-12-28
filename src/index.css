@@ -287,7 +287,7 @@ button:focus-visible, [tabindex='0']:focus-visible, input:focus-visible {
 
 /* the zone needs height: in the bullpen the view takes more of the screen, and a short deck scrolls */
 .pen .view { flex-basis: 62%; }
-/* the read-outs sit over the ballpark and the pitcher's grey back: dark behind them, clear at the zone */
+/* the read-outs sit over the night sky and the infield: dark behind them, clear at the pitcher and the zone */
 .pen .view::before, .pen .view::after { content: ''; position: absolute; z-index: 1; left: 0; right: 0; pointer-events: none; }
 .pen .view::before { top: 0; height: 84px; background: linear-gradient(to bottom, rgba(8, 9, 10, 0.72), rgba(8, 9, 10, 0.4) 60%, transparent); }
 .pen .view::after { bottom: 0; height: 132px; background: linear-gradient(to top, rgba(8, 9, 10, 0.86) 0%, rgba(8, 9, 10, 0.45) 65%, transparent 100%); }
@@ -298,10 +298,12 @@ button:focus-visible, [tabindex='0']:focus-visible, input:focus-visible {
 .pen .angles .seg button:not(.on) { color: var(--t1); }
 .pen .readout dt, .pen .readout small, .pen .course em { color: rgba(244, 244, 242, 0.82); }
 
-/* the call-out once the ball is in the glove: right under the header, well off the pitcher */
+/* the call-out once the ball is in the glove: under the zone, in the place of the read-out, clear of pitcher and log */
+.pen .readout { transition: opacity 0.15s; }
+.pen .view:has(.callout) .readout { opacity: 0; }
 .callout {
   left: 50%;
-  top: 72px;
+  bottom: 50px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -318,7 +320,7 @@ button:focus-visible, [tabindex='0']:focus-visible, input:focus-visible {
 .callout .nums { font-size: 12px; line-height: 16px; color: rgba(244, 244, 242, 0.82); }
 .callout .nums small { margin: 0 4px 0 1px; font-size: 10px; }
 .callout .nums em { margin-left: 2px; padding: 0 4px; border-radius: 4px; font-style: normal; font-size: 10.5px; color: var(--t1); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.3); }
-@keyframes callout-in { from { opacity: 0; transform: translate(-50%, -8px); } }
+@keyframes callout-in { from { opacity: 0; transform: translate(-50%, 8px); } }
 
 /* ---------- pitches ---------- */
 .pitches {
@@ -557,13 +559,17 @@ input[type='range']::-moz-range-thumb { width: 20px; height: 20px; border: 0; bo
   .tools { gap: 11px; }
   .tools .quiet { font-size: 12px; }
 }
-/* a short view: a slimmer header and call-out over the zone */
+/* a short view: a slimmer header and call-out around the zone */
 @media (max-height: 700px) {
   .pen .top { padding-top: max(10px, var(--safe-t)); }
-  .callout { top: 62px; padding: 3px 10px; }
+  .callout { bottom: 45px; padding: 3px 10px; }
   .callout .call { font-size: 13px; line-height: 16px; }
   .callout .nums { font-size: 11px; line-height: 14px; }
   .pen .view::after { height: 112px; }
+}
+/* the shortest: the call-out on one line, or it would reach into the zone */
+@media (max-height: 600px) {
+  .callout { flex-direction: row; gap: 8px; }
 }
 /* upright phones: the key is a narrow column in the margin beside the zone; the delta strip takes the place of rpm */
 @media (max-width: 479px) and (orientation: portrait) {
@@ -626,7 +632,7 @@ input[type='range']::-moz-range-thumb { width: 20px; height: 20px; border: 0; bo
   .top { padding: 24px 18px 0 28px; }
   .top h1 { font-size: 28px; }
   .readout { left: 28px; right: 28px; bottom: 60px; }
-  .callout { top: 96px; }
+  .callout { bottom: 64px; }
   .pen .view::after { height: 160px; }
   .angles { left: 18px; right: 18px; bottom: 10px; }
 
