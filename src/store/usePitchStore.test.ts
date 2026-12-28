@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { recipeDelta, WINDUP_MS } from '../sim/bullpen';
+import { recipeDelta, TARGET_HOME, WINDUP_MS } from '../sim/bullpen';
 import { INPUT_LIMITS, PITCH_RECIPES, simulateBreakingPitch, type GripStyleId, type SeamGripId } from '../sim/pitchModel';
 import { PROFILE_LIMITS } from '../sim/sanitize';
 import { SWING_LEAD_MS } from '../sim/batting';
@@ -456,6 +456,107 @@ describe('batting practice', () => {
     }
     expect(seen.size).toBeGreaterThan(5);
     expect(get().input).toBe(input);
+  });
+
+  it('meets every pitch from the middle of the zone', () => {
+    const swingLow = () => {
+      get().setBattingCursor(0.3, 0.3);
+      get().triggerBattingSwing();
+      toResult();
+      // the spot of the swing stays up with the result
+      expect(get().battingCursor).toEqual([0.3, 0.3]);
+    };
+    // by itself once the result has been up
+    toFlight(3);
+    swingLow();
+    vi.advanceTimersByTime(BATTING_HOLD_MS + BATTED_MAX_MS);
+    expect(get()).toMatchObject({ bullpenPhase: 'aim', battingCursor: TARGET_HOME });
+    // and straight from the result into the next pitch
+    toFlight(3);
+    swingLow();
+    get().startBattingPitch(4);
+    expect(get()).toMatchObject({ bullpenPhase: 'delivery', battingCursor: TARGET_HOME });
+  });
+
+  it('keeps a cursor that is aimed ahead, before the pitch or during the delivery', () => {
+    get().setBattingCursor(0.1, 0.5);
+    get().bullpenReady(); // nothing to get ready from
+    get().startBattingPitch(3);
+    expect(get().battingCursor).toEqual([0.1, 0.5]);
+    get().setBattingCursor(-0.1, 0.6);
+    vi.advanceTimersByTime(WINDUP_MS);
+    expect(get()).toMatchObject({ bullpenPhase: 'flight', battingCursor: [-0.1, 0.6] });
+  });
+
+  it('forgets the cursor with the side or the view', () => {
+    for (const leave of [() => get().setBullpenRole('pitch'), () => get().setCameraView('release')]) {
+      get().setCameraView('bullpen');
+      get().setBullpenRole('bat');
+      get().setBattingCursor(0.3, 0.3);
+      leave();
+      expect(get().battingCursor).toEqual(TARGET_HOME);
+    }
+  });
+
+  it('次の球 answers at once; aiming again ends the result too, but not in the first moment', () => {
+    toFlight(3);
+    vi.advanceTimersToNextTimer();
+    expect(get().bullpenPhase).toBe('result');
+    get().startBattingPitch(4);
+    expect(get().bullpenPhase).toBe('delivery');
+    vi.advanceTimersByTime(WINDUP_MS);
+    get().setBattingCursor(0.3, 0.3);
+    vi.advanceTimersByTime(get().battingArriveAt - Date.now() + 1);
+    expect(get().bullpenPhase).toBe('result');
+    expect(get().battingReaim()).toBe(false);
+    expect(get().bullpenPhase).toBe('result');
+    vi.advanceTimersByTime(BATTING_GUARD_MS);
+    expect(get().battingReaim()).toBe(true);
+    expect(get()).toMatchObject({ bullpenPhase: 'aim', battingCursor: TARGET_HOME });
+    // no timer of the result is left to disturb what follows
+    get().setBattingCursor(0.2, 0.5);
+    vi.advanceTimersByTime(BATTING_HOLD_MS + BATTED_MAX_MS);
+    expect(get().battingCursor).toEqual([0.2, 0.5]);
+  });
+
+  it('counts a swing from when the finger left the glass', () => {
+    toFlight(3);
+    const { arrivalX, arrivalZ } = get().battingPitch!;
+    get().setBattingCursor(arrivalX, arrivalZ);
+    // dead on time, heard of 45 ms later
+    const at = get().battingArriveAt - SWING_LEAD_MS;
+    vi.advanceTimersByTime(at + 45 - Date.now());
+    get().triggerBattingSwing(at);
+    expect(get().battingSwing).toMatchObject({ at, result: { timing: 'just', timingDeltaMs: 0 } });
+    // and still told when the bat meets the ball
+    vi.advanceTimersByTime(SWING_LEAD_MS - 45 - 2);
+    expect(get().bullpenPhase).toBe('flight');
+    vi.advanceTimersByTime(4);
+    expect(get().battingLast!.result.outcome).toBe('hr');
+  });
+
+  it('a finger lifted before the release, or after the arrival, never swings', () => {
+    toFlight(3);
+    get().triggerBattingSwing(get().bullpenLaunchAt - 1);
+    expect(get().battingSwing).toBeNull();
+    // the page was busy when the ball arrived: the result has not been called yet
+    vi.setSystemTime(get().battingArriveAt + 5);
+    get().triggerBattingSwing();
+    expect(get().battingSwing).toBeNull();
+    expect(get().bullpenPhase).toBe('flight');
+    toResult();
+    get().triggerBattingSwing();
+    expect(get()).toMatchObject({ bullpenPhase: 'result', battingLast: { swing: null }, battingStats: { ab: 0, takes: 1 } });
+  });
+
+  it('swings the way it is set to when the finger leaves', () => {
+    toFlight(3);
+    get().setBattingStyle('meet');
+    hit();
+    get().setBattingStyle('power');
+    const { result, style } = get().battingSwing!;
+    expect(style).toBe('meet');
+    expect(result.contact!.exitKmh).toBeLessThan(155);
   });
 
   it('keeps the cursor within its reach and ignores what is not a number', () => {

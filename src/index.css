@@ -76,7 +76,7 @@ button:focus-visible, [tabindex='0']:focus-visible, input:focus-visible {
 .deck > * { flex: none; }
 
 /* ---------- 3-D view ---------- */
-.canvas-root { position: absolute; inset: 0; touch-action: none; cursor: grab; }
+.canvas-root { position: absolute; inset: 0; touch-action: none; cursor: grab; -webkit-touch-callout: none; }
 .canvas-root:active { cursor: grabbing; }
 .canvas-root.still, .canvas-root.still:active { cursor: default; }
 .canvas-root canvas { display: block; width: 100% !important; height: 100% !important; }
@@ -91,6 +91,7 @@ button:focus-visible, [tabindex='0']:focus-visible, input:focus-visible {
 }
 .view > :not(.canvas-root) { position: absolute; pointer-events: none; }
 .view button { pointer-events: auto; }
+.view.steering button, .view.steering .vs { pointer-events: none; }
 .gl-notice {
   inset: 0;
   display: flex;

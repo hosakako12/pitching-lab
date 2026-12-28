@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
-  addToStats, averageJa, battedAt, battingFlight, contactQuality, CORE_RADIUS_M, evaluateSwing, evaluateTake, MEET_RADIUS_M,
-  NO_STATS, PARK, pickRandomBattingPitch, PITCH_MIX, REACH_M, simulateBattedBall, SWING_LEAD_MS, TIMING, timingOf,
-  type HitOutcome,
+  addToStats, approachCue, averageJa, battedAt, battingBreakW, battingFlight, contactQuality, CORE_RADIUS_M, evaluateSwing,
+  evaluateTake, MEET_RADIUS_M, NO_STATS, PARK, pickRandomBattingPitch, PITCH_MIX, REACH_M, readShare, simulateBattedBall,
+  SWING_LEAD_MS, TIMING, timingOf, type HitOutcome, type SwingStyle,
 } from './batting';
-import { TARGET_BOUNDS, throwBullpenPitch } from './bullpen';
+import { sampleZoneBreak, TARGET_BOUNDS, throwBullpenPitch, zoneBreakPath } from './bullpen';
 import { BALL_RADIUS_M, STRIKE_ZONE } from './physics';
 import { PITCH_RECIPES } from './pitchModel';
 
@@ -16,10 +16,15 @@ const HITS: HitOutcome[] = ['single', 'double', 'hr'];
 
 describe('timing', () => {
   it('names the windows, and their edges belong to the better one', () => {
-    expect([0, 24, -24].map(timingOf)).toEqual(['just', 'just', 'just']);
-    expect([-25, 25, -58, 58].map(timingOf)).toEqual(['early', 'late', 'early', 'late']);
-    expect([-59, 59, -92, 92].map(timingOf)).toEqual(['very_early', 'very_late', 'very_early', 'very_late']);
-    expect([-93, 93].map(timingOf)).toEqual(['miss_early', 'miss_late']);
+    expect([0, 34, -34].map(timingOf)).toEqual(['just', 'just', 'just']);
+    expect([-35, 35, -66, 66].map(timingOf)).toEqual(['early', 'late', 'early', 'late']);
+    expect([-67, 67, -100, 100].map(timingOf)).toEqual(['very_early', 'very_late', 'very_early', 'very_late']);
+    expect([-101, 101].map(timingOf)).toEqual(['miss_early', 'miss_late']);
+  });
+
+  it('gives ジャスト two frames of a 60 Hz screen either way, and no more than three', () => {
+    expect(TIMING.just).toBeGreaterThanOrEqual(2000 / 60);
+    expect(TIMING.just).toBeLessThan(3000 / 60);
   });
 
   it('a swing that hits is always tapped before the ball is there', () => {
@@ -42,6 +47,85 @@ describe('timing', () => {
   });
 });
 
+describe('reading the pitch: the ring and the marker', () => {
+  const pitches = PITCH_RECIPES.flatMap(({ id, input }) => [false, true].flatMap((lefty) =>
+    ([[0, 0.78], [0.2, 0.5], [-0.2, 1]] as const).map(([targetX, targetZ]) => {
+      const pitch = throwBullpenPitch({ input: { ...input, lefty }, targetX, targetZ });
+      return { id, path: zoneBreakPath(pitch), flightS: battingFlight(pitch.result.flightTimeMs) };
+    })));
+
+  it('the ring closes on the ball when letting go is dead on time, not when the ball arrives', () => {
+    for (const { flightS } of pitches) {
+      const justMs = flightS * 1000 - SWING_LEAD_MS;
+      expect(approachCue(justMs, flightS)).toMatchObject({ scale: 1, alpha: 1, just: true });
+      // letting go then puts the bat over the plate with the ball
+      expect(timingOf(justMs + SWING_LEAD_MS - flightS * 1000)).toBe('just');
+      let last = Infinity;
+      for (let ms = 0; ms <= justMs; ms += 20) {
+        const { scale } = approachCue(ms, flightS);
+        expect(scale).toBeLessThan(last);
+        last = scale;
+      }
+    }
+  });
+
+  it('is lit exactly while letting go is ジャスト, and gone before the ball arrives', () => {
+    for (const { flightS } of pitches) {
+      for (let ms = 0; ms <= flightS * 1000; ms += 3) {
+        expect(approachCue(ms, flightS).just).toBe(timingOf(ms + SWING_LEAD_MS - flightS * 1000) === 'just');
+      }
+      expect(approachCue(flightS * 1000, flightS).alpha).toBe(0);
+    }
+  });
+
+  it('the marker is on the arrival spot for all of ジャスト, and stays there', () => {
+    for (const { path, flightS } of pitches) {
+      const off = (ms: number) => {
+        const [x, z] = sampleZoneBreak(path, battingBreakW(ms / (flightS * 1000), readShare(flightS)));
+        return Math.hypot(x - path.end[0], z - path.end[1]);
+      };
+      const justMs = flightS * 1000 - SWING_LEAD_MS;
+      for (const ms of [justMs - TIMING.just, justMs, justMs + TIMING.just, flightS * 1000]) expect(off(ms)).toBeLessThan(1e-6);
+      // readable a little ahead of it: a cursor on the marker already has the ball in its sweet spot
+      expect(off(justMs - 50)).toBeLessThan(CORE_RADIUS_M);
+    }
+  });
+
+  it('it still starts at 初動, holds that line first, and never goes back', () => {
+    for (const { path, flightS } of pitches) {
+      const readW = readShare(flightS);
+      expect(sampleZoneBreak(path, battingBreakW(0, readW))).toEqual(path.start);
+      const [x, z] = sampleZoneBreak(path, battingBreakW(readW * 0.3, readW));
+      expect(Math.hypot(x - path.start[0], z - path.start[1])).toBeLessThan(0.15 * path.lengthM + 1e-9);
+      let last = -1;
+      for (let w = 0; w <= readW; w += 0.02) {
+        const b = battingBreakW(w, readW);
+        expect(b).toBeGreaterThan(last);
+        last = b;
+      }
+    }
+  });
+});
+
+describe('強振 and ミート', () => {
+  const at = (dx: number, style: SwingStyle, ms = 0) =>
+    evaluateSwing({ cursor: [BALL[0] - dx, BALL[1]], ballAtSwing: BALL, timingDeltaMs: ms, style });
+  it('ミート reaches a ball that 強振 misses', () => {
+    expect(at(REACH_M + 0.01, 'power').outcome).toBe('whiff');
+    expect(at(REACH_M + 0.01, 'meet').contact).not.toBeNull();
+    expect(at(MEET_RADIUS_M + 0.01, 'power').outcome).toBe('foul');
+    expect(at(MEET_RADIUS_M + 0.01, 'meet').outcome).not.toBe('foul');
+  });
+  it('強振 hits a ball met in the middle harder and farther, and is what a swing is without a choice', () => {
+    expect(at(0, 'power').contact!.exitKmh).toBeGreaterThan(at(0, 'meet').contact!.exitKmh + 10);
+    expect(at(0, 'power').contact!.ball.carryM).toBeGreaterThan(at(0, 'meet').contact!.ball.carryM);
+    expect(at(0, 'power')).toEqual(swing(0, 0, 0));
+  });
+  it('the timing is the same for both', () => {
+    for (const ms of [-101, -50, 0, 34, 101]) expect(at(0, 'meet', ms).timing).toBe(at(0, 'power', ms).timing);
+  });
+});
+
 describe('evaluateSwing', () => {
   it('sends the ball over the wall when it is met in the middle, dead on time', () => {
     const r = swing(0, 0, 0);
@@ -57,7 +141,7 @@ describe('evaluateSwing', () => {
   it('hits hard wherever the ball is in the sweet spot, as long as the timing is right', () => {
     for (let a = 0; a < 12; a++) {
       const t = (a / 12) * 2 * Math.PI;
-      for (const ms of [-24, 0, 24]) {
+      for (const ms of [-TIMING.just, 0, TIMING.just]) {
         const r = swing(0.999 * CORE_RADIUS_M * Math.cos(t), 0.999 * CORE_RADIUS_M * Math.sin(t), ms);
         expect(r.contact!.sweet).toBe(true);
         expect(r.contact!.exitKmh).toBeGreaterThanOrEqual(155);
@@ -93,8 +177,8 @@ describe('evaluateSwing', () => {
     for (const [dx, dz] of [[REACH_M + 0.001, 0], [0, -REACH_M - 0.001], [0.12, 0.12]]) {
       expect(swing(dx, dz, 0)).toMatchObject({ outcome: 'whiff', contact: null, timing: 'just' });
     }
-    for (const ms of [-93, 93, -200, 200]) expect(swing(0, 0, ms).outcome).toBe('whiff');
-    expect(swing(0, 0, 92).contact).not.toBeNull();
+    for (const ms of [-101, 101, -200, 200]) expect(swing(0, 0, ms).outcome).toBe('whiff');
+    expect(swing(0, 0, 100).contact).not.toBeNull();
     expect(swing(0, 0, Number.NaN).outcome).toBe('whiff');
     expect(swing(Number.NaN, 0, 0).outcome).toBe('whiff');
   });
@@ -106,7 +190,7 @@ describe('evaluateSwing', () => {
     expect(spray(40)).toBeGreaterThan(15);
     expect(Math.abs(spray(0))).toBeLessThan(1e-9);
     expect(spray(-40, true)).toBeCloseTo(-spray(-40), 9);
-    for (const ms of [-58, -30, 0, 30, 58]) {
+    for (const ms of [-TIMING.near, -30, 0, 30, TIMING.near]) {
       expect(Math.abs(spray(ms))).toBeLessThan(45);
       expect(swing(0, 0, ms).outcome).not.toBe('foul');
     }
@@ -116,7 +200,7 @@ describe('evaluateSwing', () => {
   });
 
   it('fouls off a ball far off time, or grazed by the edge of the cursor', () => {
-    for (const ms of [-63, -80, 63, 92]) {
+    for (const ms of [-73, -85, 73, 100]) {
       const r = swing(0, 0, ms);
       expect(r.outcome).toBe('foul');
       expect(Math.abs(r.contact!.sprayDeg)).toBeGreaterThan(45);
@@ -137,7 +221,7 @@ describe('evaluateSwing', () => {
       last = q;
     }
     last = 2;
-    for (let ms = 0; ms <= 92; ms += 4) {
+    for (let ms = 0; ms <= TIMING.far; ms += 4) {
       const q = contactQuality(0, ms);
       expect(q).toBeLessThan(last);
       last = q;
@@ -159,8 +243,8 @@ describe('evaluateSwing', () => {
       }
       return hits / n;
     };
-    const sweet = rate(0, 0.03, 24);
-    const poor = rate(0.06, 0.11, 58);
+    const sweet = rate(0, 0.03, TIMING.just);
+    const poor = rate(0.06, 0.11, TIMING.near);
     expect(sweet).toBeGreaterThan(0.55);
     expect(poor).toBeLessThan(0.35);
   });

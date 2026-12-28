@@ -1,4 +1,4 @@
-import { TARGET_BOUNDS } from './bullpen';
+import { TARGET_BOUNDS, ZONE_BREAK_EXP } from './bullpen';
 import { BALL_RADIUS_M, DRAG_K, GRAVITY_MS2, STRIKE_ZONE, Y_PLATE } from './physics';
 import { PITCH_RECIPES, type PitcherInput, type PitchSimulationResult } from './pitchModel';
 import { clamp, SeededRng } from './rng';
@@ -19,10 +19,21 @@ export const CORE_RADIUS_M = 0.042;
 /** Farthest the centre of the ball can be from the cursor and still be touched. */
 export const REACH_M = MEET_RADIUS_M + BALL_RADIUS_M;
 
-/** Timing windows (ms, either side of the arrival). */
-export const TIMING = { just: 24, near: 58, far: 92 } as const;
+/**
+ * 強振 hits with everything through a small cursor; ミート gives up some of the pace of the ball for a wider one.
+ * Shares of the cursor's rings and of the exit speed.
+ */
+export type SwingStyle = 'power' | 'meet';
+export const SWING_STYLES: Readonly<Record<SwingStyle, { labelJa: string; ring: number; core: number; exit: number }>> = {
+  power: { labelJa: '強振', ring: 1, core: 1, exit: 1 },
+  meet: { labelJa: 'ミート', ring: 1.25, core: 1.2, exit: 0.9 },
+};
+const reachOf = (style: SwingStyle) => MEET_RADIUS_M * SWING_STYLES[style].ring + BALL_RADIUS_M;
+
+/** Timing windows (ms, either side of the arrival). ジャスト is two frames of a 60 Hz screen either way. */
+export const TIMING = { just: 34, near: 66, far: 100 } as const;
 /** Beyond this the ball goes foul whatever the contact. */
-const FOUL_MS = 62;
+const FOUL_MS = 72;
 /** Milliseconds from the tap to the bat crossing the plate. Longer than the far window: a tap that hits is always made before the ball arrives. */
 export const SWING_LEAD_MS = 120;
 
@@ -53,6 +64,45 @@ export function timingOf(deltaMs: number): TimingId {
  */
 export const FLIGHT_SLOWDOWN = 1.3;
 export const battingFlight = (flightMs: number) => clamp((flightMs / 1000) * FLIGHT_SLOWDOWN, 0.42, 0.95);
+
+/** Share of a flight (0..1) gone when ジャスト begins: from here on letting go is on time, so the course has to be told. */
+export const readShare = (flightS: number) => clamp(1 - (SWING_LEAD_MS + TIMING.just) / (flightS * 1000), 0.01, 1);
+
+/** The approach ring: how many ball radii wide it starts. */
+const RING_FROM = 2.6;
+export interface ApproachCue {
+  /** radius of the ring, in ball radii: 1 = closed on the ball */
+  scale: number;
+  alpha: number;
+  /** letting go now is ジャスト */
+  just: boolean;
+}
+/**
+ * The ring that closes on the ball marker. It touches it when letting go is dead on time, not when the ball is there:
+ * by then it is too late. It is lit for exactly as long as ジャスト lasts, then fades out for a pitch that is taken.
+ * `ageMs` = since the ball left the hand.
+ */
+export function approachCue(ageMs: number, flightS: number): ApproachCue {
+  const justMs = Math.max(1, flightS * 1000 - SWING_LEAD_MS);
+  const late = ageMs - justMs;
+  const closed = clamp(ageMs / justMs, 0, 1);
+  const just = Math.abs(late) <= TIMING.just;
+  return {
+    scale: RING_FROM + (1 - RING_FROM) * closed,
+    alpha: just ? 1 : late < 0 ? 0.4 + 0.45 * closed : 0.5 * clamp((TIMING.far - late) / (TIMING.far - TIMING.just), 0, 1),
+    just,
+  };
+}
+
+/**
+ * How far along its zone path (初動 -> 終わり, see `sampleZoneBreak`) the ball marker is at bat, at flight progress `w`.
+ * It holds its first line, breaks, and comes to rest on the arrival spot at `readW` (`readShare`), as the moment to let
+ * go begins: the meet cursor is judged against that spot, so it has to be readable by then.
+ */
+export function battingBreakW(w: number, readW: number): number {
+  const q = clamp(w / readW, 0, 1) ** 1.6;
+  return (q * q * (3 - 2 * q)) ** (1 / ZONE_BREAK_EXP);
+}
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The ballpark, as far as a batted ball is concerned
@@ -277,10 +327,12 @@ const EXIT: ReadonlyArray<readonly [number, number]> = [[0, 85], [0.35, 115], [0
 const TIMING_Q: ReadonlyArray<readonly [number, number]> = [[0, 1], [TIMING.just, 0.97], [TIMING.near, 0.62], [TIMING.far, 0.25]];
 
 /** How well the ball was met, 0..1. */
-export function contactQuality(dist: number, deltaMs: number): number {
-  const place = dist <= CORE_RADIUS_M
-    ? 1 - 0.12 * (dist / CORE_RADIUS_M)
-    : 0.88 * clamp((REACH_M - dist) / (REACH_M - CORE_RADIUS_M), 0, 1);
+export function contactQuality(dist: number, deltaMs: number, style: SwingStyle = 'power'): number {
+  const core = CORE_RADIUS_M * SWING_STYLES[style].core;
+  const reach = reachOf(style);
+  const place = dist <= core
+    ? 1 - 0.12 * (dist / core)
+    : 0.88 * clamp((reach - dist) / (reach - core), 0, 1);
   return place * through(TIMING_Q, Math.abs(deltaMs));
 }
 
@@ -319,24 +371,26 @@ export function evaluateSwing(params: {
   timingDeltaMs: number;
   /** the batter stands on the first-base side: pulls to right field */
   batterLefty?: boolean;
+  style?: SwingStyle;
 }): SwingResult {
-  const { cursor, ballAtSwing, timingDeltaMs, batterLefty = false } = params;
+  const { cursor, ballAtSwing, timingDeltaMs, batterLefty = false, style = 'power' } = params;
+  const { ring, core, exit } = SWING_STYLES[style];
   const dx = ballAtSwing[0] - cursor[0];
   const dz = ballAtSwing[1] - cursor[1];
   const dist = Math.hypot(dx, dz);
   const timing = timingOf(timingDeltaMs);
   const base = { timing, timingDeltaMs, missX: dx, missZ: dz };
   // written so that a value that is not a number misses
-  if (!(Math.abs(timingDeltaMs) <= TIMING.far) || !(dist <= REACH_M)) return { ...base, outcome: 'whiff', contact: null };
+  if (!(Math.abs(timingDeltaMs) <= TIMING.far) || !(dist <= reachOf(style))) return { ...base, outcome: 'whiff', contact: null };
 
-  const quality = contactQuality(dist, timingDeltaMs);
-  const exitKmh = through(EXIT, quality);
+  const quality = contactQuality(dist, timingDeltaMs, style);
+  const exitKmh = through(EXIT, quality) * exit;
   const launchDeg = through(LAUNCH, dz);
   const pull = batterLefty ? 1 : -1;
   // early pulls; an inside pitch is pulled a little more, an outside one a little less
   const inside = clamp(ballAtSwing[0] * pull, -0.4, 0.4);
   let pulled = -Math.sign(timingDeltaMs) * through(SPRAY, Math.abs(timingDeltaMs)) + 10 * inside;
-  const foul = Math.abs(timingDeltaMs) > FOUL_MS || dist > MEET_RADIUS_M;
+  const foul = Math.abs(timingDeltaMs) > FOUL_MS || dist > MEET_RADIUS_M * ring;
   if (foul && Math.abs(pulled) < 50) pulled = (pulled < 0 || (pulled === 0 && dx * pull < 0) ? -1 : 1) * (50 + Math.abs(pulled) * 0.3);
   const sprayDeg = pull * pulled + 0; // no negative zero
 
@@ -347,7 +401,7 @@ export function evaluateSwing(params: {
   return {
     ...base,
     outcome,
-    contact: { quality, sweet: dist <= CORE_RADIUS_M, exitKmh, launchDeg, sprayDeg, ball },
+    contact: { quality, sweet: dist <= CORE_RADIUS_M * core, exitKmh, launchDeg, sprayDeg, ball },
   };
 }
 

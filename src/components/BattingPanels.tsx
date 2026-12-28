@@ -1,5 +1,5 @@
 import React from 'react';
-import { averageJa, OUTCOME_JA, TIMING_JA } from '../sim/batting';
+import { averageJa, OUTCOME_JA, SWING_STYLES, TIMING_JA } from '../sim/batting';
 import { findRecipe } from '../sim/bullpen';
 import { usePitchStore, type BattingOutcome, type BattingPitchMode, type BullpenRole } from '../store/usePitchStore';
 import { ArmAngleControl } from './ArmAngleControl';
@@ -121,6 +121,8 @@ export const BattingBar: React.FC = () => {
   const mode = usePitchStore((s) => s.battingPitchMode);
   const courseRandom = usePitchStore((s) => s.battingCourseRandom);
   const setCourseRandom = usePitchStore((s) => s.setBattingCourseRandom);
+  const style = usePitchStore((s) => s.battingStyle);
+  const setStyle = usePitchStore((s) => s.setBattingStyle);
   const seen = usePitchStore((s) => s.battingCount > 0);
   const reset = usePitchStore((s) => s.resetBattingStats);
   const startPitch = usePitchStore((s) => s.startBattingPitch);
@@ -152,6 +154,12 @@ export const BattingBar: React.FC = () => {
           )}
         </p>
         <div className="tools">
+          <button
+            type="button" className="quiet" aria-label={`打ち方: ${SWING_STYLES[style].labelJa}`}
+            onClick={() => setStyle(style === 'power' ? 'meet' : 'power')}
+          >
+            {SWING_STYLES[style].labelJa}
+          </button>
           {mode === 'fixed' && (
             <button
               type="button" className={`quiet ${courseRandom ? '' : 'on'}`} aria-pressed={!courseRandom}

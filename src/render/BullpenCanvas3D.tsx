@@ -1,7 +1,9 @@
 import React, { useEffect, useRef } from 'react';
 import * as THREE from 'three';
 import { stadiumAudio } from '../audio/pitchAudio';
-import { CORE_RADIUS_M, MEET_RADIUS_M } from '../sim/batting';
+import {
+  approachCue, battingBreakW, CORE_RADIUS_M, MEET_RADIUS_M, readShare, SWING_STYLES, type ApproachCue, type SwingStyle,
+} from '../sim/batting';
 import {
   AIM_MODE_COPY, arrivalHeight, insideSign, MAX_THROWS, sampleZoneBreak, TARGET_HOME, WINDUP_MS, zoneBreakPath,
   type BreakPreview, type BullpenThrow, type ZoneBreakPath,
@@ -22,6 +24,7 @@ import {
 } from './bullpenView';
 import { mittRecoil } from './cameraRig';
 import { Hairlines, loadMitt, loop } from './catcherStage';
+import { addSample, dragGain, liftSpot, type DragSample } from './dragAim';
 import { FieldersRig, type FieldersFrame } from './fieldersRig';
 import { GlNotice } from './GlNotice';
 import { useGlStage } from './glStage';
@@ -53,6 +56,8 @@ const LABEL_FONT_PX = 12;
 const CURSOR_PX = 11;
 /** A finger that moves less than this (CSS px) taps; more, it drags the cursor along from where it was. */
 const TAP_PX = 6;
+/** Longest a lift is dated back for reaching the page late (ms). */
+const MAX_HELD_BACK_MS = 50;
 /** The glove waits this far behind the front of the plate (m), see-through until the ball is in it. */
 const MITT_BACK_M = 0.14;
 const MITT_CLEAR = 0.3;
@@ -414,12 +419,20 @@ class MeetCursor {
   }
 
   /** `last` = the pitch to look back on, or null; `spot` = where a fixed course goes, or null. */
-  update(cursor: readonly [number, number], held: boolean, last: BattingOutcome | null, fresh: boolean, spot: readonly [number, number] | null) {
+  update(
+    cursor: readonly [number, number], held: boolean, style: SwingStyle,
+    last: BattingOutcome | null, fresh: boolean, spot: readonly [number, number] | null,
+  ) {
     const z = -Y_PLATE;
+    const { ring, core } = SWING_STYLES[style];
+    this.glass.scale.setScalar(ring);
+    this.outer.mesh.scale.setScalar(ring);
+    this.core.mesh.scale.setScalar(core);
     this.live.position.set(cursor[0], cursor[1], z);
     // right after a swing only the place it was made at counts
     this.live.visible = !(fresh && last?.swing);
-    this.outer.mat.color.set(held ? '#ffd25e' : '#ffffff');
+    // held: a brighter glass. Gold is kept for the one moment to let go
+    this.glass.material.opacity = held ? 0.18 : 0.1;
     this.spot.mesh.visible = !!spot;
     if (spot) this.spot.mesh.position.set(spot[0], spot[1], z);
     if (last === this.last) return;
@@ -434,6 +447,8 @@ class MeetCursor {
     this.ball.mat.color.set(result.pitchColor);
     if (!swing) return;
     this.ghost.position.set(swing.cursor[0], swing.cursor[1], z);
+    this.ghostOuter.mesh.scale.setScalar(SWING_STYLES[swing.style].ring);
+    this.ghostCore.mesh.scale.setScalar(SWING_STYLES[swing.style].core);
     this.link.set([new THREE.Vector3(swing.cursor[0], swing.cursor[1], z), new THREE.Vector3(arrivalX, arrivalZ, z)]);
   }
 
@@ -447,6 +462,8 @@ class MeetCursor {
 }
 
 const ZONE_TRAIL_N = 28;
+/** The ball marker and its ring while letting go is ジャスト. */
+const JUST_COLOR = '#ffd25e';
 
 /**
  * ProSpi A-style in-flight strike-zone break indicator: shows where a pitch starts (初動), traces its real aerodynamic
@@ -476,7 +493,7 @@ class ZoneBreakTracker {
     new THREE.CircleGeometry(0.006, 16),
     new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.95, depthTest: false, depthWrite: false }),
   );
-  private readonly approachRing = new Hairlines(1.4, '#ffffff', false);
+  private readonly approachRing = new Hairlines(2, '#ffffff', false);
 
   constructor() {
     this.originRing.set(loop(ringPoints(BALL_RADIUS_M * 0.42, 24)));
@@ -526,22 +543,23 @@ class ZoneBreakTracker {
   }
 
   /**
-   * Renders the strike-zone movement at progress `w` (0 = release / 初動 .. 1 = plate / 終わり).
-   * `plateM` = metres per CSS px on the plate plane.
+   * Renders the strike-zone movement at progress `w` of its path (0 = 初動 .. 1 = 終わり); `flown` = share of the flight.
+   * `plateM` = metres per CSS px on the plate plane; `approach` = the ring that tells when to let go, at bat only.
    */
   update(opts: {
     path: ZoneBreakPath;
     w: number;
+    flown: number;
     plateM: number;
     color: string;
     trailAlpha: number;
     showBall: boolean;
-    showApproach: boolean;
+    approach: ApproachCue | null;
   }) {
-    const { path, w, plateM, color, trailAlpha, showBall, showApproach } = opts;
+    const { path, w, flown, plateM, color, trailAlpha, showBall, approach } = opts;
     const z = -Y_PLATE;
     const clampedW = THREE.MathUtils.clamp(w, 0, 1);
-    const fadeIn = showBall ? s(clampedW, 0, 0.07) : 1;
+    const fadeIn = showBall ? s(flown, 0, 0.07) : 1;
     this.group.visible = true;
 
     const showOrigin = path.lengthM > 0.025;
@@ -595,20 +613,21 @@ class ZoneBreakTracker {
     this.ballGroup.visible = showBall;
     if (showBall) {
       this.ballGroup.position.set(head[0], head[1], z);
-      this.ballRing.mat.color.set(color);
+      const lit = approach?.just ? JUST_COLOR : color;
+      this.ballRing.mat.color.set(lit);
       this.ballRing.alpha(0.95 * fadeIn);
-      this.ballFill.material.color.set(color);
-      this.ballFill.material.opacity = 0.24 * fadeIn;
+      this.ballFill.material.color.set(lit);
+      this.ballFill.material.opacity = (approach?.just ? 0.6 : 0.24) * fadeIn;
       this.ballDot.material.color.set(color);
       this.ballDot.material.opacity = 0.95 * fadeIn;
     }
 
-    this.approachRing.mesh.visible = showBall && showApproach;
-    if (this.approachRing.mesh.visible) {
-      const r = BALL_RADIUS_M * THREE.MathUtils.lerp(2.15, 1.0, clampedW);
+    this.approachRing.mesh.visible = showBall && !!approach;
+    if (approach && showBall) {
       this.approachRing.mesh.position.set(head[0], head[1], z);
-      this.approachRing.mesh.scale.setScalar(r);
-      this.approachRing.alpha(THREE.MathUtils.lerp(0.38, 0.9, clampedW) * fadeIn);
+      this.approachRing.mesh.scale.setScalar(BALL_RADIUS_M * approach.scale);
+      this.approachRing.mat.color.set(approach.just ? JUST_COLOR : '#ffffff');
+      this.approachRing.alpha(approach.alpha * fadeIn);
     }
   }
 
@@ -839,9 +858,9 @@ export const BullpenCanvas3D: React.FC = () => {
     const front = new THREE.Plane(new THREE.Vector3(0, 0, 1), Y_PLATE);
     const hit = new THREE.Vector3();
     const ndc = new THREE.Vector2();
-    const cast = (e: { clientX: number; clientY: number }): [number, number] | null => {
+    const cast = (x: number, y: number): [number, number] | null => {
       const b = el.getBoundingClientRect();
-      ray.setFromCamera(ndc.set(((e.clientX - b.left) / b.width) * 2 - 1, 1 - ((e.clientY - b.top) / b.height) * 2), lens);
+      ray.setFromCamera(ndc.set(((x - b.left) / b.width) * 2 - 1, 1 - ((y - b.top) / b.height) * 2), lens);
       return ray.ray.intersectPlane(front, hit) ? [hit.x, hit.y] : null;
     };
     /** The glove on the mound's side, the meet cursor at bat. */
@@ -859,42 +878,61 @@ export const BullpenCanvas3D: React.FC = () => {
      * At bat (ProSpi A style): pressing and dragging anywhere steers the meet cursor smoothly without obscuring the
      * zone, and lifting the finger while a pitch is in flight swings right where the cursor sits. Holding past arrival
      * takes the pitch.
+     * The cursor goes step by step with the finger, never from where the drag began: it answers at once when the finger
+     * turns back at the edge of the reach, and does not jump when it was put somewhere else meanwhile.
      */
-    let drag: { id: number; x: number; y: number; from: [number, number]; at: [number, number]; moved: boolean } | null = null;
+    let drag: { id: number; x0: number; y0: number; x: number; y: number; moved: boolean; since: number; samples: DragSample[] } | null = null;
     const down = (e: PointerEvent) => {
-      if (drag || e.button !== 0 || !e.isPrimary) return;
-      const p = cast(e);
-      if (!p) return;
-      drag = { id: e.pointerId, x: e.clientX, y: e.clientY, from: aimedAt(), at: p, moved: false };
+      if (e.button !== 0 || !e.isPrimary) return;
+      const { clientX: x, clientY: y } = e;
+      drag = {
+        id: e.pointerId, x0: x, y0: y, x, y, moved: false, since: bullpenClock(), samples: [{ t: e.timeStamp, x, y, at: aimedAt() }],
+      };
       el.setPointerCapture(e.pointerId);
     };
     const move = (e: PointerEvent) => {
       if (drag?.id !== e.pointerId) return;
-      const bat = usePitchStore.getState().bullpenRole === 'bat';
-      drag.moved ||= bat || Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > TAP_PX;
-      const p = drag.moved && cast(e);
-      if (p) aim(drag.from[0] + p[0] - drag.at[0], drag.from[1] + p[1] - drag.at[1]);
+      const st = usePitchStore.getState();
+      const bat = st.bullpenRole === 'bat';
+      const over = bat && st.bullpenPhase === 'result';
+      const { clientX: x, clientY: y } = e;
+      const { x: fromX, y: fromY } = drag;
+      drag.x = x;
+      drag.y = y;
+      drag.moved ||= (bat && !over) || Math.hypot(x - drag.x0, y - drag.y0) > TAP_PX;
+      // the finger that took the pitch, still down, does not aim at the next one; a new drag does, and ends the replay
+      if (!drag.moved || (over && (drag.since <= st.battingResultAt || !st.battingReaim()))) return;
+      const p = cast(x, y);
+      const q = cast(fromX, fromY);
+      if (!p || !q) return;
+      const k = dragGain(e.pointerType, bat);
+      const [cx, cz] = aimedAt();
+      aim(cx + (p[0] - q[0]) * k, cz + (p[1] - q[1]) * k);
+      addSample(drag.samples, { t: e.timeStamp, x, y, at: aimedAt() });
     };
     const up = (e: PointerEvent) => {
       if (drag?.id !== e.pointerId) return;
       const st = usePitchStore.getState();
       if (st.bullpenRole === 'bat') {
-        if (drag.moved) {
-          const p = cast(e);
-          if (p) aim(drag.from[0] + p[0] - drag.at[0], drag.from[1] + p[1] - drag.at[1]);
-        }
+        // the point of the lift itself is not aimed at: a thumb rolls off the glass
+        // (nor is anything undone if the cursor has been put elsewhere since the finger last moved it)
+        const at = drag.samples.at(-1)?.at.every((v, i) => v === st.battingCursor[i]) ? liftSpot(drag.samples, e.timeStamp) : null;
         drag = null;
-        if (st.bullpenPhase === 'flight' && !st.battingSwing) st.triggerBattingSwing();
+        if (st.bullpenPhase !== 'flight' || st.battingSwing) return;
+        if (at) aim(...at);
+        // a frame that takes long holds the event back: the swing counts from when the finger really left
+        const heldBack = THREE.MathUtils.clamp(performance.now() - e.timeStamp, 0, MAX_HELD_BACK_MS);
+        st.triggerBattingSwing(bullpenClock() - heldBack);
         return;
       }
-      const p = !drag.moved && cast(e);
+      const p = !drag.moved && cast(e.clientX, e.clientY);
       if (p) aim(...p);
       drag = null;
     };
     const cancel = (e: PointerEvent) => {
       if (drag?.id === e.pointerId) drag = null;
     };
-    // at bat two quick taps are two places to be, not a way home
+    // with a mouse only: two quick taps of a finger are two places to be, not a way home
     const home = () => {
       if (usePitchStore.getState().bullpenRole === 'pitch') aim(...TARGET_HOME);
     };
@@ -902,6 +940,7 @@ export const BullpenCanvas3D: React.FC = () => {
       const d = KEYS[e.key];
       if (!d) return;
       e.preventDefault();
+      if (!usePitchStore.getState().battingReaim()) return;
       const [x, z] = aimedAt();
       const k = e.shiftKey ? 0.1 : 0.02;
       aim(x + d[0] * k, z + d[1] * k);
@@ -910,6 +949,12 @@ export const BullpenCanvas3D: React.FC = () => {
     const unlock = () => {
       if (usePitchStore.getState().soundEnabled) stadiumAudio.unlock();
     };
+    // a thumb held on the view is steering: no loupe, no menu, no double-tap zoom, no click made up from the touch
+    const mine = (e: Event) => {
+      if (e.cancelable) e.preventDefault();
+    };
+    el.addEventListener('touchstart', mine, { passive: false });
+    el.addEventListener('contextmenu', mine);
     el.addEventListener('pointerdown', down);
     el.addEventListener('pointermove', move);
     el.addEventListener('pointerup', up);
@@ -1092,6 +1137,8 @@ export const BullpenCanvas3D: React.FC = () => {
         } else if (phaseNow === 'aim' && lastPhase !== null && pitcherU > 0) {
           rig.crossfade(calm ? 0.15 : 0.7);
         }
+        // the replay may have been cut short: the ball that was hit goes with it
+        if (bat && phaseNow === 'aim') live = null;
         lastPhase = phaseNow;
       }
       if (phaseNow === 'delivery') pitcherU = THREE.MathUtils.clamp((clock - st.bullpenWindupAt) / WINDUP_MS, 0, 1);
@@ -1304,7 +1351,7 @@ export const BullpenCanvas3D: React.FC = () => {
       // --- at bat: the meet cursor, and the pitch and the swing to look back on once it is over
       if (bat) {
         const last = phaseNow === 'aim' || phaseNow === 'result' ? st.battingLast : null;
-        meet.update(st.battingCursor, !!drag, last, phaseNow === 'result', secret ? null : [st.targetX, st.targetZ]);
+        meet.update(st.battingCursor, !!drag, st.battingStyle, last, phaseNow === 'result', secret ? null : [st.targetX, st.targetZ]);
         const m = pitchTrail.mesh;
         m.visible = !!batFor && (phaseNow === 'flight' || !!last);
         if (batFor) {
@@ -1335,14 +1382,16 @@ export const BullpenCanvas3D: React.FC = () => {
         const liveTrack = !!live && flying;
         zoneTracker.update({
           path: zonePath,
-          w: liveTrack ? w : 1,
+          // at bat it is on the arrival spot when it is time to let go; on the mound it keeps the pace of the ball
+          w: !liveTrack ? 1 : bat ? battingBreakW(w, readShare(dur)) : w,
+          flown: w,
           plateM,
           // keep batting in-flight indicator bright white so ランダム never leaks the pitch type before swing
           color: bat && liveTrack ? '#ffffff' : trackPitch.result.pitchColor,
           trailAlpha: liveTrack ? (bat ? 0.85 : 0.82) : 0.58,
           showBall: liveTrack,
-          // approach ring only in 打つ mode (never in 投げる mode)
-          showApproach: bat && liveTrack,
+          // approach ring only in 打つ mode (never in 投げる mode); after a swing it stays as it was when the finger left
+          approach: bat && liveTrack ? approachCue((swing ? swing.at : clock) - st.bullpenLaunchAt, dur) : null,
         });
       } else zoneTracker.hide();
 
@@ -1423,6 +1472,8 @@ export const BullpenCanvas3D: React.FC = () => {
       disposed = true;
       cancelAnimationFrame(raf);
       ro.disconnect();
+      el.removeEventListener('touchstart', mine);
+      el.removeEventListener('contextmenu', mine);
       el.removeEventListener('pointerdown', down);
       el.removeEventListener('pointermove', move);
       el.removeEventListener('pointerup', up);

@@ -37,6 +37,8 @@ export default function App() {
   const bullpen = s.cameraView === 'bullpen';
   const bat = bullpen && s.bullpenRole === 'bat';
   const random = bat && s.battingPitchMode === 'random';
+  // a thumb steering the meet cursor must not land on a switch that calls the pitch off
+  const steering = bat && (s.bullpenPhase === 'delivery' || s.bullpenPhase === 'flight');
   const go = (view: CameraView) => {
     s.setCameraView(view);
     if (view === 'release') s.setReleasePlaying(true);
@@ -93,7 +95,7 @@ export default function App() {
           if (bullpen && e.detail > 0 && e.target instanceof Element) e.target.closest<HTMLElement>('button')?.blur();
         }}
       >
-        <section className="view">
+        <section className={steering ? 'view steering' : 'view'}>
           {release ? <ReleaseLabCanvas3D /> : bullpen ? <BullpenCanvas3D /> : <TrajectoryCanvas3D />}
 
           <header className="top">
