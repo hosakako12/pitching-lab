@@ -324,6 +324,27 @@ describe('Release choreography (skinned hand IK)', () => {
     expect(bad).toEqual([]);
   });
 
+  it('breaking balls release realistically: tucked ring on sliders, horizontal sweeper, tight OK-ring & pronation on changeup', () => {
+    const byId = (id: string) => clips.find((c) => c.id === id)!.clip;
+    for (const id of ['cutter', 'gyroSlider'] as const) {
+      const clip = byId(id);
+      for (const t of [0, 1, 2, 4]) {
+        const ring = clip.sample(t, clip.createPose()).joints.ring;
+        expect(ring[0], `${id} ring MCP@${t}`).toBeGreaterThan(-5);
+        expect(ring[3], `${id} ring spread@${t}`).toBeLessThan(12);
+      }
+    }
+    const sweeper = byId('sweeper');
+    expect(sweeper.sample(0, sweeper.createPose()).supinationDeg).toBeLessThan(85);
+    expect(sweeper.sample(0, sweeper.createPose()).supinationDeg).toBeGreaterThan(68);
+
+    const changeup = byId('changeup');
+    const p0 = changeup.sample(0, changeup.createPose());
+    const tipDistMm = fingerJoints('thumb', p0.joints.thumb)[3].distanceTo(fingerJoints('index', p0.joints.index)[3]) * 1000;
+    expect(tipDistMm).toBeLessThan(18);
+    expect(changeup.sample(4, changeup.createPose()).supinationDeg).toBeLessThan(-30);
+  });
+
   it('ball and joints move continuously through 0 ms and the spin axis is preserved', () => {
     for (const { id, clip } of clips) {
       const a = clip.sample(-0.02, clip.createPose());

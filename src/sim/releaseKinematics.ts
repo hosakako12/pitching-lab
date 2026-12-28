@@ -347,11 +347,17 @@ const smooth = (a: number, b: number, x: number) => {
 };
 /**
  * How much of a topspin release this pitch is (0 = fastball ... 1 = curveball), from the twist of the hand.
- * A fastball is ripped down behind the ball; a curveball is pulled down over its top and far side.
+ * A fastball is ripped down behind the ball, a slider/sweeper cuts around its outer side, and a curveball pulls
+ * down over its top and far side.
  */
-export const topspinShare = (psi: number) => smooth(75, 132, psi);
-/** Forearm rotation at release (deg): up to the side-cut in proportion, then on into the karate-chop of the curveball. */
-export const releaseSupination = (psi: number) => clamp(psi * 0.58, -32, 76) + 36 * topspinShare(psi);
+export const topspinShare = (psi: number) => smooth(96, 129, psi);
+/** Side-cut share (cutter / gyro slider / sweeper): peaks around the outer-edge slice before turning over the top. */
+export const sideCutShare = (psi: number) => smooth(42, 88, psi) * (1 - topspinShare(psi));
+/** Pronated release share (changeup / sinker / splitter): turning the thumb down and palm out through release. */
+export const pronationShare = (psi: number) => smooth(0, -24, psi);
+/** Forearm rotation at release (deg): pronated fade, side-cut slice, and full karate-chop over a curveball. */
+export const releaseSupination = (psi: number) =>
+  (psi < 0 ? clamp(psi * 0.85, -34, 0) : clamp(psi * 0.54, 0, 74)) + 37 * topspinShare(psi);
 /** Arm angles at release (deg): [fastball, curveball]. The curveball's wrist has come over the top of the ball. */
 export const RELEASE_FLEX = [-18, 10] as const;
 export const RELEASE_FOREARM = [6, 18] as const;
