@@ -4,7 +4,8 @@ import { INPUT_LIMITS, PITCH_RECIPES, simulateBreakingPitch, type GripStyleId, t
 import { PROFILE_LIMITS } from '../sim/sanitize';
 import { SWING_LEAD_MS } from '../sim/batting';
 import {
-  BATTED_MAX_MS, BATTING_FIRST_MS, BATTING_GUARD_MS, BATTING_HOLD_MS, BATTING_NEXT_MS, BATTING_RESUME_MS, battedShowMs,
+  BATTED_MAX_MS, BATTED_PACE, BATTING_FIRST_MS, BATTING_GUARD_MS, BATTING_HOLD_MS, BATTING_NEXT_MS, BATTING_RESUME_MS, battedRevealMs,
+  battedShowMs,
   cancelAutoPitchTimer, cancelBullpenTimer, RESULT_HOLD_MS, selectAtBatLive, selectBaseResult, selectBreakPreview, selectCourseSecret,
   selectGhostPreview, selectRecipeDelta, usePitchStore,
 } from './usePitchStore';
@@ -301,8 +302,10 @@ describe('batting practice', () => {
     vi.advanceTimersByTime(get().battingArriveAt + ms - SWING_LEAD_MS - Date.now());
     get().triggerBattingSwing();
   };
+  /** Waits for the pitch to be told: at the mitt, or once a ball that was hit has been played out. */
   const toResult = () => {
     vi.advanceTimersByTime(1000);
+    if (get().bullpenPhase === 'play') vi.advanceTimersByTime(battedRevealMs(get().battingSwing!.result));
     expect(get().bullpenPhase).toBe('result');
   };
 
@@ -367,21 +370,154 @@ describe('batting practice', () => {
     }
   });
 
-  it('a swing on the ball and on time is a home run, told when the bat meets it', () => {
+  it('a swing on the ball and on time is a home run, told only once it is over the fence', () => {
     toFlight(3);
     hit();
     expect(get().bullpenPhase).toBe('flight');
     expect(get().battingLast).toBeNull();
     vi.advanceTimersByTime(SWING_LEAD_MS + 2);
+    // the crack of the bat, and the ball in play: nothing told, nothing counted
+    expect(get().bullpenPhase).toBe('play');
+    expect(get().battingLast).toBeNull();
+    expect(get().battingStats).toEqual({ ab: 0, hits: 0, hrs: 0, whiffs: 0, takes: 0 });
+    const { result } = get().battingSwing!;
+    expect(result).toMatchObject({ outcome: 'hr', timing: 'just' });
+    const reveal = battedRevealMs(result);
+    expect(reveal).toBeGreaterThan(500);
+    expect(reveal).toBeLessThan(battedShowMs(result));
+    // (the bat met it 2 ms ago)
+    vi.advanceTimersByTime(reveal - 2 - 5);
+    expect(get().bullpenPhase).toBe('play');
+    expect(get().battingLast).toBeNull();
+    vi.advanceTimersByTime(10);
     expect(get().bullpenPhase).toBe('result');
     const last = get().battingLast!;
-    expect(last.result).toMatchObject({ outcome: 'hr', timing: 'just' });
+    expect(last.result).toBe(result);
     expect(Math.abs(last.result.timingDeltaMs!)).toBeLessThan(2);
     expect(get().battingStats).toMatchObject({ ab: 1, hits: 1, hrs: 1 });
     // followed to the stands, then the next one can come by itself no more: the player asks for it
     vi.advanceTimersByTime(BATTING_HOLD_MS + BATTED_MAX_MS + 10);
     expect(get().bullpenPhase).toBe('aim');
     expect(get().battingLast).toBe(last);
+  });
+
+  it('a ball in play is told when the play decides itself, then held, then the rest of the play is seen out', () => {
+    const seen = new Set<string>();
+    // all over the reach of the bat and of the timing: grounders, flies, hits and fouls
+    for (const [ms, dz] of [[0, 0], [-45, 0], [10, -0.08], [25, -0.05], [-20, 0.06], [55, 0], [-60, 0], [0, 0.1], [30, 0.03]]) {
+      toFlight(3);
+      hit(ms, dz);
+      const swing = get().battingSwing!;
+      vi.advanceTimersByTime(Math.max(get().battingArriveAt, swing.contactAt) - Date.now() + 1);
+      if (!swing.result.contact) {
+        // a miss is told at once at the mitt
+        expect(get().bullpenPhase).toBe('result');
+        get().bullpenReady();
+        continue;
+      }
+      const { outcome } = swing.result;
+      seen.add(outcome);
+      // the ball goes into play when it meets the bat
+      const contactAt = get().battingArriveAt;
+      const stats = get().battingStats;
+      expect(get()).toMatchObject({ bullpenPhase: 'play', battingLast: null });
+      // nothing over the view while it is in play, and nothing the thumb does cuts it short
+      expect(selectAtBatLive(get())).toBe(false);
+      expect(get().battingReaim()).toBe(false);
+      get().battingAction();
+      get().triggerPracticeSwing();
+      get().startBattingPitch(9);
+      get().setTarget(0.2, 0.5);
+      expect(get()).toMatchObject({ bullpenPhase: 'play', battingPracticeSwing: null, battingStats: stats });
+      const reveal = battedRevealMs(swing.result);
+      const show = battedShowMs(swing.result);
+      expect(reveal, outcome).toBeGreaterThan(0);
+      expect(reveal, outcome).toBeLessThanOrEqual(show);
+      // (the fake clock keeps whole milliseconds: a few either way)
+      vi.advanceTimersByTime(Math.max(0, Math.floor(contactAt + reveal) - Date.now() - 5));
+      expect(get().bullpenPhase, outcome).toBe('play');
+      vi.advanceTimersByTime(10);
+      expect(get().bullpenPhase, outcome).toBe('result');
+      expect(get().battingLast!.result).toBe(swing.result);
+      expect(get().battingStats.ab).toBe(stats.ab + (outcome === 'foul' ? 0 : 1));
+      // held for the whole hold, and the play is never cut off before it is over
+      const readyAt = contactAt + BATTING_HOLD_MS + Math.max(reveal, show);
+      vi.advanceTimersByTime(Math.floor(readyAt) - Date.now() - 5);
+      expect(get().bullpenPhase, outcome).toBe('result');
+      vi.advanceTimersByTime(10);
+      expect(get().bullpenPhase, outcome).toBe('aim');
+    }
+    expect(seen.size).toBeGreaterThanOrEqual(3);
+  });
+
+  it('a miss, or a pitch taken (strike or ball), never goes into play: it is told at once at the mitt', () => {
+    const seen = new Set<string>();
+    for (let seed = 1; seed <= 30; seed++) {
+      toFlight(seed);
+      const swung = seed % 3 === 0;
+      if (swung) get().triggerBattingSwing(); // as soon as it leaves the hand: a whiff
+      const over = swung ? Math.max(get().battingArriveAt, get().battingSwing!.contactAt) : get().battingArriveAt;
+      vi.advanceTimersByTime(Math.floor(over) - Date.now() - 1);
+      expect(get().bullpenPhase).toBe('flight');
+      expect(get().battingLast).toBeNull();
+      vi.advanceTimersByTime(3);
+      expect(get().bullpenPhase).toBe('result');
+      const { outcome } = get().battingLast!.result;
+      seen.add(outcome);
+      expect(['whiff', 'called_strike', 'ball']).toContain(outcome);
+      // held for the hold alone: there is no play to see out
+      vi.advanceTimersByTime(BATTING_HOLD_MS + 5);
+      expect(get().bullpenPhase).toBe('aim');
+    }
+    expect(seen).toEqual(new Set(['whiff', 'called_strike', 'ball']));
+    expect(get().battingStats.whiffs + get().battingStats.takes).toBe(30);
+  });
+
+  it('a ball in play is called off cleanly with the side or the view: no result, nothing counted, no timer left', () => {
+    for (const leave of [() => get().setBullpenRole('pitch'), () => get().setCameraView('release'), () => get().enterBullpen('pitch')]) {
+      get().enterBullpen('bat');
+      get().setBattingAutoPitch(false);
+      toFlight(3);
+      hit();
+      vi.advanceTimersByTime(SWING_LEAD_MS + 2);
+      expect(get().bullpenPhase).toBe('play');
+      leave();
+      vi.advanceTimersByTime(BATTING_HOLD_MS + BATTED_MAX_MS + 10);
+      expect(get()).toMatchObject({ bullpenPhase: 'aim', battingLast: null });
+      expect(get().battingStats).toEqual({ ab: 0, hits: 0, hrs: 0, whiffs: 0, takes: 0 });
+    }
+  });
+
+  it('resetting the record while a ball is in play counts it as the first of the new session', () => {
+    toFlight(3);
+    hit();
+    vi.advanceTimersByTime(SWING_LEAD_MS + 2);
+    expect(get().bullpenPhase).toBe('play');
+    get().resetBattingStats();
+    expect(get().battingCount).toBe(1);
+    vi.advanceTimersByTime(battedRevealMs(get().battingSwing!.result));
+    expect(get()).toMatchObject({ bullpenPhase: 'result', battingStats: { ab: 1, hrs: 1 } });
+  });
+
+  it('keeps the course of a pitch that was hit secret while it is in play', () => {
+    toFlight(3);
+    get().setBattingCourseRandom(false);
+    hit();
+    vi.advanceTimersByTime(SWING_LEAD_MS + 2);
+    expect(get().bullpenPhase).toBe('play');
+    expect(selectCourseSecret(get())).toBe(true);
+  });
+
+  it('battedRevealMs keeps the pace of the batted ball, and is 0 without one', () => {
+    toFlight(3);
+    hit();
+    const { result } = get().battingSwing!;
+    expect(battedRevealMs(result) * BATTED_PACE).toBeLessThanOrEqual(battedShowMs(result) * BATTED_PACE + 1e-6);
+    toResult();
+    get().bullpenReady();
+    toFlight(3);
+    get().triggerBattingSwing(); // as soon as it leaves the hand: a miss
+    expect(battedRevealMs(get().battingSwing!.result)).toBe(0);
   });
 
   it('judges the timing by the clock and the height by the cursor', () => {
@@ -520,6 +656,11 @@ describe('batting practice', () => {
     expect(get().battingSwing).not.toBeNull();
     expect(get().battingPracticeSwing).toBeNull();
 
+    // while the ball that was hit is in play, practice swing is blocked
+    vi.advanceTimersToNextTimer();
+    expect(get().bullpenPhase).toBe('play');
+    get().triggerPracticeSwing();
+    expect(get().battingPracticeSwing).toBeNull();
     // during fresh result guard window, practice swing is blocked; after guard window it works again
     vi.advanceTimersToNextTimer();
     expect(get().bullpenPhase).toBe('result');
@@ -651,10 +792,12 @@ describe('batting practice', () => {
     vi.advanceTimersByTime(at + 45 - Date.now());
     get().triggerBattingSwing(at);
     expect(get().battingSwing).toMatchObject({ at, result: { timing: 'just', timingDeltaMs: 0 } });
-    // and still told when the bat meets the ball
+    // and still in play when the bat meets the ball, told once it is over the fence
     vi.advanceTimersByTime(SWING_LEAD_MS - 45 - 2);
     expect(get().bullpenPhase).toBe('flight');
     vi.advanceTimersByTime(4);
+    expect(get()).toMatchObject({ bullpenPhase: 'play', battingLast: null });
+    vi.advanceTimersByTime(battedRevealMs(get().battingSwing!.result));
     expect(get().battingLast!.result.outcome).toBe('hr');
   });
 
@@ -766,8 +909,12 @@ describe('ProSpi A rhythm at bat: the pitcher throws by himself', () => {
     vi.advanceTimersByTime(get().battingArriveAt - SWING_LEAD_MS - Date.now());
     get().triggerBattingSwing();
     vi.advanceTimersByTime(SWING_LEAD_MS + 1);
+    // in play: the pitcher waits for the play, and does not throw meanwhile
+    expect(get()).toMatchObject({ bullpenPhase: 'play', battingAutoAt: 0 });
+    const { result } = get().battingSwing!;
+    vi.advanceTimersByTime(battedRevealMs(result));
     expect(get().bullpenPhase).toBe('result');
-    vi.advanceTimersByTime(BATTING_HOLD_MS + battedShowMs(get().battingLast!.result) + BATTING_NEXT_MS);
+    vi.advanceTimersByTime(BATTING_HOLD_MS + battedShowMs(result) - battedRevealMs(result) + BATTING_NEXT_MS);
     expect(get()).toMatchObject({ bullpenPhase: 'delivery', battingCount: 1 });
   });
 

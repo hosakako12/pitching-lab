@@ -954,7 +954,8 @@ export const BullpenCanvas3D: React.FC = () => {
       if (drag?.id !== e.pointerId) return;
       const st = usePitchStore.getState();
       const bat = st.bullpenRole === 'bat';
-      const over = bat && st.bullpenPhase === 'result';
+      // (a ball still in play is watched out: the finger aims at nothing until it is told)
+      const over = bat && (st.bullpenPhase === 'result' || st.bullpenPhase === 'play');
       const { clientX: x, clientY: y } = e;
       const { x: fromX, y: fromY } = drag;
       drag.x = x;
@@ -988,7 +989,7 @@ export const BullpenCanvas3D: React.FC = () => {
           return;
         }
         // lifting a finger that was held down to take the pitch is not a practice swing
-        if (st.bullpenPhase === 'result') {
+        if (st.bullpenPhase === 'result' || st.bullpenPhase === 'play') {
           if (started <= st.battingResultAt || !st.battingReaim()) return;
           st.triggerPracticeSwing();
           return;
@@ -1276,7 +1277,7 @@ export const BullpenCanvas3D: React.FC = () => {
         lastPhase = phaseNow;
       }
       if (phaseNow === 'delivery') pitcherU = THREE.MathUtils.clamp((clock - st.bullpenWindupAt) / WINDUP_MS, 0, 1);
-      else if (phaseNow === 'flight' || phaseNow === 'result') {
+      else if (phaseNow === 'flight' || phaseNow === 'play' || phaseNow === 'result') {
         pitcherU = Math.min(DELIVERY.finish, 1 + (clock - st.bullpenLaunchAt) / WINDUP_MS);
       } else pitcherU = 0;
       // the pitcher throws what the delivery locked; after the release, the pitch that left his hand. He finishes that
@@ -1512,9 +1513,9 @@ export const BullpenCanvas3D: React.FC = () => {
         const last = phaseNow === 'aim' || phaseNow === 'result' ? st.battingLast : null;
         meet.update(st.battingCursor, !!drag, st.battingStyle, last, phaseNow === 'result', secret ? null : [st.targetX, st.targetZ]);
         const m = pitchTrail.mesh;
-        m.visible = !!batFor && (phaseNow === 'flight' || !!last);
+        m.visible = !!batFor && (phaseNow === 'flight' || phaseNow === 'play' || !!last);
         if (batFor) {
-          // in the air its colour would give the pitch away
+          // in the air, and while the ball that was hit is in play, its colour would give the pitch away
           m.material.uniforms.uC.value.set(last ? batFor.result.pitchColor : '#ffffff');
           m.material.uniforms.uA.value = last ? 1.3 : 0.35;
           m.material.uniforms.uHead.value = live ? w : 1;
@@ -1540,7 +1541,7 @@ export const BullpenCanvas3D: React.FC = () => {
       // --- ProSpi A strike-zone break indicator (初動 → 終わり): live in flight in both modes, kept for review at bat
       const batLast = bat && (phaseNow === 'aim' || phaseNow === 'result') ? st.battingLast : null;
       const trackPitch = bat
-        ? phaseNow === 'flight' ? batFor : batLast?.pitch ?? null
+        ? phaseNow === 'flight' || phaseNow === 'play' ? batFor : batLast?.pitch ?? null
         : live && flying ? live : null;
       if (trackPitch !== zonePathFor) {
         zonePathFor = trackPitch;
@@ -1555,7 +1556,8 @@ export const BullpenCanvas3D: React.FC = () => {
           flown: w,
           plateM,
           // keep batting in-flight indicator bright white so ランダム never leaks the pitch type before swing
-          color: bat && liveTrack ? '#ffffff' : trackPitch.result.pitchColor,
+          // (and white while the ball that was hit is in play: the pitch is told with the play)
+          color: bat && (liveTrack || phaseNow === 'play') ? '#ffffff' : trackPitch.result.pitchColor,
           trailAlpha: liveTrack ? (bat ? 0.85 : 0.82) : 0.58,
           showBall: liveTrack,
           // approach ring only in 打つ mode (never in 投げる mode); after a swing it stays as it was when the finger left

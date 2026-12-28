@@ -98,6 +98,8 @@ export const BatDock: React.FC = () => {
   const auto = usePitchStore((s) => s.battingAutoPitch);
   const seen = usePitchStore((s) => s.battingCount > 0);
   const waiting = usePitchStore((s) => s.battingAutoAt > 0);
+  // the ball that was hit is watched out: nothing is said of it, and the next pitch waits until it is told
+  const inPlay = usePitchStore((s) => s.bullpenPhase === 'play');
   const startPitch = usePitchStore((s) => s.startBattingPitch);
   return (
     <div className="dock bat">
@@ -122,11 +124,13 @@ export const BatDock: React.FC = () => {
           <p className="dock-hint" aria-live="polite">
             {steering
               ? '押さえて合わせ、指を離すとスイング'
-              : auto
+              : inPlay
+                ? ''
+                : auto
                 ? waiting ? '投手セット中…' : '自動投球'
                 : '押さえて離すと素振り'}
           </p>
-          {!auto && !steering && (
+          {!auto && !steering && !inPlay && (
             <button
               type="button" className="throw at-bat" onClick={() => {
                 uiTick('throw');

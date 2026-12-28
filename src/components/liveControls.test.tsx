@@ -2,8 +2,10 @@ import type { SyntheticEvent } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import App from '../App';
+import { WINDUP_MS } from '../sim/bullpen';
+import { OUTCOME_JA, SWING_LEAD_MS } from '../sim/batting';
 import { PITCH_RECIPES } from '../sim/pitchModel';
-import { usePitchStore } from '../store/usePitchStore';
+import { battedRevealMs, cancelAutoPitchTimer, cancelBullpenTimer, usePitchStore } from '../store/usePitchStore';
 import { OWN_SPACE_AT_BAT, stopDisabled } from './disabledGuard';
 
 type State = ReturnType<typeof usePitchStore.getState>;
@@ -107,6 +109,9 @@ describe('fullscreen ballpark', () => {
     expect(buttons({ ...BAT, bullpenPhase: 'aim', battingAutoPitch: false, battingCount: 0 }).has('投球開始')).toBe(true);
     expect(buttons({ ...BAT, bullpenPhase: 'aim', battingAutoPitch: false, battingCount: 2 }).has('次の球')).toBe(true);
     expect(buttons({ ...BAT, bullpenPhase: 'flight', battingAutoPitch: false, battingCount: 2 }).has('次の球')).toBe(false);
+    // nor while the ball that was hit is still in play: it is watched out first
+    expect(buttons({ ...BAT, bullpenPhase: 'play', battingAutoPitch: false, battingCount: 2 }).has('次の球')).toBe(false);
+    expect(buttons({ ...BAT, bullpenPhase: 'result', battingAutoPitch: false, battingCount: 2 }).has('次の球')).toBe(true);
   });
 });
 
@@ -203,6 +208,87 @@ describe('a thumb steering the meet cursor', () => {
     expect(seen.get('メニュー')?.disabled).toBe(false);
     // only the throw waits for the ball
     expect(seen.get('投球')?.disabled).toBe(true);
+  });
+});
+
+describe('打つ: nothing told at the crack of the bat', () => {
+  const live = usePitchStore.getState;
+  afterEach(() => {
+    cancelBullpenTimer();
+    cancelAutoPitchTimer();
+    usePitchStore.setState(untouched, true);
+    vi.useRealTimers();
+  });
+  /** What the page shows of the store as it is now. */
+  const now = (): Partial<State> => {
+    const s = live();
+    return {
+      ...BAT, bullpenPhase: s.bullpenPhase, battingLast: s.battingLast, battingSwing: s.battingSwing, battingPitch: s.battingPitch,
+      battingStats: s.battingStats, battingCount: s.battingCount, battingPitchMode: s.battingPitchMode, battingAutoPitch: s.battingAutoPitch,
+    };
+  };
+  /** The callout and the read-out of the session, as rendered. */
+  const told = (patch: Partial<State>) => {
+    const html = page(patch);
+    return {
+      html,
+      callout: /class="callout bat [^"]*"/.test(html),
+      hits: /<dt>安打<\/dt><dd>(\d+)<\/dd>/.exec(html)?.[1],
+      hrs: /<dt>HR<\/dt><dd>(\d+)<\/dd>/.exec(html)?.[1],
+    };
+  };
+
+  it('a home run: no callout, no count and no pitch named while it is in the air; all of it once it is over the fence', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000_000);
+    live().enterBullpen('bat');
+    live().setBattingAutoPitch(false);
+    live().setBattingPitchMode('random');
+    live().startBattingPitch(3);
+    vi.advanceTimersByTime(WINDUP_MS);
+    const { arrivalX, arrivalZ } = live().battingPitch!;
+    live().setBattingCursor(arrivalX, arrivalZ);
+    vi.advanceTimersByTime(live().battingArriveAt - SWING_LEAD_MS - Date.now());
+    live().triggerBattingSwing();
+    vi.advanceTimersByTime(SWING_LEAD_MS + 2);
+
+    // the crack of the bat: the ball is in play
+    expect(live().bullpenPhase).toBe('play');
+    const swing = live().battingSwing!;
+    expect(swing.result.outcome).toBe('hr');
+    const inPlay = told(now());
+    expect(inPlay.callout).toBe(false);
+    expect(inPlay.html).not.toContain(OUTCOME_JA.hr);
+    expect(inPlay.html).not.toContain('role="status"');
+    expect([inPlay.hits, inPlay.hrs]).toEqual(['0', '0']);
+    // ランダム keeps the pitch to itself
+    expect(inPlay.html).toContain('球種は打ったあとに表示');
+    expect(inPlay.html).not.toContain(live().battingPitch!.result.pitchLabelJa);
+    // and nothing to tap meanwhile but ☰ and the swing badge
+    expect([...buttons(now()).keys()].sort()).toEqual(['メニュー', '打ち方: 強振']);
+
+    // over the fence: now it is told
+    vi.advanceTimersByTime(battedRevealMs(swing.result));
+    expect(live().bullpenPhase).toBe('result');
+    const over = told(now());
+    expect(over.callout).toBe(true);
+    expect(over.html).toContain('class="callout bat hr"');
+    expect(over.html).toContain(OUTCOME_JA.hr);
+    expect([over.hits, over.hrs]).toEqual(['1', '1']);
+    expect(over.html).toContain(live().battingPitch!.result.pitchLabelJa);
+  });
+
+  it.each(['delivery', 'flight', 'play'] as const)('BattingCallout shows nothing in %s, whatever was told before', (bullpenPhase) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000_000);
+    live().enterBullpen('bat');
+    live().setBattingAutoPitch(false);
+    live().startBattingPitch(3);
+    vi.advanceTimersByTime(WINDUP_MS);
+    vi.advanceTimersByTime(live().battingArriveAt - Date.now() + 1);
+    expect(live().bullpenPhase).toBe('result');
+    expect(told(now()).callout).toBe(true);
+    expect(told({ ...now(), bullpenPhase }).callout).toBe(false);
   });
 });
 

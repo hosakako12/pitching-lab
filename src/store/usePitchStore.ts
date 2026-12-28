@@ -21,16 +21,17 @@ import {
   addToStats, battingFlight, evaluateSwing, evaluateTake, NO_STATS, pickBattingCourse, pickRandomBattingPitch, SWING_LEAD_MS,
   type BattingStats, type SwingResult, type SwingStyle,
 } from '../sim/batting';
-import { fieldingPlayOf, playDurationS, PLAY_MAX_S } from '../sim/fielding';
+import { fieldingPlayOf, playDurationS, playRevealS, PLAY_MAX_S } from '../sim/fielding';
 import { SeededRng } from '../sim/rng';
 import { bounded, mergeInput, mergeProfile, TARGET_LIMITS } from '../sim/sanitize';
 
 export type CameraView = 'pitcher' | 'release' | 'bullpen' | 'catcher' | 'side' | 'batter';
 /**
  * One bullpen pitch: aim, then a single tap runs the delivery, the ball in the air, and the result held for a moment
- * before the next one.
+ * before the next one. At bat, a ball that was hit is first in `play`: the fielders make their play on it with nothing
+ * told, and only once it has decided itself (caught, thrown out, over the fence, back in) does the result come up.
  */
-export type BullpenPhase = 'aim' | 'delivery' | 'flight' | 'result';
+export type BullpenPhase = 'aim' | 'delivery' | 'flight' | 'play' | 'result';
 
 /** Milliseconds the result stays up before the pitcher sets again. */
 export const RESULT_HOLD_MS = 1300;
@@ -54,6 +55,14 @@ export const BATTED_MAX_MS = (PLAY_MAX_S * 1000) / BATTED_PACE;
 export const battedShowMs = (r: SwingResult): number => {
   const play = fieldingPlayOf(r);
   return play ? Math.min(BATTED_MAX_MS, (playDurationS(play) * 1000) / BATTED_PACE) : 0;
+};
+/**
+ * Milliseconds after the bat meets the ball at which the play has decided itself on screen and its outcome is told;
+ * 0 without a ball in play. Never later than the ball is shown.
+ */
+export const battedRevealMs = (r: SwingResult): number => {
+  const play = fieldingPlayOf(r);
+  return play ? Math.min(battedShowMs(r), (playRevealS(play) * 1000) / BATTED_PACE) : 0;
 };
 
 /** A swing under way: judged when it starts, told when the bat gets there. */
@@ -549,7 +558,8 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
     const s = get();
     const bullpen = s.cameraView === 'bullpen';
     // the course is locked once the delivery starts; aiming again cuts a result short
-    if (bullpen && s.bullpenPhase === 'delivery') return;
+    // (nor while a ball that was hit is still in play: it is told first)
+    if (bullpen && (s.bullpenPhase === 'delivery' || s.bullpenPhase === 'play')) return;
     if (bullpen && s.bullpenPhase === 'result') s.bullpenReady();
     const limits = bullpen ? TARGET_BOUNDS : TARGET_LIMITS;
     const targetX = bounded(x, limits.x, s.targetX);
@@ -797,6 +807,8 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
 
   battingReaim: () => {
     const s = get();
+    // the ball that was hit is still in play: the play is watched out, and told, before anything else
+    if (s.bullpenRole === 'bat' && s.bullpenPhase === 'play') return false;
     if (s.bullpenRole !== 'bat' || s.bullpenPhase !== 'result') return true;
     if (bullpenClock() - s.battingResultAt < BATTING_GUARD_MS) return false;
     s.bullpenReady();
@@ -812,7 +824,7 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
   startBattingPitch: (seed = Math.floor(Math.random() * 2 ** 32)) => {
     const s = get();
     if (s.cameraView !== 'bullpen' || s.bullpenRole !== 'bat') return;
-    if (s.bullpenPhase === 'delivery' || s.bullpenPhase === 'flight') return;
+    if (s.bullpenPhase === 'delivery' || s.bullpenPhase === 'flight' || s.bullpenPhase === 'play') return;
     const now = bullpenClock();
     const setup = { ...lockOf(s), aimMode: 'aim_zone' as const, scatter: false, seed };
     let lock: BullpenLock;
@@ -875,7 +887,7 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
       battingSwing: { at, contactAt, cursor: s.battingCursor, style: s.battingStyle, result },
       battingPracticeSwing: null,
     });
-    // a hit is told when the ball meets the bat, a miss when both have crossed the plate
+    // a ball met goes into play when it meets the bat, a miss is told when both have crossed the plate
     const over = result.contact ? s.battingArriveAt : Math.max(contactAt, s.battingArriveAt);
     schedule(over - now, settleBatting);
   },
@@ -883,7 +895,7 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
   triggerPracticeSwing: (liftedAt) => {
     const s = get();
     if (s.cameraView !== 'bullpen' || s.bullpenRole !== 'bat') return;
-    if (s.bullpenPhase === 'flight') return;
+    if (s.bullpenPhase === 'flight' || s.bullpenPhase === 'play') return;
     const now = bullpenClock();
     if (s.bullpenPhase === 'result' && now - s.battingResultAt < BATTING_GUARD_MS) return;
     const at = liftedAt !== undefined && Number.isFinite(liftedAt) ? Math.min(now, liftedAt) : now;
@@ -893,6 +905,8 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
   battingAction: () => {
     const s = get();
     if (s.bullpenPhase === 'flight') s.triggerBattingSwing();
+    // the ball that was hit is watched out
+    else if (s.bullpenPhase === 'play') return;
     else if (s.bullpenPhase !== 'result' || bullpenClock() - s.battingResultAt >= BATTING_GUARD_MS) s.startBattingPitch();
   },
 
@@ -901,7 +915,7 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
     const { bullpenPhase: phase } = get();
     set({
       battingStats: NO_STATS,
-      battingCount: phase === 'flight' ? 1 : 0,
+      battingCount: phase === 'flight' || phase === 'play' ? 1 : 0,
       ...(phase === 'aim' ? { battingLast: null } : {}),
     });
   },
@@ -956,11 +970,34 @@ function pausing(change: () => void) {
   else if (was) syncAutoPitch(BATTING_RESUME_MS);
 }
 
-/** The pitch at bat is over: tells what it was and what became of it. */
+/**
+ * The pitch at bat has reached the plate. A miss, or a pitch taken, is over at the mitt and told at once. A ball that
+ * was hit goes into play with nothing told (no call, no count, no pitch named) until the play has decided itself.
+ */
 function settleBatting() {
   const s = usePitchStore.getState();
+  if (s.bullpenRole !== 'bat' || s.bullpenPhase !== 'flight' || !s.battingPitch) return;
+  const swing = s.battingSwing;
+  if (swing?.result.contact) {
+    usePitchStore.setState({ bullpenPhase: 'play', battingPracticeSwing: null });
+    schedule(battedRevealMs(swing.result), revealBatting);
+    return;
+  }
+  tellBatting();
+}
+
+/** The ball that was hit has been caught, thrown out, put over the fence or brought back in: now it is told. */
+function revealBatting() {
+  const s = usePitchStore.getState();
+  if (s.bullpenRole !== 'bat' || s.bullpenPhase !== 'play') return;
+  tellBatting();
+}
+
+/** Tells what the pitch at bat was and what became of it, and holds it up for a moment before the next one. */
+function tellBatting() {
+  const s = usePitchStore.getState();
   const pitch = s.battingPitch;
-  if (s.bullpenRole !== 'bat' || s.bullpenPhase !== 'flight' || !pitch) return;
+  if (!pitch) return;
   const swing = s.battingSwing;
   const result = swing ? swing.result : evaluateTake(pitch.result);
   usePitchStore.setState({
@@ -970,7 +1007,9 @@ function settleBatting() {
     battingLast: { n: s.battingCount, pitch, swing, result },
     battingStats: addToStats(s.battingStats, result.outcome),
   });
-  schedule(BATTING_HOLD_MS + battedShowMs(result), () => {
+  // whatever of the play is still to be seen after it was told is seen out too
+  const tail = Math.max(0, battedShowMs(result) - battedRevealMs(result));
+  schedule(BATTING_HOLD_MS + tail, () => {
     if (usePitchStore.getState().bullpenPhase === 'result') usePitchStore.getState().bullpenReady();
   });
 }
@@ -1005,7 +1044,7 @@ export const selectAtBatLive = (s: Pick<PitchStoreState, 'cameraView' | 'bullpen
  */
 export const selectCourseSecret = (
   s: Pick<PitchStoreState, 'bullpenPhase' | 'battingSecret' | 'battingPitchMode' | 'battingCourseRandom'>,
-): boolean => (s.bullpenPhase === 'delivery' || s.bullpenPhase === 'flight' ? s.battingSecret : hidesCourse(s));
+): boolean => (s.bullpenPhase === 'delivery' || s.bullpenPhase === 'flight' || s.bullpenPhase === 'play' ? s.battingSecret : hidesCourse(s));
 
 type Derived = Pick<
   PitchStoreState,

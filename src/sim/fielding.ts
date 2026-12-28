@@ -442,6 +442,54 @@ export function fieldingPlayOf({ contact, outcome }: SwingResult): FieldingPlay 
 
 export const playDurationS = (play: FieldingPlay): number => play.durationS;
 
+/** Seconds off the bat when a ball over the wall crosses the fence (Infinity when it never does). */
+export function wallCrossS(ball: BattedBall): number {
+  if (!ball.overWall) return Infinity;
+  const { path, durationS } = ball;
+  const step = durationS / Math.max(1, path.length - 1);
+  for (let i = 1; i < path.length; i++) {
+    if (Math.hypot(path[i][0], path[i][1]) >= PARK.wallR) return i * step;
+  }
+  return Infinity;
+}
+
+/**
+ * Earliest a play may be told (s off the bat): never at the crack of the bat itself, not even for a foul chopped into
+ * the dirt in front of the plate. The ball is seen off the bat first.
+ */
+export const REVEAL_MIN_S = 0.5;
+
+/**
+ * Seconds off the bat at which the play has visibly decided itself, and its outcome may be told: the throw into the
+ * first baseman's glove on a grounder, the catch on a fly, the ball over the fence for a home run, the throw back in
+ * on a hit, the ball coming down foul. Always within (0, durationS].
+ */
+export function playRevealS(play: FieldingPlay): number {
+  const { ball } = play;
+  let t: number;
+  switch (play.outcome) {
+    case 'groundout':
+      t = play.throwEndT !== Infinity ? play.throwEndT : play.pickupT;
+      break;
+    case 'flyout':
+      t = play.pickupT;
+      break;
+    case 'hr':
+      t = wallCrossS(ball);
+      if (t === Infinity) t = ball.hangS;
+      break;
+    case 'single':
+    case 'double':
+      t = play.throwEndT !== Infinity ? play.throwEndT : play.pickupT;
+      break;
+    default:
+      // a foul, and anything else: once it is down
+      t = play.landingT > 0 ? play.landingT : ball.hangS;
+  }
+  if (!Number.isFinite(t)) t = play.durationS;
+  return Math.min(play.durationS, Math.max(Math.min(REVEAL_MIN_S, play.durationS), t));
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Sampling: every frame, so nothing is allocated when `out` is given
 // ---------------------------------------------------------------------------------------------------------------------

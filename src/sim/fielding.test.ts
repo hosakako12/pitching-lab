@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { battedAt, evaluateSwing, INFIELD, OUTFIELD, PARK, type HitOutcome, type SwingResult } from './batting';
 import {
   BASES, createFielderState, createPlayBall, FIELDER_HOME, FIELDER_IDS, fielderStateAt, fieldingPlayOf, planFieldingPlay, playBallAt,
-  playDurationS, PLAY_MAX_S, type FieldingPlay,
+  playDurationS, playRevealS, PLAY_MAX_S, REVEAL_MIN_S, wallCrossS, type FieldingPlay,
 } from './fielding';
 
 /** Swings all over the reach of the bat, dozens of every outcome. */
@@ -244,5 +244,91 @@ describe('home run and foul', () => {
       expect(st.phase).toBe('watch');
       expect(play.catches).toHaveLength(0);
     }
+  });
+});
+
+describe('playRevealS: the moment a play has decided itself and may be told', () => {
+  const inRange = (play: FieldingPlay) => {
+    const t = playRevealS(play);
+    expect(Number.isFinite(t), play.outcome).toBe(true);
+    expect(t, play.outcome).toBeGreaterThan(0);
+    expect(t, play.outcome).toBeLessThanOrEqual(play.durationS);
+    return t;
+  };
+
+  it('is never at the crack of the bat, and never after the play is over, for every ball that was hit', () => {
+    expect(all.length).toBeGreaterThan(50);
+    for (const play of all) expect(inRange(play), play.outcome).toBeGreaterThanOrEqual(Math.min(REVEAL_MIN_S, play.durationS));
+    expect(REVEAL_MIN_S).toBeGreaterThanOrEqual(0.4);
+  });
+
+  it('a grounder: when the throw arrives in the glove at first (or the first baseman fields it himself)', () => {
+    for (const play of of('groundout')) {
+      const t = inRange(play);
+      if (play.throwEndT !== Infinity) {
+        expect(t).toBe(play.throwEndT);
+        expect(play.receiver).toBe('1B');
+        expect(play.catches).toContain(t);
+        // in the glove at first, the ball no longer in the throw
+        const ball = playBallAt(play, t + 1e-3);
+        expect(ball.inThrow).toBe(false);
+        expect(apart(ball.pos, BASES.first)).toBeLessThan(2);
+      } else {
+        expect(play.fielder).toBe('1B');
+        expect(t).toBe(play.pickupT);
+      }
+      expect(t).toBeGreaterThanOrEqual(play.pickupT);
+    }
+  });
+
+  it('a fly: when it comes down into the glove', () => {
+    for (const play of of('flyout')) {
+      const t = inRange(play);
+      expect(t).toBe(play.pickupT);
+      expect(play.catches).toContain(t);
+      expect(playBallAt(play, t - 0.05).caught).toBe(false);
+      expect(playBallAt(play, t + 0.01).caught).toBe(true);
+    }
+  });
+
+  it('a home run: as the ball clears the fence, well after the bat and before it is over', () => {
+    for (const play of of('hr')) {
+      const t = inRange(play);
+      expect(t).toBe(wallCrossS(play.ball));
+      expect(t).toBeGreaterThan(1.5);
+      // a moment before it is still inside the park, at that moment it is over the wall
+      const before = battedAt(play.ball, t - 0.05);
+      const at = battedAt(play.ball, t);
+      expect(Math.hypot(before[0], before[1])).toBeLessThan(PARK.wallR);
+      expect(Math.hypot(at[0], at[1])).toBeGreaterThanOrEqual(PARK.wallR - 1e-6);
+      expect(at[2]).toBeGreaterThan(PARK.wallH);
+    }
+    // not a home run: nothing ever crosses
+    for (const play of [...of('double'), ...of('flyout')]) expect(wallCrossS(play.ball)).toBe(Infinity);
+  });
+
+  it('a hit: once it has split the outfield and been thrown back in, after the pickup', () => {
+    for (const play of [...of('single'), ...of('double')]) {
+      const t = inRange(play);
+      expect(play.throwEndT).not.toBe(Infinity);
+      expect(t).toBe(Math.min(play.durationS, play.throwEndT));
+      expect(t).toBeGreaterThan(play.pickupT);
+    }
+    // a double is told later than a single on average: it goes all the way to the track
+    const mean = (ps: FieldingPlay[]) => ps.reduce((sum, p) => sum + playRevealS(p), 0) / ps.length;
+    expect(mean(of('double'))).toBeGreaterThan(mean(of('single')));
+  });
+
+  it('a foul: once it is down', () => {
+    for (const play of of('foul')) {
+      const t = inRange(play);
+      // a foul chopped down in front of the plate is still seen off the bat first
+      expect(t).toBe(Math.min(play.durationS, Math.max(REVEAL_MIN_S, play.ball.hangS)));
+      if (t === play.ball.hangS) expect(battedAt(play.ball, t)[2]).toBeLessThan(1);
+    }
+  });
+
+  it('is the same for the same play, whoever asks', () => {
+    for (const r of SWINGS.slice(0, 40)) expect(playRevealS(fieldingPlayOf(r)!)).toBe(playRevealS(fieldingPlayOf(r)!));
   });
 });

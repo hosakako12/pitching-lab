@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { PARK, type Contact, type HitOutcome, type SwingResult } from '../sim/batting';
-import { type FieldingPlay } from '../sim/fielding';
+import { wallCrossS, type FieldingPlay } from '../sim/fielding';
 import { BALL_RADIUS_M, Y_PLATE } from '../sim/physics';
 
 /**
@@ -182,15 +182,7 @@ export function fenceHitTime(play: FieldingPlay): number {
 }
 
 /** Seconds off the bat when an over-the-wall home run crosses the fence radius (Infinity otherwise). */
-export function hrWallCrossTime(play: FieldingPlay): number {
-  if (!play.ball.overWall) return Infinity;
-  const { path, durationS } = play.ball;
-  const step = durationS / Math.max(1, path.length - 1);
-  for (let i = 1; i < path.length; i++) {
-    if (Math.hypot(path[i][0], path[i][1]) >= PARK.wallR) return i * step;
-  }
-  return Infinity;
-}
+export const hrWallCrossTime = (play: FieldingPlay): number => wallCrossS(play.ball);
 
 /**
  * Physically consistent spin axis (Three.js scene space) & angular velocity (rad/s) for a batted ball:
