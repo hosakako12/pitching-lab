@@ -2,7 +2,9 @@ import * as THREE from 'three';
 import { Y_PLATE } from '../sim/physics';
 import { BATTER_STEP_M, placeBatter } from './bullpenPlayers';
 import { KeyTrack } from './keyTrack';
-import { Limb, lettering, solveTwoBone } from './pitcherRig';
+import { solveTwoBone } from './pitcherRig';
+import { HOME } from './playerTextures';
+import { createBat, PlayerBody, type Build } from './playerVisuals';
 
 /**
  * The batter in the box: an articulated figure of 1.78 m with a real 86 cm bat, driven by keyframes from the stance
@@ -277,9 +279,14 @@ const sA = new THREE.Vector3();
 
 /** Radius of the bat along its length: knob, handle, taper, barrel, rounded end. */
 const BAT_PROFILE: ReadonlyArray<readonly [number, number]> = [
-  [0, 0], [0.022, 0.001], [0.025, 0.01], [0.021, 0.022], [0.0128, 0.034], [0.0125, 0.24], [0.0155, 0.36], [0.023, 0.5],
-  [0.031, 0.62], [BAT.radius, 0.7], [0.0325, 0.82], [0.028, 0.848], [0.016, 0.858], [0, BAT.length],
+  [0, 0], [0.018, 0.0005], [0.0235, 0.004], [0.025, 0.01], [0.0235, 0.017], [0.0185, 0.024], [0.015, 0.032],
+  // the tape stands a little off the wood
+  [0.0142, 0.045], [0.0138, 0.15], [0.0144, 0.278], [0.0132, 0.281], [0.0148, 0.33], [0.0175, 0.4], [0.0215, 0.47],
+  [0.026, 0.54], [0.03, 0.61], [0.0325, 0.67], [BAT.radius, 0.73], [BAT.radius, 0.8], [0.032, 0.832], [0.0285, 0.847], [0.022, 0.8555],
+  [0.012, 0.859], [0, BAT.length],
 ];
+/** The body: the shoulders and the neck sit where the solver puts them. */
+const BUILD: Build = { ...BATTER_SEG, shoulder: [0.185, 0.41], neck: 0.46 };
 
 /** The batter's figure, posed every frame from the solver. */
 export class BatterRig {
@@ -292,120 +299,12 @@ export class BatterRig {
   private fade = 1;
   private fadeFor = 1;
 
-  private readonly pelvisG = new THREE.Group();
-  private readonly chestG = new THREE.Group();
-  private readonly headG = new THREE.Group();
-  private readonly footL = new THREE.Group();
-  private readonly footR = new THREE.Group();
-  private readonly bat = new THREE.Group();
-  private readonly limbs: Array<[Limb, PointId, PointId]> = [];
-  private readonly balls: Array<[THREE.Mesh, PointId]> = [];
-  private readonly letters: THREE.Mesh[] = [];
+  /** home whites, kept off pure white under the lights, with crimson against the pitcher's navy */
+  readonly figure = new PlayerBody({ team: HOME, build: BUILD, hands: 'bat', helmet: true });
+  private readonly bat = createBat(BAT_PROFILE);
   private readonly shadow: THREE.Mesh<THREE.CircleGeometry, THREE.ShaderMaterial>;
-  private readonly geometries = new Set<THREE.BufferGeometry>();
-  private readonly materials: THREE.Material[] = [];
-  private readonly textures: THREE.Texture[] = [];
 
   constructor() {
-    const mat = (color: string, roughness = 0.75) => {
-      const m = new THREE.MeshStandardMaterial({ color, roughness, metalness: 0 });
-      this.materials.push(m);
-      return m;
-    };
-    // home whites, kept off pure white under the lights, with crimson against the pitcher's navy
-    const jersey = mat('#bdb9ae', 0.82);
-    const crimson = mat('#7a1b26', 0.7);
-    const shell = mat('#6d1520', 0.28);
-    const skin = mat('#c28a68', 0.6);
-    const dark = mat('#0e0f12', 0.45);
-    const glove = mat('#d2d2ce', 0.6);
-    const wood = mat('#c08d50', 0.42);
-    const grip = mat('#2a2320', 0.85);
-
-    const add = (parent: THREE.Object3D, geometry: THREE.BufferGeometry, material: THREE.Material) => {
-      const m = new THREE.Mesh(geometry, material);
-      parent.add(m);
-      return m;
-    };
-    const sphere = (r: number) => new THREE.SphereGeometry(r, 18, 12);
-
-    // hips and belt
-    add(this.pelvisG, sphere(1), jersey).scale.set(0.165, 0.13, 0.125);
-    const belt = add(this.pelvisG, new THREE.CylinderGeometry(0.156, 0.16, 0.045, 24, 1, true), dark);
-    belt.position.y = 0.09;
-    belt.scale.z = 0.78;
-    for (const x of [-0.1, 0.1]) add(this.pelvisG, sphere(0.087), jersey).position.set(x, -0.04, 0);
-
-    // trunk
-    const torso = add(this.chestG, new THREE.CapsuleGeometry(0.13, 0.21, 6, 18), jersey);
-    torso.position.y = 0.24;
-    torso.scale.set(1.34, 1, 0.85);
-    for (const x of [-0.185, 0.185]) add(this.chestG, sphere(0.068), jersey).position.set(x, 0.4, -0.01);
-    const placket = add(this.chestG, new THREE.BoxGeometry(0.012, 0.35, 0.006), crimson);
-    placket.position.set(0, 0.24, 0.112);
-    const map = lettering('7', 128, '700 100px "Arial Black", Impact, sans-serif', '#7a1b26', '#f2efe6');
-    this.textures.push(map);
-    const ink = new THREE.MeshStandardMaterial({ map, transparent: true, roughness: 0.8, alphaTest: 0.05 });
-    this.materials.push(ink);
-    const number = add(this.chestG, new THREE.PlaneGeometry(0.2, 0.2), ink);
-    number.position.set(0, 0.28, -0.1125);
-    number.rotation.y = Math.PI;
-    this.letters.push(number);
-
-    // head and helmet: a hard shell, the bill, and the flap over the ear that faces the pitcher
-    add(this.headG, sphere(0.098), skin).scale.set(1, 1.12, 1.02);
-    const dome = add(this.headG, new THREE.SphereGeometry(0.118, 22, 12, 0, Math.PI * 2, 0, Math.PI * 0.56), shell);
-    dome.position.set(0, 0.018, -0.006);
-    dome.scale.set(1, 0.98, 1.06);
-    const bill = add(this.headG, new THREE.CylinderGeometry(0.086, 0.086, 0.012, 20), shell);
-    bill.position.set(0, 0.032, 0.105);
-    bill.scale.set(1, 1, 0.8);
-    bill.rotation.x = 0.14;
-    const flap = add(this.headG, sphere(1), shell);
-    flap.position.set(0.094, -0.028, 0.004);
-    flap.scale.set(0.022, 0.062, 0.056);
-    add(this.headG, sphere(0.022), skin).position.set(-0.097, -0.008, -0.005);
-    for (const x of [-0.036, 0.036]) {
-      const eye = add(this.headG, sphere(0.012), dark);
-      eye.position.set(x, 0.002, 0.09);
-      eye.scale.set(1.3, 0.7, 0.6);
-    }
-    const nose = add(this.headG, sphere(0.014), skin);
-    nose.position.set(0, -0.022, 0.099);
-    nose.scale.set(0.8, 1.3, 1);
-
-    // spikes: the ankle at the origin, toes toward +z
-    for (const g of [this.footL, this.footR]) {
-      add(g, new THREE.BoxGeometry(0.095, 0.07, 0.26), dark).position.set(0, -0.045, 0.055);
-      const toe = add(g, sphere(0.048), dark);
-      toe.position.set(0, -0.05, 0.17);
-      toe.scale.set(1, 0.72, 1.1);
-    }
-
-    // the bat: turned ash with a taped handle, the knob at the origin
-    add(this.bat, new THREE.LatheGeometry(BAT_PROFILE.map(([r, y]) => new THREE.Vector2(r, y)), 20), wood);
-    add(this.bat, new THREE.CylinderGeometry(0.0142, 0.0142, 0.22, 14, 1, true), grip).position.y = 0.145;
-
-    const limb = (len: number, r0: number, r1: number, m: THREE.Material, a: PointId, b: PointId, t0 = 0, t1 = 1) => {
-      const l = new Limb(len, r0, r1, m, t0, t1);
-      this.limbs.push([l, a, b]);
-      this.body.add(l.mesh);
-    };
-    for (const s of ['L', 'R'] as const) {
-      limb(BATTER_SEG.thigh, 0.088, 0.066, jersey, `hip${s}`, `knee${s}`);
-      limb(BATTER_SEG.shin, 0.064, 0.052, jersey, `knee${s}`, `ankle${s}`, 0, 0.5);
-      limb(BATTER_SEG.shin, 0.052, 0.039, crimson, `knee${s}`, `ankle${s}`, 0.5, 1);
-      limb(BATTER_SEG.upper, 0.061, 0.055, jersey, `shoulder${s}`, `elbow${s}`, 0, 0.5);
-      limb(BATTER_SEG.upper, 0.05, 0.044, crimson, `shoulder${s}`, `elbow${s}`, 0.5, 1);
-      limb(BATTER_SEG.fore, 0.044, 0.031, crimson, `elbow${s}`, `hand${s}`, 0, 0.88);
-      for (const [k, r, m] of [[`knee${s}`, 0.066, jersey], [`elbow${s}`, 0.047, crimson], [`hand${s}`, 0.046, glove]] as const) {
-        const b = new THREE.Mesh(sphere(r), m);
-        this.body.add(b);
-        this.balls.push([b, k as PointId]);
-      }
-    }
-    limb(0.14, 0.05, 0.048, skin, 'neck', 'head');
-
     this.shadow = new THREE.Mesh(
       new THREE.CircleGeometry(1, 32),
       new THREE.ShaderMaterial({
@@ -415,16 +314,12 @@ export class BatterRig {
         fragmentShader: 'varying vec2 vP; void main(){ float r = length(vP); gl_FragColor = vec4(0.,0.,0., .55*exp(-r*r*3.2)*(1.-smoothstep(.85,1.,r))); }',
       }),
     );
-    this.materials.push(this.shadow.material);
     this.shadow.rotation.x = -Math.PI / 2;
     this.shadow.renderOrder = -5;
 
-    this.body.add(this.pelvisG, this.chestG, this.headG, this.footL, this.footR, this.bat, this.shadow);
+    this.body.add(this.figure.cloth, this.figure.gear, this.bat.mesh, this.shadow);
     this.body.position.x = -BATTER_STEP_M;
     this.root.add(this.body);
-    this.root.traverse((o) => {
-      if (o instanceof THREE.Mesh) this.geometries.add(o.geometry);
-    });
     this.update(SWING.stance, 0, 0.78, false, 0, 0, 0);
   }
 
@@ -442,7 +337,7 @@ export class BatterRig {
   update(v: number, x: number, z: number, lefty: boolean, dt: number, time: number, alive = 1) {
     placeBatter(this.root, lefty);
     // the number reads the right way round on either side of the plate
-    for (const l of this.letters) l.scale.x = lefty ? -1 : 1;
+    this.figure.mirror(lefty);
     const j = this.poser.pose(v, lefty ? -x : x, z, time, alive);
     if (this.fade < 1) {
       // the share of the rest of the way that keeps to an eased curve over the whole fade
@@ -454,17 +349,10 @@ export class BatterRig {
     } else copyJoints(j, this.shown);
 
     const s = this.shown;
-    for (const [g, at, q] of [
-      [this.pelvisG, s.pelvis, s.pelvisQ], [this.chestG, s.chest, s.chestQ], [this.headG, s.head, s.headQ],
-      [this.footL, s.ankleL, s.footLQ], [this.footR, s.ankleR, s.footRQ],
-    ] as const) {
-      g.position.copy(at);
-      g.quaternion.copy(q);
-    }
-    for (const [l, a, b] of this.limbs) l.place(s[a], s[b]);
-    for (const [m, k] of this.balls) m.position.copy(s[k]);
-    this.bat.position.copy(s.knob);
-    this.bat.quaternion.setFromUnitVectors(Y, sA.subVectors(s.tip, s.knob).normalize());
+    sA.subVectors(s.tip, s.knob).normalize();
+    this.figure.pose(0, s, sA);
+    this.bat.mesh.position.copy(s.knob);
+    this.bat.mesh.quaternion.setFromUnitVectors(Y, sA);
     this.shadow.position.set(s.pelvis.x, 0.008, s.pelvis.z);
     this.shadow.scale.setScalar(0.72);
     this.root.updateMatrixWorld();
@@ -477,9 +365,10 @@ export class BatterRig {
   }
 
   dispose() {
-    for (const g of this.geometries) g.dispose();
-    for (const m of this.materials) m.dispose();
-    for (const t of this.textures) t.dispose();
+    this.figure.dispose();
+    this.bat.dispose();
+    this.shadow.geometry.dispose();
+    this.shadow.material.dispose();
   }
 }
 

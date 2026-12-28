@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { MOUND, moundHeight, RUBBER_Z } from './bullpenField';
 import { KeyTrack } from './keyTrack';
+import { ROAD } from './playerTextures';
+import { PlayerBody, type Build } from './playerVisuals';
 
 /**
  * The pitcher on the mound, seen from the front (from behind the plate): an articulated figure (about 1.82 m) driven by a keyframed delivery.
@@ -12,9 +14,8 @@ import { KeyTrack } from './keyTrack';
  * throwing arm's key at the release (u = 1) is solved so that it holds the ball exactly where the simulation lets it go.
  */
 
-/** Lengths of the limbs (m): hip-knee, knee-ankle, shoulder-elbow, elbow-ball centre, and the forearm sleeve. */
+/** Lengths of the limbs (m): hip-knee, knee-ankle, shoulder-elbow, elbow-ball centre. */
 export const SEG = { thigh: 0.45, shin: 0.44, upper: 0.3, fore: 0.36 } as const;
-const FORE_MESH = 0.27;
 const ANKLE_H = 0.08;
 const TOE = 0.17;
 export const PITCHER_HEIGHT = 1.82;
@@ -386,52 +387,9 @@ export class PitcherPoser {
 // The figure
 // ---------------------------------------------------------------------------------------------------------------------
 
-const Y = new THREE.Vector3(0, 1, 0);
-const sA = new THREE.Vector3();
-const sB = new THREE.Vector3();
-
-/** A tapered limb between two joints, `t0`..`t1` of the way from one to the other. */
-export class Limb {
-  readonly mesh: THREE.Mesh;
-  private readonly t0: number;
-  private readonly t1: number;
-  constructor(length: number, r0: number, r1: number, material: THREE.Material, t0 = 0, t1 = 1) {
-    this.t0 = t0;
-    this.t1 = t1;
-    this.mesh = new THREE.Mesh(new THREE.CylinderGeometry(r1, r0, length * (t1 - t0), 14, 1), material);
-  }
-  place(a: THREE.Vector3, b: THREE.Vector3) {
-    sA.subVectors(b, a);
-    const l = sA.length();
-    if (l < 1e-6) return;
-    sA.multiplyScalar(1 / l);
-    this.mesh.quaternion.setFromUnitVectors(Y, sA);
-    sB.copy(a).addScaledVector(sA, l * (this.t0 + this.t1) * 0.5);
-    this.mesh.position.copy(sB);
-  }
-}
-
-/** Lettering sewn on the jersey: the number on the back, the team across the chest. */
-export function lettering(text: string, width: number, font: string, fill = '#16213a', edge = '#e9ecef'): THREE.CanvasTexture {
-  const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = 128;
-  const g = canvas.getContext('2d');
-  if (g) {
-    g.font = font;
-    g.textAlign = 'center';
-    g.textBaseline = 'middle';
-    g.lineWidth = 9;
-    g.lineJoin = 'round';
-    g.strokeStyle = edge;
-    g.strokeText(text, width / 2, 70);
-    g.fillStyle = fill;
-    g.fillText(text, width / 2, 70);
-  }
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
-}
+/** The body of the pitcher, and of the fielders behind him: the shoulders and the neck sit where the solvers put them. */
+export const FIELD_BUILD: Build = { ...SEG, shoulder: [0.19, 0.42], neck: 0.47 };
+export const PITCHER_DETAIL = 0.78;
 
 /** The pitcher's figure, posed every frame from the solver. */
 export class PitcherRig {
@@ -445,131 +403,11 @@ export class PitcherRig {
   private fadeFor = 1;
   private readonly releaseLocal = new THREE.Vector3();
 
-  private readonly pelvisG = new THREE.Group();
-  private readonly chestG = new THREE.Group();
-  private readonly headG = new THREE.Group();
-  private readonly footL = new THREE.Group();
-  private readonly footR = new THREE.Group();
-  private readonly gloveG = new THREE.Group();
-  private readonly limbs: Array<[Limb, keyof PitcherJoints, keyof PitcherJoints]> = [];
-  private readonly balls: Array<[THREE.Mesh, keyof PitcherJoints]> = [];
-  private readonly handR: THREE.Mesh;
-  /** number and team name: turned back on a mirrored left-hander, so that they can be read */
-  private readonly letters: THREE.Mesh[] = [];
+  /** road greys with navy: readable under the lights and under the white read-outs. He is 20 m away: fewer sides will do */
+  readonly body = new PlayerBody({ team: ROAD, build: FIELD_BUILD, hands: 'glove', detail: PITCHER_DETAIL });
   private readonly shadow: THREE.Mesh<THREE.CircleGeometry, THREE.ShaderMaterial>;
-  private readonly geometries = new Set<THREE.BufferGeometry>();
-  private readonly materials: THREE.Material[] = [];
-  private readonly textures: THREE.CanvasTexture[] = [];
 
   constructor() {
-    const mat = (color: string, roughness = 0.75, extra: THREE.MeshStandardMaterialParameters = {}) => {
-      const m = new THREE.MeshStandardMaterial({ color, roughness, metalness: 0, ...extra });
-      this.materials.push(m);
-      return m;
-    };
-    // road greys with navy: readable under the lights and under the white read-outs
-    const jersey = mat('#9aa0a8', 0.82);
-    const navy = mat('#18223a', 0.7);
-    const skin = mat('#c28a68', 0.6);
-    const cleat = mat('#0e0f12', 0.45);
-    const leather = mat('#6a3a1c', 0.55);
-    const lace = mat('#3d2210', 0.7);
-
-    const add = (parent: THREE.Object3D, geometry: THREE.BufferGeometry, material: THREE.Material) => {
-      const m = new THREE.Mesh(geometry, material);
-      parent.add(m);
-      return m;
-    };
-    const sphere = (r: number) => new THREE.SphereGeometry(r, 18, 12);
-
-    // hips and belt
-    add(this.pelvisG, sphere(1), jersey).scale.set(0.165, 0.13, 0.12);
-    const belt = add(this.pelvisG, new THREE.CylinderGeometry(0.158, 0.162, 0.045, 24, 1, true), navy);
-    belt.position.y = 0.09;
-    belt.scale.z = 0.76;
-    for (const x of [-0.1, 0.1]) add(this.pelvisG, sphere(0.085), jersey).position.set(x, -0.04, 0);
-
-    // trunk: jersey, shoulders, piping, the team across the chest and the number on the back
-    const torso = add(this.chestG, new THREE.CapsuleGeometry(0.13, 0.22, 6, 18), jersey);
-    torso.position.y = 0.25;
-    torso.scale.set(1.36, 1, 0.84);
-    for (const x of [-0.19, 0.19]) add(this.chestG, sphere(0.068), jersey).position.set(x, 0.41, -0.01);
-    const placket = add(this.chestG, new THREE.BoxGeometry(0.012, 0.36, 0.006), navy);
-    placket.position.set(0, 0.25, 0.112);
-    const sew = (text: string, width: number, font: string, w: number, h: number) => {
-      const map = lettering(text, width, font);
-      this.textures.push(map);
-      const m = new THREE.MeshStandardMaterial({ map, transparent: true, roughness: 0.8, alphaTest: 0.05 });
-      this.materials.push(m);
-      const mesh = add(this.chestG, new THREE.PlaneGeometry(w, h), m);
-      this.letters.push(mesh);
-      return mesh;
-    };
-    const number = sew('18', 128, '700 92px "Arial Black", Impact, sans-serif', 0.19, 0.19);
-    number.position.set(0, 0.29, -0.111);
-    number.rotation.y = Math.PI;
-    sew('LAB', 256, 'italic 700 96px "Arial Black", Impact, sans-serif', 0.24, 0.12).position.set(0, 0.32, 0.117);
-
-    // head and cap
-    add(this.headG, sphere(0.1), skin).scale.set(1, 1.12, 1.02);
-    const cap = add(this.headG, new THREE.SphereGeometry(0.106, 20, 10, 0, Math.PI * 2, 0, Math.PI / 2), navy);
-    cap.position.y = 0.03;
-    cap.scale.set(1, 0.95, 1.04);
-    const brim = add(this.headG, new THREE.CylinderGeometry(0.085, 0.085, 0.012, 20), navy);
-    brim.position.set(0, 0.035, 0.1);
-    brim.scale.set(1, 1, 0.8);
-    brim.rotation.x = 0.12;
-    for (const x of [-0.098, 0.098]) add(this.headG, sphere(0.022), skin).position.set(x, -0.005, -0.005);
-    // the face under the brim: eyes and nose
-    for (const x of [-0.036, 0.036]) {
-      const eye = add(this.headG, sphere(0.012), cleat);
-      eye.position.set(x, 0.002, 0.092);
-      eye.scale.set(1.3, 0.7, 0.6);
-    }
-    const nose = add(this.headG, sphere(0.014), skin);
-    nose.position.set(0, -0.022, 0.101);
-    nose.scale.set(0.8, 1.3, 1);
-
-    // feet: cleats with the ankle at the origin, toes toward +z
-    for (const g of [this.footL, this.footR]) {
-      const shoe = add(g, new THREE.BoxGeometry(0.095, 0.07, 0.27), cleat);
-      shoe.position.set(0, -0.045, 0.06);
-      const toe = add(g, sphere(0.048), cleat);
-      toe.position.set(0, -0.05, 0.18);
-      toe.scale.set(1, 0.72, 1.1);
-    }
-
-    // glove on the glove hand: its long axis along the forearm
-    const glove = add(this.gloveG, sphere(1), leather);
-    glove.scale.set(0.075, 0.125, 0.05);
-    glove.position.set(0, 0.07, 0.01);
-    const web = add(this.gloveG, sphere(1), lace);
-    web.scale.set(0.05, 0.05, 0.03);
-    web.position.set(0, 0.17, 0.012);
-
-    // limbs: pants to the shins then navy socks, a short jersey sleeve over a navy undershirt
-    const limb = (len: number, r0: number, r1: number, m: THREE.Material, a: keyof PitcherJoints, b: keyof PitcherJoints, t0 = 0, t1 = 1) => {
-      const l = new Limb(len, r0, r1, m, t0, t1);
-      this.limbs.push([l, a, b]);
-      this.root.add(l.mesh);
-    };
-    for (const s of ['L', 'R'] as const) {
-      limb(SEG.thigh, 0.085, 0.064, jersey, `hip${s}`, `knee${s}`);
-      limb(SEG.shin, 0.062, 0.05, jersey, `knee${s}`, `ankle${s}`, 0, 0.5);
-      limb(SEG.shin, 0.05, 0.038, navy, `knee${s}`, `ankle${s}`, 0.5, 1);
-      limb(SEG.upper, 0.06, 0.054, jersey, `shoulder${s}`, `elbow${s}`, 0, 0.42);
-      limb(SEG.upper, 0.05, 0.043, navy, `shoulder${s}`, `elbow${s}`, 0.42, 1);
-      limb(SEG.fore, 0.043, 0.032, navy, `elbow${s}`, `hand${s}`, 0, FORE_MESH / SEG.fore);
-      for (const [k, r, m] of [[`knee${s}`, 0.064, jersey], [`elbow${s}`, 0.046, navy]] as const) {
-        const b = new THREE.Mesh(sphere(r), m);
-        this.root.add(b);
-        this.balls.push([b, k as keyof PitcherJoints]);
-      }
-    }
-    limb(0.14, 0.05, 0.048, skin, 'neck', 'head', 0, 1);
-    this.handR = new THREE.Mesh(sphere(0.04), skin);
-    this.handR.scale.set(1, 1.15, 0.85);
-
     // a soft shadow on the mound under the pitcher
     this.shadow = new THREE.Mesh(
       new THREE.CircleGeometry(1, 32),
@@ -580,14 +418,10 @@ export class PitcherRig {
         fragmentShader: 'varying vec2 vP; void main(){ float r = length(vP); gl_FragColor = vec4(0.,0.,0., .55*exp(-r*r*3.2)*(1.-smoothstep(.85,1.,r))); }',
       }),
     );
-    this.materials.push(this.shadow.material);
     this.shadow.rotation.x = -Math.PI / 2;
     this.shadow.renderOrder = -5;
 
-    this.root.add(this.pelvisG, this.chestG, this.headG, this.footL, this.footR, this.gloveG, this.handR, this.shadow);
-    this.root.traverse((o) => {
-      if (o instanceof THREE.Mesh) this.geometries.add(o.geometry);
-    });
+    this.root.add(this.body.cloth, this.body.gear, this.shadow);
     this.root.position.set(0, MOUND.top, RUBBER_Z);
   }
 
@@ -610,7 +444,7 @@ export class PitcherRig {
   update(u: number, release: THREE.Vector3, alpha: number, lefty: boolean, dt: number, time: number, breath = 1) {
     this.root.scale.x = lefty ? -1 : 1;
     // the lettering reads the right way round on either hand
-    for (const l of this.letters) l.scale.x = lefty ? -1 : 1;
+    this.body.mirror(lefty);
     this.poser.setRelease(toRig(release, lefty, this.releaseLocal), alpha);
     const j = this.poser.pose(u, time, breath);
     this.fade = Math.min(1, this.fade + dt / this.fadeFor);
@@ -620,26 +454,7 @@ export class PitcherRig {
       settleLimbs(this.shown);
     } else copyJoints(j, this.shown);
     const s = this.shown;
-    this.pelvisG.position.copy(s.pelvis);
-    this.pelvisG.quaternion.copy(s.pelvisQ);
-    this.chestG.position.copy(s.chest);
-    this.chestG.quaternion.copy(s.chestQ);
-    this.headG.position.copy(s.head);
-    this.headG.quaternion.copy(s.headQ);
-    this.footL.position.copy(s.ankleL);
-    this.footL.quaternion.copy(s.footLQ);
-    this.footR.position.copy(s.ankleR);
-    this.footR.quaternion.copy(s.footRQ);
-    for (const [l, a, b] of this.limbs) l.place(s[a] as THREE.Vector3, s[b] as THREE.Vector3);
-    for (const [m, k] of this.balls) m.position.copy(s[k] as THREE.Vector3);
-    // glove along the forearm, pocket toward the chest's front
-    sA.subVectors(s.handL, s.elbowL).normalize();
-    this.gloveG.quaternion.setFromUnitVectors(Y, sA);
-    this.gloveG.position.copy(s.elbowL).addScaledVector(sA, FORE_MESH);
-    // the throwing hand wraps the back of the ball
-    sA.subVectors(s.handR, s.elbowR).normalize();
-    this.handR.position.copy(s.handR).addScaledVector(sA, -0.045);
-    this.handR.quaternion.setFromUnitVectors(Y, sA);
+    this.body.pose(0, s);
     this.shadow.position.set(s.pelvis.x, groundAt(s.pelvis.x, s.pelvis.z) + 0.004, s.pelvis.z + 0.1);
     this.shadow.scale.setScalar(0.62);
     this.root.updateMatrixWorld();
@@ -647,9 +462,9 @@ export class PitcherRig {
   }
 
   dispose() {
-    for (const g of this.geometries) g.dispose();
-    for (const m of this.materials) m.dispose();
-    for (const t of this.textures) t.dispose();
+    this.body.dispose();
+    this.shadow.geometry.dispose();
+    this.shadow.material.dispose();
   }
 }
 

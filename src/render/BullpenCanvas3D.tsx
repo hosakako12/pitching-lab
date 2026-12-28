@@ -679,12 +679,13 @@ export const BullpenCanvas3D: React.FC = () => {
     scene.add(field.group);
     const env = createSoftboxEnvironment(renderer);
     scene.environment = env.texture;
-    scene.environmentIntensity = 0.32;
+    // enough for the shine of the helmet, the bat and the leather; the whites stay under the read-outs
+    scene.environmentIntensity = 0.38;
     const sky = new THREE.HemisphereLight('#9fb4dc', '#26341f', 0.75);
     // lights behind the camera on the pitcher's front, and a rim from the banks over the outfield
     const key = new THREE.DirectionalLight('#fff3e4', 2.1);
     key.position.set(-9, 18, 30);
-    const rim = new THREE.DirectionalLight('#dfe8ff', 1.3);
+    const rim = new THREE.DirectionalLight('#dfe8ff', 1.7);
     rim.position.set(9, 16, -30);
     const spot = new THREE.SpotLight('#fff0df', 11, 7, 0.24, 1, 2);
     scene.add(sky, key, rim, spot, spot.target);

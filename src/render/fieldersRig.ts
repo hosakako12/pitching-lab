@@ -3,13 +3,15 @@ import {
   createFielderState, FIELDER_HOME, FIELDER_IDS, fielderStateAt, THROW_RELEASE, type FielderPoseState, type FieldingPlay,
 } from '../sim/fielding';
 import { GRAVITY_MS2 } from '../sim/physics';
-import { createJoints, HEAD_TOP, SEG, solveTwoBone, type PitcherJoints } from './pitcherRig';
+import { createJoints, FIELD_BUILD, SEG, solveTwoBone, type PitcherJoints } from './pitcherRig';
+import { ROAD } from './playerTextures';
+import { PlayerBody } from './playerVisuals';
 import { Ribbon } from './shaders';
 
 /**
  * The seven fielders behind the pitcher, at their real size in their real places, in the road greys of the pitcher.
- * They are posed from the plan of the play; every body is made of the same two shapes, drawn as instances, so that all
- * of them together cost three draw calls. Nothing is allocated while they move.
+ * They are posed from the plan of the play; all of them are instances of the pitcher's own body, so that together, with
+ * their shadows, they cost three draw calls. Nothing is allocated while they move.
  *
  * A fielder is posed in his own frame: origin on the ground between his feet, +z ahead, +y up, +x his left (the glove).
  */
@@ -151,47 +153,14 @@ export class FielderPoser {
 const reach2 = new THREE.Vector3();
 
 // ---------------------------------------------------------------------------------------------------------------------
-// The bodies: limbs and balls
+// On the field
 // ---------------------------------------------------------------------------------------------------------------------
 
-type Point = { [K in keyof PitcherJoints]: PitcherJoints[K] extends THREE.Vector3 ? K : never }[keyof PitcherJoints];
-type Turn = Exclude<keyof PitcherJoints, Point>;
+/** They are never seen as close as the pitcher: fewer sides to every shape, and smaller sheets. */
+const FIELDER_DETAIL = 0.6;
+const FIELDER_SHEET = 512;
 
-const GREY = '#9aa0a8';
-const NAVY = '#18223a';
-const SKIN = '#c28a68';
-const CLEAT = '#0e0f12';
-const LEATHER = '#8a4d26';
-
-/** From joint to joint (a share of the way), a radius and a colour. */
-const LIMBS: ReadonlyArray<readonly [Point, Point, number, number, number, string]> = [
-  ['hipL', 'kneeL', 0, 1, 0.083, GREY], ['hipR', 'kneeR', 0, 1, 0.083, GREY],
-  ['kneeL', 'ankleL', 0, 0.55, 0.062, GREY], ['kneeR', 'ankleR', 0, 0.55, 0.062, GREY],
-  ['kneeL', 'ankleL', 0.5, 1, 0.049, NAVY], ['kneeR', 'ankleR', 0.5, 1, 0.049, NAVY],
-  ['shoulderL', 'elbowL', 0, 0.5, 0.062, GREY], ['shoulderR', 'elbowR', 0, 0.5, 0.062, GREY],
-  ['shoulderL', 'elbowL', 0.45, 1, 0.05, NAVY], ['shoulderR', 'elbowR', 0.45, 1, 0.05, NAVY],
-  ['elbowL', 'handL', 0, 0.8, 0.043, NAVY], ['elbowR', 'handR', 0, 0.85, 0.043, NAVY],
-  ['neck', 'head', -0.3, 0.9, 0.052, SKIN],
-];
-/** An ellipsoid at a joint, turned with a part of the body, off its centre, with its half axes. */
-const BALLS: ReadonlyArray<readonly [Point, Turn, readonly [number, number, number], readonly [number, number, number], string]> = [
-  ['pelvis', 'pelvisQ', [0, 0, 0], [0.17, 0.14, 0.125], GREY],
-  ['pelvis', 'pelvisQ', [0, 0.095, 0], [0.163, 0.032, 0.122], NAVY],
-  ['chest', 'chestQ', [0, 0.25, 0], [0.19, 0.26, 0.122], GREY],
-  ['shoulderL', 'chestQ', [0, 0, 0], [0.07, 0.07, 0.07], GREY],
-  ['shoulderR', 'chestQ', [0, 0, 0], [0.07, 0.07, 0.07], GREY],
-  ['kneeL', 'footLQ', [0, 0, 0], [0.066, 0.066, 0.066], GREY],
-  ['kneeR', 'footRQ', [0, 0, 0], [0.066, 0.066, 0.066], GREY],
-  ['ankleL', 'footLQ', [0, -0.04, 0.07], [0.052, 0.042, 0.15], CLEAT],
-  ['ankleR', 'footRQ', [0, -0.04, 0.07], [0.052, 0.042, 0.15], CLEAT],
-  ['head', 'headQ', [0, 0, 0], [0.1, 0.112, 0.102], SKIN],
-  ['head', 'headQ', [0, 0.05, -0.004], [0.107, HEAD_TOP - 0.05, 0.111], NAVY],
-  ['head', 'headQ', [0, 0.036, 0.11], [0.078, 0.012, 0.078], NAVY],
-  ['handL', 'chestQ', [0, 0, 0], [0.11, 0.13, 0.07], LEATHER],
-  ['handR', 'chestQ', [0, 0, 0], [0.044, 0.05, 0.044], SKIN],
-];
-
-const Y = new THREE.Vector3(0, 1, 0);
+const Y= new THREE.Vector3(0, 1, 0);
 const SHADOW_Y = 0.02;
 
 /** Points along the streak of a throw, and how long it stays once the ball has arrived (s of the play). */
@@ -223,8 +192,9 @@ export class FieldersRig {
   readonly posers: readonly FielderPoser[] = FIELDER_IDS.map(() => new FielderPoser());
   readonly ring = new THREE.Group();
   readonly streak = new Ribbon(STREAK_N, '#ffffff', 0.03);
-  private readonly limbs: THREE.InstancedMesh;
-  private readonly balls: THREE.InstancedMesh;
+  private readonly body = new PlayerBody({
+    team: ROAD, build: FIELD_BUILD, hands: 'glove', count: FIELDER_IDS.length, detail: FIELDER_DETAIL, sheet: FIELDER_SHEET, roster: true,
+  });
   private readonly shadows: THREE.InstancedMesh;
   private readonly ringMat: THREE.ShaderMaterial;
   private readonly geometries: THREE.BufferGeometry[] = [];
@@ -233,26 +203,8 @@ export class FieldersRig {
   private last: FieldingPlay | null = null;
 
   constructor() {
-    const n = FIELDER_IDS.length;
-    const cloth = new THREE.MeshStandardMaterial({ roughness: 0.78, metalness: 0 });
-    const instances = (geometry: THREE.BufferGeometry, material: THREE.Material, count: number) => {
-      const m = new THREE.InstancedMesh(geometry, material, count);
-      m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-      // they are all over the field: there is nothing to cull
-      m.frustumCulled = false;
-      this.geometries.push(geometry);
-      this.materials.push(material);
-      this.root.add(m);
-      return m;
-    };
-    this.limbs = instances(new THREE.CylinderGeometry(0.8, 1, 1, 9, 1), cloth, n * LIMBS.length);
-    this.balls = instances(new THREE.SphereGeometry(1, 12, 9), cloth, n * BALLS.length);
-    const color = new THREE.Color();
-    for (let f = 0; f < n; f++) {
-      LIMBS.forEach((l, i) => this.limbs.setColorAt(f * LIMBS.length + i, color.set(l[5])));
-      BALLS.forEach((b, i) => this.balls.setColorAt(f * BALLS.length + i, color.set(b[4])));
-    }
-    this.shadows = instances(
+    this.root.add(this.body.cloth, this.body.gear);
+    this.shadows = new THREE.InstancedMesh(
       new THREE.CircleGeometry(1, 20).rotateX(-Math.PI / 2),
       new THREE.ShaderMaterial({
         transparent: true,
@@ -260,9 +212,15 @@ export class FieldersRig {
         vertexShader: 'varying vec2 vP; void main(){ vP = position.xz; gl_Position = projectionMatrix*modelViewMatrix*instanceMatrix*vec4(position,1.); }',
         fragmentShader: 'varying vec2 vP; void main(){ float r = length(vP); gl_FragColor = vec4(0.,0.,0., .6*exp(-r*r*3.)*(1.-smoothstep(.8,1.,r))); }',
       }),
-      n,
+      FIELDER_IDS.length,
     );
+    this.shadows.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    // they are all over the field: there is nothing to cull
+    this.shadows.frustumCulled = false;
     this.shadows.renderOrder = -5;
+    this.geometries.push(this.shadows.geometry);
+    this.materials.push(this.shadows.material as THREE.Material);
+    this.root.add(this.shadows);
 
     // the ring on the grass, and a low rim of light on it: from behind the plate the grass is seen almost edge on
     this.ringMat = new THREE.ShaderMaterial({
@@ -322,8 +280,6 @@ export class FieldersRig {
       else this.goBack(i, f.dt);
       this.put(i, st, this.posers[i].pose(st, f.look, f.alert, f.dt, f.time, f.breath));
     }
-    this.limbs.instanceMatrix.needsUpdate = true;
-    this.balls.instanceMatrix.needsUpdate = true;
     this.shadows.instanceMatrix.needsUpdate = true;
 
     const ring = play?.landingSpot
@@ -384,24 +340,8 @@ export class FieldersRig {
   /** Writes one body into the instances. */
   private put(f: number, st: FielderPoseState, j: PitcherJoints) {
     q.setFromAxisAngle(Y, Math.PI - st.yawRad);
-    body.compose(v.set(st.pos[0], st.lift, -st.pos[1]), q, scale.set(1, 1, 1));
-    for (let i = 0; i < LIMBS.length; i++) {
-      const l = LIMBS[i];
-      const a = j[l[0]];
-      dir.subVectors(j[l[1]], a);
-      const length = Math.max(1e-4, dir.length());
-      v.copy(a).addScaledVector(dir, (l[2] + l[3]) / 2);
-      q.setFromUnitVectors(Y, dir.multiplyScalar(1 / length));
-      part.compose(v, q, scale.set(l[4], length * (l[3] - l[2]), l[4])).premultiply(body);
-      part.toArray(this.limbs.instanceMatrix.array, (f * LIMBS.length + i) * 16);
-    }
-    for (let i = 0; i < BALLS.length; i++) {
-      const b = BALLS[i];
-      const turn = j[b[1]];
-      v.set(b[2][0], b[2][1], b[2][2]).applyQuaternion(turn).add(j[b[0]]);
-      part.compose(v, turn, scale.set(b[3][0], b[3][1], b[3][2])).premultiply(body);
-      part.toArray(this.balls.instanceMatrix.array, (f * BALLS.length + i) * 16);
-    }
+    this.body.place(f, part.compose(v.set(st.pos[0], st.lift, -st.pos[1]), q, ONE));
+    this.body.pose(f, j);
     // smaller while he is off the ground
     part.makeScale(0.7 - 0.2 * Math.min(1, st.lift), 1, 0.7 - 0.2 * Math.min(1, st.lift));
     part.setPosition(st.pos[0], SHADOW_Y, -st.pos[1]);
@@ -409,16 +349,15 @@ export class FieldersRig {
   }
 
   dispose() {
-    for (const m of [this.limbs, this.balls, this.shadows]) m.dispose();
+    this.body.dispose();
+    this.shadows.dispose();
     for (const g of this.geometries) g.dispose();
-    for (const m of new Set(this.materials)) m.dispose();
+    for (const m of this.materials) m.dispose();
     this.streak.dispose();
   }
 }
 
 const q = new THREE.Quaternion();
 const v = new THREE.Vector3();
-const dir = new THREE.Vector3();
-const scale = new THREE.Vector3();
+const ONE = new THREE.Vector3(1, 1, 1);
 const part = new THREE.Matrix4();
-const body = new THREE.Matrix4();
