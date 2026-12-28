@@ -163,6 +163,8 @@ interface PitchStoreState {
   battingPitch: BullpenThrow | null;
   /** bullpenClock() when that pitch crosses the plate */
   battingArriveAt: number;
+  /** The batter was not told where the pitch under way goes: settled when its delivery starts */
+  battingSecret: boolean;
   battingSwing: BattingSwing | null;
   /** The pitch before, told in full; null again once the next delivery starts */
   battingLast: BattingOutcome | null;
@@ -261,6 +263,10 @@ function computeResult(
   });
 }
 
+/** Whether a pitch started now goes where the batter is not told. */
+const hidesCourse = (s: Pick<PitchStoreState, 'battingPitchMode' | 'battingCourseRandom'>): boolean =>
+  s.battingPitchMode === 'random' || s.battingCourseRandom;
+
 /** Launch rule of the view on screen. At bat, the pitcher always hits his spot. */
 const launchMode = (s: Pick<PitchStoreState, 'cameraView' | 'compareMode' | 'bullpenAimMode' | 'bullpenRole'>): CompareMode =>
   s.cameraView !== 'bullpen' ? s.compareMode : s.bullpenRole === 'bat' ? 'aim_zone' : s.bullpenAimMode;
@@ -335,6 +341,7 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
   battingStyle: 'power',
   ...NO_PITCH,
   battingArriveAt: 0,
+  battingSecret: false,
   battingStats: NO_STATS,
   battingCount: 0,
   battingResultAt: 0,
@@ -627,7 +634,8 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
     }
   },
 
-  clearHistory: () => set((s) => ({ history: [s.currentResult] })),
+  // in the bullpen the pitch on hand has not been thrown yet: it is no part of the record
+  clearHistory: () => set((s) => ({ history: s.cameraView === 'bullpen' ? [] : [s.currentResult] })),
 
   setBullpenAimMode: (bullpenAimMode) =>
     set((s) => ({ bullpenAimMode, currentResult: recompute({ ...s, bullpenAimMode }) })),
@@ -731,6 +739,7 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
       bullpenPhase: 'delivery',
       bullpenWindupAt: now,
       bullpenLock: lock,
+      battingSecret: hidesCourse(s),
       ...NO_PITCH,
       // straight from the result: the cursor is still where the last pitch was met
       ...(s.bullpenPhase === 'result' ? { battingCursor: TARGET_HOME } : {}),
@@ -832,6 +841,18 @@ function lockOf(s: PitchStoreState): BullpenLock {
 // Derived views of the store. Each keeps its last answer, so a React selector gets the same object back until
 // something it depends on changes, and the 3-D view can ask every frame for free.
 // ---------------------------------------------------------------------------------------------------------------------
+
+/** A pitch at bat is under way: nothing over the view may take the finger, or a key, away from it. */
+export const selectAtBatLive = (s: Pick<PitchStoreState, 'cameraView' | 'bullpenRole' | 'bullpenPhase'>): boolean =>
+  s.cameraView === 'bullpen' && s.bullpenRole === 'bat' && (s.bullpenPhase === 'delivery' || s.bullpenPhase === 'flight');
+
+/**
+ * Whether the glove keeps the course to itself at bat. For a pitch under way that was settled when it started: switching
+ * to コース固定 meanwhile must not show where it is going.
+ */
+export const selectCourseSecret = (
+  s: Pick<PitchStoreState, 'bullpenPhase' | 'battingSecret' | 'battingPitchMode' | 'battingCourseRandom'>,
+): boolean => (s.bullpenPhase === 'delivery' || s.bullpenPhase === 'flight' ? s.battingSecret : hidesCourse(s));
 
 type Derived = Pick<
   PitchStoreState,

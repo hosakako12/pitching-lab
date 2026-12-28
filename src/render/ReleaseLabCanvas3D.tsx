@@ -28,6 +28,7 @@ import {
   T_MIN,
   type ReleasePose,
 } from './releaseClip';
+import { PixelBudget } from './pixelBudget';
 import { createContactUniforms, createSkinMaterial, HairArrow, Ribbon } from './shaders';
 import { createBackdrop, createSoftboxEnvironment, createStudioPost } from './studio';
 
@@ -116,8 +117,8 @@ export const ReleaseLabCanvas3D: React.FC = () => {
     let disposed = false;
 
     const coarse = window.matchMedia?.('(pointer:coarse)').matches;
-    let dpr = Math.min(window.devicePixelRatio || 1, 2);
-    renderer.setPixelRatio(dpr);
+    const pixels = new PixelBudget(Math.min(window.devicePixelRatio || 1, 2), 1.25);
+    renderer.setPixelRatio(pixels.dpr);
     renderer.toneMapping = THREE.NoToneMapping;
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -194,10 +195,14 @@ export const ReleaseLabCanvas3D: React.FC = () => {
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
-      post.resize(w, h, dpr);
+      post.resize(w, h, pixels.dpr);
       (backdrop.material as THREE.ShaderMaterial).uniforms.uAspect.value = w / h;
     };
-    const ro = new ResizeObserver(resize);
+    // sizing a canvas empties it: do it in the frame that draws it again, or the view blinks
+    let stale = false;
+    const ro = new ResizeObserver(() => {
+      stale = true;
+    });
     ro.observe(container);
     resize();
 
@@ -267,8 +272,6 @@ export const ReleaseLabCanvas3D: React.FC = () => {
 
     let raf = 0;
     let last = performance.now();
-    let slow = 16;
-    let cool = 0;
     const frame = (now: number) => {
       raf = requestAnimationFrame(frame);
       const raw = now - last;
@@ -276,12 +279,13 @@ export const ReleaseLabCanvas3D: React.FC = () => {
       if (gl.lost()) return;
       const dt = Math.min(0.05, raw / 1000);
       // keep it fluid on weaker phones
-      slow += (Math.min(raw, 100) - slow) * 0.05;
-      if (++cool > 90 && slow > 24 && dpr > 1.25) {
-        dpr = Math.max(1.25, dpr - 0.25);
-        renderer.setPixelRatio(dpr);
+      if (pixels.frame(raw)) {
+        renderer.setPixelRatio(pixels.dpr);
+        stale = true;
+      }
+      if (stale) {
+        stale = false;
         resize();
-        cool = 0;
       }
 
       const st = usePitchStore.getState();
@@ -499,6 +503,7 @@ export const ReleaseLabCanvas3D: React.FC = () => {
       disposed = true;
       cancelAnimationFrame(raf);
       ro.disconnect();
+      gl.forget(scene);
       container.removeEventListener('pointerdown', down);
       container.removeEventListener('pointermove', move);
       container.removeEventListener('pointerup', up);

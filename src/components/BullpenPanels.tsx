@@ -3,7 +3,7 @@ import {
   AIM_MODE_COPY, courseLabelJa, differsFromRecipe, findRecipe, type BullpenThrow,
 } from '../sim/bullpen';
 import { GRIP_STYLES, resolveGripStyle, type PitcherInput } from '../sim/pitchModel';
-import { selectRecipeDelta, usePitchStore } from '../store/usePitchStore';
+import { selectAtBatLive, selectRecipeDelta, usePitchStore } from '../store/usePitchStore';
 import { signed } from './format';
 
 /** Whether a pitch differs from its recipe in more than the grip: seam, twist, effort or pressure. */
@@ -35,6 +35,7 @@ export const BullpenAim: React.FC = () => {
 export const RecipeDeltaStrip: React.FC = () => {
   const d = usePitchStore(selectRecipeDelta);
   const reset = usePitchStore((s) => s.resetToBaseRecipe);
+  const live = usePitchStore(selectAtBatLive);
   if (!d) return null;
   const label = `${d.baseShortJa}標準比 球速 ${signed(d.deltaKmh)} km/h、回転 ${signed(d.deltaRpm)} rpm、横 ${signed(d.deltaHbCm)} cm、縦 ${signed(d.deltaIvbCm)} cm`;
   return (
@@ -44,7 +45,7 @@ export const RecipeDeltaStrip: React.FC = () => {
       <span className={`rpm ${tone(d.deltaRpm, 20)}`}>{signed(d.deltaRpm)}<small>rpm</small></span>
       <span className={tone(d.deltaHbCm)}>横{signed(d.deltaHbCm)}</span>
       <span className={tone(d.deltaIvbCm)}>縦{signed(d.deltaIvbCm)}<small>cm</small></span>
-      <button type="button" className="back" onClick={reset} aria-label={`${d.baseShortJa}の標準に戻す`}>戻す</button>
+      <button type="button" className="back" aria-disabled={live} onClick={reset} aria-label={`${d.baseShortJa}の標準に戻す`}>戻す</button>
     </span>
   );
 };

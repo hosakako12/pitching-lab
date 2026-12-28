@@ -1,7 +1,7 @@
 import React from 'react';
 import { averageJa, OUTCOME_JA, SWING_STYLES, TIMING_JA } from '../sim/batting';
 import { findRecipe } from '../sim/bullpen';
-import { usePitchStore, type BattingOutcome, type BattingPitchMode, type BullpenRole } from '../store/usePitchStore';
+import { selectAtBatLive, usePitchStore, type BattingOutcome, type BattingPitchMode, type BullpenRole } from '../store/usePitchStore';
 import { ArmAngleControl } from './ArmAngleControl';
 import { signed } from './format';
 
@@ -12,10 +12,11 @@ const PITCH_MODES: Array<[BattingPitchMode, string]> = [['fixed', '球種固定'
 export const RoleSwitch: React.FC = () => {
   const role = usePitchStore((s) => s.bullpenRole);
   const setRole = usePitchStore((s) => s.setBullpenRole);
+  const live = usePitchStore(selectAtBatLive);
   return (
     <div className="roles seg" role="group" aria-label="モード">
       {ROLES.map(([id, l]) => (
-        <button key={id} type="button" className={role === id ? 'on' : ''} aria-pressed={role === id} onClick={() => setRole(id)}>
+        <button key={id} type="button" className={role === id ? 'on' : ''} aria-pressed={role === id} aria-disabled={live} onClick={() => setRole(id)}>
           {l}
         </button>
       ))}
@@ -27,10 +28,11 @@ export const RoleSwitch: React.FC = () => {
 export const BattingPitchSwitch: React.FC = () => {
   const mode = usePitchStore((s) => s.battingPitchMode);
   const setMode = usePitchStore((s) => s.setBattingPitchMode);
+  const live = usePitchStore(selectAtBatLive);
   return (
     <div className="seg" role="group" aria-label="球種の決め方">
       {PITCH_MODES.map(([id, l]) => (
-        <button key={id} type="button" className={mode === id ? 'on' : ''} aria-pressed={mode === id} onClick={() => setMode(id)}>
+        <button key={id} type="button" className={mode === id ? 'on' : ''} aria-pressed={mode === id} aria-disabled={live} onClick={() => setMode(id)}>
           {l}
         </button>
       ))}
@@ -131,7 +133,7 @@ export const BattingBar: React.FC = () => {
   return (
     <section className="timeline bullpen">
       <div className="result batting">
-        <p>
+        <p aria-live="polite">
           {last && r ? (
             <>
               <b>

@@ -96,7 +96,11 @@ export const TrajectoryCanvas3D: React.FC = () => {
       post.resize(w, h, dpr);
       (backdrop.material as THREE.ShaderMaterial).uniforms.uAspect.value = w / h;
     };
-    const ro = new ResizeObserver(resize);
+    // sizing a canvas empties it: do it in the frame that draws it again, or the view blinks
+    let stale = false;
+    const ro = new ResizeObserver(() => {
+      stale = true;
+    });
     ro.observe(el);
     resize();
 
@@ -117,6 +121,10 @@ export const TrajectoryCanvas3D: React.FC = () => {
       const dt = Math.min(0.05, (now - last) / 1000);
       last = now;
       if (gl.lost()) return;
+      if (stale) {
+        stale = false;
+        resize();
+      }
       const st = usePitchStore.getState();
       const res = st.currentResult;
       const T = Math.max(0.25, res.flightTimeMs / 1000);
@@ -185,6 +193,7 @@ export const TrajectoryCanvas3D: React.FC = () => {
     return () => {
       cancelAnimationFrame(raf);
       ro.disconnect();
+      gl.forget(scene);
       stadiumAudio.stopPitch();
       trail.dispose();
       ghost.dispose();

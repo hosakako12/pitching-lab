@@ -7,6 +7,7 @@ import {
 } from './components/BattingPanels';
 import { BullpenAim, BullpenBar, BullpenCallout, BullpenLog, RecipeDeltaStrip } from './components/BullpenPanels';
 import { centreActive } from './components/centreActive';
+import { OWN_SPACE_AT_BAT, stopDisabled } from './components/disabledGuard';
 import { signed } from './components/format';
 import { GripStyleSelector } from './components/GripStyleSelector';
 import { MovementPlotModal } from './components/MovementPlotModal';
@@ -21,7 +22,7 @@ import { FlightTrack } from './render/flightTrack';
 import { phaseLabel, T_MAX, wristAngles } from './render/releaseClip';
 import { TrajectoryCanvas3D } from './render/TrajectoryCanvas3D';
 import { PITCH_RECIPES, type CompareMode } from './sim/pitchModel';
-import { usePitchStore, type CameraView, type ControlTab, type ReleaseCameraAngle } from './store/usePitchStore';
+import { selectAtBatLive, usePitchStore, type CameraView, type ControlTab, type ReleaseCameraAngle } from './store/usePitchStore';
 
 const RELEASE_VIEWS: Array<[ReleaseCameraAngle, string]> = [['behind', '一直線'], ['fingers', '指先'], ['side', '手首']];
 const FLIGHT_VIEWS: Array<[CameraView, string]> = [['pitcher', '投手'], ['side', '真横'], ['catcher', '捕手']];
@@ -38,7 +39,7 @@ export default function App() {
   const bat = bullpen && s.bullpenRole === 'bat';
   const random = bat && s.battingPitchMode === 'random';
   // a thumb steering the meet cursor must not land on a switch that calls the pitch off
-  const steering = bat && (s.bullpenPhase === 'delivery' || s.bullpenPhase === 'flight');
+  const steering = selectAtBatLive(s);
   const go = (view: CameraView) => {
     s.setCameraView(view);
     if (view === 'release') s.setReleasePlaying(true);
@@ -70,9 +71,8 @@ export default function App() {
       }
       if (e.key !== ' ' || modal || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
       // a focused control keeps its own meaning of the space bar; a slider has none, so in the bullpen it throws
-      // (at bat the big button is no exception: its click would only come when the key is let go, too late for a swing)
       const atBat = st.cameraView === 'bullpen' && st.bullpenRole === 'bat';
-      const own = atBat ? 'button:not(.at-bat), a'
+      const own = atBat ? OWN_SPACE_AT_BAT
         : st.cameraView === 'bullpen' ? 'button, a' : 'button, input, select, textarea, a, [role="slider"]';
       if (e.target instanceof Element && e.target.closest(own)) return;
       e.preventDefault();
@@ -95,7 +95,7 @@ export default function App() {
           if (bullpen && e.detail > 0 && e.target instanceof Element) e.target.closest<HTMLElement>('button')?.blur();
         }}
       >
-        <section className={steering ? 'view steering' : 'view'}>
+        <section className={steering ? 'view steering' : 'view'} onClickCapture={stopDisabled}>
           {release ? <ReleaseLabCanvas3D /> : bullpen ? <BullpenCanvas3D /> : <TrajectoryCanvas3D />}
 
           <header className="top">
@@ -112,10 +112,10 @@ export default function App() {
               )}
             </div>
             <nav>
-              <button type="button" className="icon" onClick={() => s.setShowMovementMap(true)} aria-label="変化量">
+              <button type="button" className="icon" aria-disabled={steering} onClick={() => s.setShowMovementMap(true)} aria-label="変化量">
                 <ScatterChart size={19} strokeWidth={1.5} />
               </button>
-              <button type="button" className="icon" onClick={() => s.setShowProfileSheet(true)} aria-label="設定">
+              <button type="button" className="icon" aria-disabled={steering} onClick={() => s.setShowProfileSheet(true)} aria-label="設定">
                 <SlidersHorizontal size={19} strokeWidth={1.5} />
               </button>
             </nav>
@@ -185,7 +185,7 @@ export default function App() {
           <div className="angles">
             {release
               ? RELEASE_VIEWS.map(([id, l]) => (
-                  <button key={id} type="button" className={s.releaseCamAngle === id ? 'on' : ''} onClick={() => s.setReleaseCamAngle(id)}>
+                  <button key={id} type="button" className={s.releaseCamAngle === id ? 'on' : ''} aria-pressed={s.releaseCamAngle === id} onClick={() => s.setReleaseCamAngle(id)}>
                     {l}
                   </button>
                 ))
@@ -200,14 +200,14 @@ export default function App() {
                     </div>
                   )
                 : FLIGHT_VIEWS.map(([id, l]) => (
-                    <button key={id} type="button" className={s.cameraView === id ? 'on' : ''} onClick={() => s.setCameraView(id)}>
+                    <button key={id} type="button" className={s.cameraView === id ? 'on' : ''} aria-pressed={s.cameraView === id} onClick={() => s.setCameraView(id)}>
                       {l}
                     </button>
                   ))}
             <i />
             {!bullpen && <button type="button" className="switch main" onClick={() => go('bullpen')}>投球練習</button>}
-            {!release && <button type="button" className="switch" onClick={() => go('release')}>手元</button>}
-            {(release || bullpen) && <button type="button" className="switch" onClick={() => go('pitcher')}>弾道</button>}
+            {!release && <button type="button" className="switch" aria-disabled={steering} onClick={() => go('release')}>手元</button>}
+            {(release || bullpen) && <button type="button" className="switch" aria-disabled={steering} onClick={() => go('pitcher')}>弾道</button>}
           </div>
         </section>
 

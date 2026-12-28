@@ -156,8 +156,11 @@ const reach2 = new THREE.Vector3();
 // On the field
 // ---------------------------------------------------------------------------------------------------------------------
 
-/** They are never seen as close as the pitcher: fewer sides to every shape, and smaller sheets. */
-const FIELDER_DETAIL = 0.6;
+/**
+ * They are never seen as close as the pitcher: fewer sides to every shape, and smaller sheets. On a phone the lens of a
+ * play brings them to about 80 CSS px to the metre at the most, where their outline is still true to half a pixel.
+ */
+export const FIELDER_DETAIL = 0.5;
 const FIELDER_SHEET = 512;
 
 const Y= new THREE.Vector3(0, 1, 0);

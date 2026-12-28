@@ -99,6 +99,7 @@ export const ArmAngleControl: React.FC = () => {
               key={s.label}
               type="button"
               className={Math.abs(alpha - s.alpha) <= 6 ? 'on' : ''}
+              aria-pressed={Math.abs(alpha - s.alpha) <= 6}
               onClick={() => setInputPartial({ alpha: s.alpha }, true)}
             >
               {s.label}

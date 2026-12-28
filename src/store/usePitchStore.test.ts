@@ -4,8 +4,8 @@ import { INPUT_LIMITS, PITCH_RECIPES, simulateBreakingPitch, type GripStyleId, t
 import { PROFILE_LIMITS } from '../sim/sanitize';
 import { SWING_LEAD_MS } from '../sim/batting';
 import {
-  BATTED_MAX_MS, BATTING_GUARD_MS, BATTING_HOLD_MS, cancelBullpenTimer, RESULT_HOLD_MS, selectBaseResult, selectBreakPreview, selectGhostPreview, selectRecipeDelta,
-  usePitchStore,
+  BATTED_MAX_MS, BATTING_GUARD_MS, BATTING_HOLD_MS, cancelBullpenTimer, RESULT_HOLD_MS, selectAtBatLive, selectBaseResult, selectBreakPreview, selectCourseSecret,
+  selectGhostPreview, selectRecipeDelta, usePitchStore,
 } from './usePitchStore';
 
 const initial = usePitchStore.getState();
@@ -262,6 +262,17 @@ describe('1-tap pitching', () => {
   });
 });
 
+describe('clearing the record of the movement map', () => {
+  it('keeps the pitch on screen, but in the bullpen that one has not been thrown yet', () => {
+    get().throwCurrentPitch(false);
+    get().clearHistory();
+    expect(get().history).toEqual([get().currentResult]);
+    get().setCameraView('bullpen');
+    get().clearHistory();
+    expect(get().history).toEqual([]);
+  });
+});
+
 describe('batting practice', () => {
   beforeEach(() => {
     vi.useFakeTimers();
@@ -376,6 +387,31 @@ describe('batting practice', () => {
     toResult();
     expect(get().battingLast).toMatchObject({ swing: null, result: { outcome: 'called_strike' } });
     expect(get().battingStats).toMatchObject({ ab: 0, takes: 1 });
+  });
+
+  it('a course that was hidden when the pitch started stays hidden until it is over, whatever is switched meanwhile', () => {
+    expect(selectCourseSecret(get())).toBe(true);
+    toFlight();
+    get().setBattingCourseRandom(false);
+    expect(selectCourseSecret(get())).toBe(true);
+    toResult();
+    expect(selectCourseSecret(get())).toBe(false);
+    get().bullpenReady();
+    // and one that was told stays told
+    toFlight();
+    get().setBattingCourseRandom(true);
+    expect(selectCourseSecret(get())).toBe(false);
+  });
+
+  it('is live from the first move of the pitcher until the result, at bat only', () => {
+    expect(selectAtBatLive(get())).toBe(false);
+    get().startBattingPitch();
+    expect(selectAtBatLive(get())).toBe(true);
+    vi.advanceTimersByTime(WINDUP_MS);
+    expect(selectAtBatLive(get())).toBe(true);
+    toResult();
+    expect(selectAtBatLive(get())).toBe(false);
+    expect(selectAtBatLive({ cameraView: 'bullpen', bullpenRole: 'pitch', bullpenPhase: 'flight' })).toBe(false);
   });
 
   it('a tap that comes just after the result does not start the next pitch', () => {

@@ -13,8 +13,8 @@ export const MovementPlotModal: React.FC = () => {
   const setShow = usePitchStore((s) => s.setShowMovementMap);
   const cur = usePitchStore((s) => s.currentResult);
   const history = usePitchStore((s) => s.history);
-  // elsewhere the newest entry is the pitch on screen; in the bullpen that one has not been thrown yet
-  const skip = usePitchStore((s) => (s.cameraView === 'bullpen' ? 0 : 1));
+  // the pitch on screen has a dot of its own; one on hand in the bullpen has not been thrown, and is not in the record
+  const skip = usePitchStore((s) => (s.history[0] === s.currentResult ? 1 : 0));
   const clear = usePitchStore((s) => s.clearHistory);
   const lefty = usePitchStore((s) => s.input.lefty);
   if (!show) return null;

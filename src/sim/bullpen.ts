@@ -120,6 +120,9 @@ export interface BullpenThrow {
   custom: boolean;
   /** Short name of the grip when it is not the recipe's own */
   gripJa: string | null;
+  /** Who threw it, and whether the seam effect was off: what its path is drawn from afterwards */
+  profile?: PitcherBaseProfile;
+  disableSsw?: boolean;
 }
 
 export function throwBullpenPitch(params: {
@@ -170,6 +173,8 @@ export function throwBullpenPitch(params: {
     baseRecipeId,
     custom: baseRecipeId !== null && differsFromRecipe(input, baseRecipeId),
     gripJa: baseRecipeId === null ? null : gripNoteJa(input, baseRecipeId),
+    profile,
+    disableSsw,
   };
 }
 
@@ -392,10 +397,9 @@ export const ZONE_BREAK_EXP = 1.85;
 
 /** Builds the live strike-zone break curve (初動 → 終わり) for a thrown pitch. */
 export function zoneBreakPath(
-  pitch: Pick<BullpenThrow, 'result' | 'arrivalX' | 'arrivalZ'>,
-  profile?: PitcherBaseProfile,
-  disableSsw = false,
+  pitch: Pick<BullpenThrow, 'result' | 'arrivalX' | 'arrivalZ' | 'profile' | 'disableSsw'>,
 ): ZoneBreakPath {
+  const { profile, disableSsw } = pitch;
   const end: P2 = [pitch.arrivalX, pitch.arrivalZ];
   const tx = clamp(end[0], ...TARGET_BOUNDS.x);
   const tz = clamp(end[1], ...TARGET_BOUNDS.z);

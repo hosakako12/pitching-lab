@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BAT, BatterPoser, BATTER_SEG, SWING } from './batterRig';
+import { FIELDER_DETAIL } from './fieldersRig';
 import { DELIVERY, FIELD_BUILD, HEAD_TOP, PITCHER_DETAIL, PitcherPoser } from './pitcherRig';
 import { CLOTH, GEAR, HOME, ROAD, SHEET } from './playerTextures';
 import { BONES, createBat, CROWN_TOP, PlayerBody, type BodyJoints, type Build } from './playerVisuals';
@@ -8,7 +9,7 @@ import { BONES, createBat, CROWN_TOP, PlayerBody, type BodyJoints, type Build } 
 const BATTER: Build = { ...BATTER_SEG, shoulder: [0.185, 0.41], neck: 0.46 };
 const pitcher = () => new PlayerBody({ team: ROAD, build: FIELD_BUILD, hands: 'glove', detail: PITCHER_DETAIL });
 const batter = () => new PlayerBody({ team: HOME, build: BATTER, hands: 'bat', helmet: true });
-const fielders = () => new PlayerBody({ team: ROAD, build: FIELD_BUILD, hands: 'glove', count: 7, detail: 0.6, sheet: 512, roster: true });
+const fielders = () => new PlayerBody({ team: ROAD, build: FIELD_BUILD, hands: 'glove', count: 7, detail: FIELDER_DETAIL, sheet: 512, roster: true });
 const triangles = (b: PlayerBody) => (b.cloth.geometry.index!.count + b.gear.geometry.index!.count) / 3;
 
 /** Runs what a material adds to its shader, without a GPU. */
@@ -56,7 +57,7 @@ describe('the sculpted body', () => {
     // the batter fills a third of the screen; the pitcher is 20 m away; the fielders are drawn seven times
     expect(triangles(b)).toBeLessThan(30000);
     expect(triangles(p)).toBeLessThan(18000);
-    expect(triangles(f) * 7).toBeLessThan(75000);
+    expect(triangles(f) * 7).toBeLessThan(55000);
     for (const body of [p, b, f]) body.dispose();
   });
 

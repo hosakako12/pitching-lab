@@ -439,6 +439,15 @@ describe('zoneBreakPath (初動 → 終わり)', () => {
     expect(leftSweeper.end[0]).toBeCloseTo(-sweeper.end[0], 6);
   });
 
+  it('is drawn for the pitcher who threw it, with the seam effect he had', () => {
+    const profile = { vmax: 120, rpm0: 3000 };
+    const thrown = throwBullpenPitch({ input: recipe('sweeper'), ...heart, profile, disableSsw: true });
+    expect(thrown).toMatchObject({ profile, disableSsw: true });
+    const path = zoneBreakPath(thrown);
+    expect(path).not.toEqual(zoneBreakPath({ ...thrown, profile: undefined }));
+    expect(path).not.toEqual(zoneBreakPath({ ...thrown, disableSsw: false }));
+  });
+
   it('keeps the initial point inside PREVIEW_BOX even for low/edge breaking balls', () => {
     for (const id of ['curveball', 'sweeper', 'splitter', 'sinker']) {
       for (const [targetX, targetZ] of [[-0.38, 0.24], [0.38, 0.24], [-0.38, 1.3], [0.38, 1.3]]) {

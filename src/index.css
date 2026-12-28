@@ -91,7 +91,9 @@ button:focus-visible, [tabindex='0']:focus-visible, input:focus-visible {
 }
 .view > :not(.canvas-root) { position: absolute; pointer-events: none; }
 .view button { pointer-events: auto; }
-.view.steering button, .view.steering .vs { pointer-events: none; }
+/* a thumb that steers the meet cursor goes through them */
+.view button[aria-disabled='true'], .view.steering .vs { pointer-events: none; }
+.view button[aria-disabled='true'] { opacity: 0.5; }
 .gl-notice {
   inset: 0;
   display: flex;
@@ -302,7 +304,8 @@ button:focus-visible, [tabindex='0']:focus-visible, input:focus-visible {
 
 /* the call-out once the ball is in the glove: under the zone, in the place of the read-out, clear of pitcher and log */
 .pen .readout { transition: opacity 0.15s; }
-.pen .view:has(.callout) .readout { opacity: 0; }
+/* gone at once, or it would show through the call-out; it fades back in when that leaves */
+.pen .view:has(.callout) .readout { opacity: 0; transition: none; }
 .callout {
   left: 50%;
   bottom: 50px;
@@ -637,6 +640,20 @@ input[type='range']::-moz-range-thumb { width: 20px; height: 20px; border: 0; bo
   .arm { gap: 8px; }
   .options button { font-size: 12px; }
   .big em { font-size: 11px; }
+}
+
+/* a narrow deck, on the smallest phones and beside the view of a small one on its side: three switches and the button */
+@media (max-width: 343px), (orientation: landscape) and (max-width: 800px) and (max-height: 599.98px) {
+  .timeline.bullpen { gap: 8px; }
+  .bullpen .throw.at-bat { min-width: 72px; }
+  .result.batting .tools { gap: 8px; }
+  .result.batting .quiet { font-size: 11px; }
+}
+/* the smallest phones on their side: the switches under the view are as wide as they may be */
+@media (orientation: landscape) and (max-width: 640px) {
+  .angles button { padding-inline: 6px; font-size: 12px; }
+  .angles .seg { margin-left: 0; }
+  .angles .seg button { padding-inline: 6px; font-size: 11px; }
 }
 
 /* ---------- side by side: tablet and desktop ---------- */

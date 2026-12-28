@@ -12,7 +12,7 @@ import { createFielderState, createPlayBall, fielderStateAt, fieldingPlayOf, pla
 import { BALL_RADIUS_M, sampleAtTime, STRIKE_ZONE, Y_PLATE } from '../sim/physics';
 import { toRelease, type PitcherInput, type PitcherBaseProfile, type PitchSimulationResult } from '../sim/pitchModel';
 import {
-  BATTED_PACE, battedShowMs, bullpenClock, selectBreakPreview, selectGhostPreview, usePitchStore,
+  BATTED_PACE, battedShowMs, bullpenClock, selectBreakPreview, selectCourseSecret, selectGhostPreview, usePitchStore,
   type BattingOutcome, type BattingSwing, type BullpenPhase, type BullpenRole,
 } from '../store/usePitchStore';
 import { createBaseball } from './baseballMesh';
@@ -29,6 +29,7 @@ import { FieldersRig, type FieldersFrame } from './fieldersRig';
 import { GlNotice } from './GlNotice';
 import { useGlStage } from './glStage';
 import { DELIVERY, PitcherRig } from './pitcherRig';
+import { PixelBudget } from './pixelBudget';
 import { createContactUniforms, createMittMaterial, Ribbon } from './shaders';
 import { resample, toThree, worldSpin } from './statcastScene';
 import { createSoftboxEnvironment, createStudioPost } from './studio';
@@ -58,6 +59,8 @@ const CURSOR_PX = 11;
 const TAP_PX = 6;
 /** Longest a lift is dated back for reaching the page late (ms). */
 const MAX_HELD_BACK_MS = 50;
+/** The softest the view gets on a phone that cannot keep up (canvas px per CSS px): the players stay crisp. */
+const LEAST_DPR = 1.5;
 /** The glove waits this far behind the front of the plate (m), see-through until the ball is in it. */
 const MITT_BACK_M = 0.14;
 const MITT_CLEAR = 0.3;
@@ -685,8 +688,8 @@ export const BullpenCanvas3D: React.FC = () => {
     const { renderer } = gl;
     let disposed = false;
     const calm = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    renderer.setPixelRatio(dpr);
+    const pixels = new PixelBudget(Math.min(window.devicePixelRatio || 1, 2), LEAST_DPR);
+    renderer.setPixelRatio(pixels.dpr);
     renderer.toneMapping = THREE.NoToneMapping;
     const fail = (what: string) => el.setAttribute('data-error', what);
 
@@ -846,9 +849,13 @@ export const BullpenCanvas3D: React.FC = () => {
       viewWidth = w;
       camera.aspect = w / h;
       renderer.setSize(w, h);
-      post.resize(w, h, dpr);
+      post.resize(w, h, pixels.dpr);
     };
-    const ro = new ResizeObserver(resize);
+    // sizing a canvas empties it: do it in the frame that draws it again, or the view blinks
+    let stale = false;
+    const ro = new ResizeObserver(() => {
+      stale = true;
+    });
     ro.observe(el);
     resize();
 
@@ -1068,7 +1075,8 @@ export const BullpenCanvas3D: React.FC = () => {
     let last = performance.now();
     const frame = (now: number) => {
       raf = requestAnimationFrame(frame);
-      const dt = Math.min(0.05, (now - last) / 1000);
+      const raw = now - last;
+      const dt = Math.min(0.05, raw / 1000);
       last = now;
       if (gl.lost()) return;
       const clock = bullpenClock();
@@ -1077,6 +1085,15 @@ export const BullpenCanvas3D: React.FC = () => {
       const { lefty } = res.input;
       const phaseNow = st.bullpenPhase;
       const lock = st.bullpenLock;
+      // keep it fluid on weaker phones, but never touch the picture while a ball is on its way
+      if (pixels.frame(raw, phaseNow === 'aim')) {
+        renderer.setPixelRatio(pixels.dpr);
+        stale = true;
+      }
+      if (stale) {
+        stale = false;
+        resize();
+      }
 
       // --- the other side of the plate: whatever was in the air is gone
       const bat = st.bullpenRole === 'bat';
@@ -1323,7 +1340,7 @@ export const BullpenCanvas3D: React.FC = () => {
 
       // --- glove: waits on the (locked) target, reads the break, gives with the ball
       // at bat the catcher only shows the course when the player has fixed it himself
-      const secret = bat && (st.battingPitchMode === 'random' || st.battingCourseRandom);
+      const secret = bat && selectCourseSecret(st);
       const tx = secret ? TARGET_HOME[0] : phaseNow === 'delivery' && lock ? lock.targetX : st.targetX;
       const tz = secret ? TARGET_HOME[1] - 0.12 : phaseNow === 'delivery' && lock ? lock.targetZ : st.targetZ;
       const read = live ? (bat ? s(w, 0.8, 0.98) : s(w, 0.5, 0.97)) : 0;
@@ -1376,7 +1393,7 @@ export const BullpenCanvas3D: React.FC = () => {
         : live && flying ? live : null;
       if (trackPitch !== zonePathFor) {
         zonePathFor = trackPitch;
-        zonePath = trackPitch ? zoneBreakPath(trackPitch, st.profile, st.disableSswPreview) : null;
+        zonePath = trackPitch ? zoneBreakPath(trackPitch) : null;
       }
       if (zonePath && trackPitch) {
         const liveTrack = !!live && flying;
@@ -1472,6 +1489,7 @@ export const BullpenCanvas3D: React.FC = () => {
       disposed = true;
       cancelAnimationFrame(raf);
       ro.disconnect();
+      gl.forget(scene);
       el.removeEventListener('touchstart', mine);
       el.removeEventListener('contextmenu', mine);
       el.removeEventListener('pointerdown', down);
