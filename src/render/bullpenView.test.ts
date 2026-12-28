@@ -1,125 +1,158 @@
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { breakPreview, TARGET_BOUNDS, throwBullpenPitch } from '../sim/bullpen';
-import { TIMING } from '../sim/bullpen';
 import { MOUND_RUBBER_Y, STRIKE_ZONE, Y_PLATE } from '../sim/physics';
 import { PITCH_RECIPES, toRelease } from '../sim/pitchModel';
 import {
-  bullpenBand, bullpenBandPx, bullpenLandmarks, captionOffset, fitBullpenShot, flightWarp, placeLabels, RING_PX, RING_SPAN,
-  ringRadius, screenFlight, traceArrow, type ArrowTrace, type LabelBox, type ScreenPoint,
+  batterStage, captionOffset, fitBullpenShot, flightWarp, hudPx, keepInView, onStage, pinToView, pitcherStage, placeLabels, screenFlight,
+  stageFlight, traceArrow, viewBoxPx, type ArrowTrace, type BullpenShot, type LabelBox, type ScreenPoint,
 } from './bullpenView';
 import { DELIVERY, pitcherOutline } from './pitcherRig';
-import { toThree } from './statcastScene';
+import { resample, toThree } from './statcastScene';
 
-/**
- * Size of the 3-D view (CSS px) in each layout, and the least height of the zone a finger can aim in. From behind the
- * pitcher the zone is 22 m away: smaller than a lens on the plate would make it, aimed with a tap or a relative drag.
- */
+/** Size of the 3-D view (CSS px) in each layout, and the least share of its width the strike zone may take. */
 const VIEWS: Array<[string, number, number, number]> = [
-  ['320x568 portrait', 320, 262, 26],
-  ['375x667 portrait', 375, 350, 30],
-  ['390x844 portrait', 390, 500, 45],
-  ['430x932 portrait', 430, 560, 55],
-  ['844x390 landscape', 473, 390, 32],
-  ['1440x900 desktop', 830, 860, 90],
+  ['320x568 portrait', 320, 352, 0.36],
+  ['375x667 portrait', 375, 413, 0.36],
+  ['390x844 portrait', 390, 520, 0.44],
+  ['430x932 portrait', 430, 577, 0.44],
+  ['844x390 landscape', 473, 390, 0.27],
+  ['1440x900 desktop', 830, 860, 0.35],
 ];
 
 describe.each(VIEWS)('%s', (_, W, H, least) => {
-  const lensFor = (marks: THREE.Vector3[]) => {
-    const shot = fitBullpenShot(marks, W / H, H);
-    const cam = new THREE.PerspectiveCamera(shot.fov, W / H, 0.5, 140);
+  const lensOf = (shot: BullpenShot) => {
+    const cam = new THREE.PerspectiveCamera(shot.fov, W / H, 0.3, 400);
     cam.position.copy(shot.pos);
     cam.lookAt(shot.look);
     cam.updateMatrixWorld();
     return cam;
   };
-  const expectInside = (marks: THREE.Vector3[]) => {
-    const cam = lensFor(marks);
-    const band = bullpenBand(H);
-    for (const m of marks) {
-      const q = m.clone().project(cam);
-      expect(Math.abs(q.x)).toBeLessThanOrEqual(band.side + 0.002);
-      expect(q.y).toBeLessThanOrEqual(band.top + 0.002);
-      expect(q.y).toBeGreaterThanOrEqual(band.bottom - 0.002);
-      expect(q.z).toBeLessThan(1);
-    }
-    return cam;
-  };
-  const px = (cam: THREE.Camera, x: number, z: number) => {
-    const q = new THREE.Vector3(x, z, -Y_PLATE).project(cam);
+  const usual = fitBullpenShot(W, H);
+  const cam = lensOf(usual);
+  const stage = pitcherStage(usual, W, H);
+  const screen = (p: THREE.Vector3, lens: THREE.Camera = cam) => {
+    const q = p.clone().project(lens);
     return { x: (q.x * W) / 2, y: (q.y * H) / 2 };
   };
+  const px = (lens: THREE.Camera, x: number, z: number) => screen(new THREE.Vector3(x, z, -Y_PLATE), lens);
+  const { halfWidth: hw, zBottom: z0, zTop: z1 } = STRIKE_ZONE;
 
-  it('shows the glove everywhere it can go, with a zone large enough to aim in', () => {
-    const cam = expectInside(bullpenLandmarks());
-    expect(px(cam, 0, STRIKE_ZONE.zTop).y - px(cam, 0, STRIKE_ZONE.zBottom).y).toBeGreaterThan(least);
+  it('gives the strike zone its ProSpi size: never a stamp again', () => {
+    const w = px(cam, -hw, 0.78).x - px(cam, hw, 0.78).x;
+    const h = px(cam, 0, z1).y - px(cam, 0, z0).y;
+    expect(w / W).toBeGreaterThanOrEqual(least);
+    expect(w / W).toBeLessThanOrEqual(0.56);
+    // its true proportions
+    expect(h / w).toBeCloseTo((z1 - z0) / (2 * hw), 1);
+    if (W === 390) {
+      expect(w).toBeGreaterThanOrEqual(185);
+      expect(h).toBeGreaterThanOrEqual(240);
+      expect(h).toBeLessThanOrEqual(285);
+    }
   });
 
-  it('keeps the zone centred and in the upper part of the free band, clear of the read-outs, the pitcher below', () => {
-    const cam = lensFor(bullpenLandmarks());
-    const band = bullpenBandPx(W, H);
-    const plate = px(cam, 0, 0);
-    const top = px(cam, 0, STRIKE_ZONE.zTop);
-    // centred left to right, the top of the zone under the header and the plate above the read-outs at the bottom
-    expect(Math.abs(plate.x)).toBeLessThan(1);
-    expect(plate.y).toBeGreaterThan(band.bottom);
-    expect(top.y).toBeLessThan(band.top);
-    // the zone sits in the upper half of the band: the lower part is the pitcher's
-    const midZone = (px(cam, 0, STRIKE_ZONE.zTop).y + px(cam, 0, STRIKE_ZONE.zBottom).y) / 2;
-    expect(midZone).toBeGreaterThan((band.top + band.bottom) / 2);
+  it('keeps all nine zones and their corners clear of the read-outs, centred', () => {
+    const hud = hudPx(H);
+    for (const x of [-hw, -hw / 3, hw / 3, hw]) {
+      for (const z of [z0, z0 + 0.2, z0 + 0.4, z1]) {
+        const p = px(cam, x, z);
+        expect(Math.abs(p.x)).toBeLessThan(W / 2 - 40);
+        expect(H / 2 - p.y).toBeGreaterThan(hud.top);
+        expect(p.y + H / 2).toBeGreaterThan(hud.bottom);
+      }
+    }
+    expect(Math.abs(px(cam, 0, 0.78).x)).toBeLessThan(0.5);
   });
 
-  it('does not shrink the zone to make room for the release points', () => {
-    const zoneH = (cam: THREE.Camera) => px(cam, 0, STRIKE_ZONE.zTop).y - px(cam, 0, STRIKE_ZONE.zBottom).y;
-    // only the plate's plane is framed: no arm slot, no release point
-    for (const p of bullpenLandmarks([[0.1, 0.5]])) expect(p.z).toBe(-Y_PLATE);
-    // the zone keeps a fair share of the free band
-    const band = bullpenBandPx(W, H);
-    expect(zoneH(lensFor(bullpenLandmarks())) / (band.top - band.bottom)).toBeGreaterThan(0.13);
+  it('shows the whole cursor everywhere it can be aimed', () => {
+    for (const x of TARGET_BOUNDS.x) {
+      for (const z of TARGET_BOUNDS.z) {
+        const p = px(cam, x, z);
+        expect(W / 2 - Math.abs(p.x)).toBeGreaterThanOrEqual(11);
+        expect(H / 2 - Math.abs(p.y)).toBeGreaterThanOrEqual(11);
+      }
+    }
   });
 
-  it('never lets the pitcher hide the zone: cap and shoulders stay under the plate through the whole delivery', () => {
-    const cam = lensFor(bullpenLandmarks());
-    const plate = px(cam, 0, 0).y;
+  it('never lets the pitcher hide the zone: cap and shoulders stay under it through the whole delivery', () => {
+    const bottom = px(cam, 0, z0).y;
     let highest = -Infinity;
     for (const lefty of [false, true]) {
       for (const alpha of [-20, 10, 40, 65, 75]) {
         const release = toThree(toRelease({ ...PITCH_RECIPES[0].input, alpha, lefty }).posWorld);
         for (let u = 0; u <= DELIVERY.finish + 1e-9; u += 0.05) {
           for (const p of pitcherOutline(u, release, alpha, lefty)) {
-            const q = p.clone().project(cam);
-            highest = Math.max(highest, (q.y * H) / 2);
-            // and the pitcher is in front of the lens, in the frame
-            expect(q.z).toBeLessThan(1);
-            expect(Math.abs(q.x)).toBeLessThan(1);
+            const q = screen(onStage(stage, p));
+            highest = Math.max(highest, q.y);
+            expect(Math.abs(q.x)).toBeLessThan(W / 4);
           }
         }
       }
     }
-    expect(highest).toBeLessThan(plate - 4);
+    expect(highest).toBeLessThan(bottom);
   });
 
-  it('shows the pitcher in the foreground, low and in the middle of the frame', () => {
-    const cam = lensFor(bullpenLandmarks());
+  it('stands the pitcher in the lower third of the view, in the middle, his head no balloon', () => {
     const release = toThree(toRelease({ ...PITCH_RECIPES[0].input, lefty: false }).posWorld);
-    const [top] = pitcherOutline(0, release, 40, false);
-    const q = top.clone().project(cam);
-    expect(q.y).toBeLessThan(0.3);
-    expect(q.y).toBeGreaterThan(-1);
-    expect(Math.abs(q.x)).toBeLessThan(0.25);
+    const [top, head, left, right] = pitcherOutline(0, release, 40, false).map((p) => screen(onStage(stage, p)));
+    const share = (top.y + H / 2) / H;
+    expect(share).toBeGreaterThan(0.22);
+    expect(share).toBeLessThan(0.38);
+    expect(Math.abs(top.x)).toBeLessThan(W / 8);
+    // shoulders narrower than the strike zone
+    expect(Math.abs(left.x - right.x)).toBeLessThan(px(cam, -hw, 1).x - px(cam, hw, 1).x);
+    expect(top.y - head.y).toBeLessThan(0.1 * H);
   });
 
-  it('opens up for a pitch that breaks out of the frame', () => {
-    const thrown = PITCH_RECIPES.flatMap(({ input }) => TARGET_BOUNDS.x.map((targetX) => {
-      const t = throwBullpenPitch({ input: { ...input, lefty: false }, aimMode: 'same_launch', targetX, targetZ: 0.5 });
-      return [t.arrivalX, t.arrivalZ] as [number, number];
-    }));
-    expectInside(bullpenLandmarks(thrown));
+  it('carries the ball from the staged hand to where it really arrives, in view all the way', () => {
+    for (const { input } of PITCH_RECIPES) {
+      for (const lefty of [false, true]) {
+        const { result } = throwBullpenPitch({ input: { ...input, lefty }, targetX: 0, targetZ: 0.78 });
+        const release = toThree(result.release.posWorld);
+        const hand = onStage(stage, release);
+        const real = resample(result.trajectory, 40);
+        const path = real.map((p) => stageFlight(p.clone(), release, hand));
+        expect(path[0].distanceTo(hand)).toBeLessThan(1e-6);
+        expect(path[39].distanceTo(real[39])).toBeLessThan(1e-3);
+        for (let i = 1; i < 40; i++) expect(path[i].z).toBeGreaterThan(path[i - 1].z);
+        for (const p of path) {
+          const at = screen(p);
+          expect(Math.abs(at.x), `${input.gripStyle} x`).toBeLessThan(W / 2);
+          expect(Math.abs(at.y), `${input.gripStyle} y`).toBeLessThan(H / 2);
+        }
+      }
+    }
   });
 
-  it('keeps every preview arrow, its head and the caption at the cursor inside the free band', () => {
-    const cam = lensFor(bullpenLandmarks());
-    const band = bullpenBandPx(W, H);
+  it("keeps the batter's head in the frame, beside the zone and under the header", () => {
+    const { scale, shift } = batterStage(W, H);
+    // the model's helmet: 0.66 m off the plate, its top at 1.7 m
+    const head = px(cam, -0.66 * scale + shift, 1.7 * scale);
+    expect(head.x).toBeLessThan(W / 2 - 20);
+    expect(head.x).toBeGreaterThan(px(cam, -hw, 1).x);
+    expect(H / 2 - head.y).toBeGreaterThan(40);
+  });
+
+  it('opens up for a pitch caught outside the frame, never for one inside it, and marks it at the edge afterwards', () => {
+    expect(fitBullpenShot(W, H, [0.1, 0.6])).toEqual(usual);
+    const box = viewBoxPx(W, H, 0);
+    for (const { input } of PITCH_RECIPES) {
+      for (const targetX of TARGET_BOUNDS.x) {
+        const t = throwBullpenPitch({ input: { ...input, lefty: false }, aimMode: 'same_launch', targetX, targetZ: 0.5 });
+        const p = px(lensOf(fitBullpenShot(W, H, [t.arrivalX, t.arrivalZ])), t.arrivalX, t.arrivalZ);
+        const pinned = px(cam, ...pinToView(t.arrivalX, t.arrivalZ, W, H));
+        for (const at of [p, pinned]) {
+          expect(Math.abs(at.x)).toBeLessThan(box.right);
+          expect(Math.abs(at.y)).toBeLessThan(box.top);
+        }
+      }
+    }
+    expect(pinToView(0.1, 0.6, W, H)).toEqual([0.1, 0.6]);
+  });
+
+  it('keeps every preview arrow, its head and the caption at the cursor in view', () => {
+    const band = viewBoxPx(W, H, 0);
     const shaft = new Float32Array(2 * 24);
     const trace: ArrowTrace = { visible: false, tipX: 0, tipZ: 0, dirX: 0, dirZ: 1, length: 0 };
     const inBand = (p: { x: number; y: number }, w = 0, h = 0) => {
@@ -131,7 +164,7 @@ describe.each(VIEWS)('%s', (_, W, H, least) => {
     for (const { input } of PITCH_RECIPES) {
       for (const lefty of [false, true]) {
         for (const aimMode of ['aim_zone', 'same_launch'] as const) {
-          for (const [targetX, targetZ] of [[0, 0.78], [-0.42, 0.22], [0.42, 0.22], [-0.42, 1.32], [0.42, 1.32]]) {
+          for (const [targetX, targetZ] of [[0, 0.78], [-0.38, 0.24], [0.38, 0.24], [-0.38, 1.3], [0.38, 1.3]]) {
             const p = breakPreview({ input: { ...input, lefty }, aimMode, targetX, targetZ });
             traceArrow(p.from, p.bend, p.to, { startGap: 0, endGap: 0, head: 0.03, least: 0.01 }, shaft, trace);
             for (let i = 0; i < 24; i++) inBand(px(cam, shaft[2 * i], shaft[2 * i + 1]));
@@ -142,7 +175,7 @@ describe.each(VIEWS)('%s', (_, W, H, least) => {
             const b = px(cam, aimMode === 'aim_zone' ? p.to[0] : p.from[0], aimMode === 'aim_zone' ? p.to[1] : p.from[1]);
             const l = Math.hypot(a.x - b.x, a.y - b.y) || 1;
             const at = captionOffset(targetX, targetZ, (a.x - b.x) / l, (a.y - b.y) / l, 74, lefty ? 1 : -1);
-            inBand({ x: glove.x + at.x, y: glove.y + at.y }, 74, 13);
+            inBand({ x: glove.x + keepInView(at.x, glove.x, 74, W), y: glove.y + at.y }, 74, 13);
           }
         }
       }
@@ -150,36 +183,19 @@ describe.each(VIEWS)('%s', (_, W, H, least) => {
   });
 
   it("the pitcher's right is on the right of the screen", () => {
-    const cam = lensFor(bullpenLandmarks());
     expect(px(cam, -0.3, 0.8).x).toBeGreaterThan(px(cam, 0.3, 0.8).x);
   });
 
-  it('looks from straight behind the mound: 4-6 m behind the rubber, above the cap, down the line to the plate', () => {
-    const shot = fitBullpenShot(bullpenLandmarks(), W / H, H);
-    const release = toThree(toRelease({ ...PITCH_RECIPES[0].input, lefty: false }).posWorld);
-    expect(shot.pos.x).toBe(0);
-    expect(shot.look.x).toBe(0);
-    expect(shot.pos.z).toBeLessThan(release.z - 5);
-    expect(-MOUND_RUBBER_Y - shot.pos.z).toBeGreaterThanOrEqual(4);
-    expect(-MOUND_RUBBER_Y - shot.pos.z).toBeLessThanOrEqual(6);
-    expect(shot.pos.y).toBeGreaterThanOrEqual(2.25);
-    expect(shot.pos.y).toBeLessThanOrEqual(2.65);
-    // the plate is ahead and below
-    expect(shot.look.z).toBe(-Y_PLATE);
-    expect(shot.fov).toBeGreaterThan(8);
-    expect(shot.fov).toBeLessThan(34);
-  });
-});
-
-describe('bullpenBand', () => {
-  it('leaves more room for the read-outs on a tall view, and always a band in the middle', () => {
-    for (const h of [262, 350, 500, 860]) {
-      const b = bullpenBand(h);
-      expect(b.top).toBeGreaterThan(b.bottom + 0.3);
-      // the bottom read-outs (course, break, mode switch) need at least 84 px
-      expect(((b.bottom + 1) * h) / 2).toBeGreaterThanOrEqual(84);
-    }
-    expect(((bullpenBand(860).bottom + 1) * 860) / 2).toBeGreaterThan(((bullpenBand(500).bottom + 1) * 500) / 2);
+  it('looks through a long lens from straight behind the mound: 6-7.2 m behind the rubber, above the cap', () => {
+    expect(usual.pos.x).toBe(0);
+    expect(usual.look.x).toBe(0);
+    expect(-MOUND_RUBBER_Y - usual.pos.z).toBeGreaterThanOrEqual(6);
+    expect(-MOUND_RUBBER_Y - usual.pos.z).toBeLessThanOrEqual(7.2);
+    expect(usual.pos.y).toBeGreaterThanOrEqual(2.65);
+    expect(usual.pos.y).toBeLessThanOrEqual(2.95);
+    expect(usual.look.z).toBe(-Y_PLATE);
+    expect(usual.fov).toBeGreaterThan(1);
+    expect(usual.fov).toBeLessThan(8);
   });
 });
 
@@ -306,16 +322,6 @@ describe('captionOffset', () => {
     // at the right edge of the screen (world -x) a side caption goes left, and the other way round
     expect(captionOffset(-0.42, 1.3, 0, -1, 60, 1).x).toBeLessThan(0);
     expect(captionOffset(0.42, 1.3, 0, -1, 60, -1).x).toBeGreaterThan(0);
-  });
-});
-
-describe('ringRadius', () => {
-  it('appears wide with the stride, closes onto the target ring at the perfect moment and keeps closing after', () => {
-    expect(ringRadius(TIMING.open)).toBeCloseTo(RING_PX * (1 + RING_SPAN), 9);
-    expect(ringRadius(TIMING.perfect)).toBeCloseTo(RING_PX, 9);
-    expect(ringRadius(TIMING.close)).toBeLessThan(RING_PX);
-    expect(ringRadius(TIMING.close)).toBeGreaterThanOrEqual(0);
-    for (let u = TIMING.open; u < TIMING.close; u += 0.02) expect(ringRadius(u + 0.02)).toBeLessThan(ringRadius(u));
   });
 });
 

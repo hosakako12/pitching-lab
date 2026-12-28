@@ -92,11 +92,14 @@ export class BullpenPlayers {
   }
 
   /**
-   * The batter stands on the pitcher's own side; the catcher shifts toward the target and reaches his glove arm out
-   * along the lens's line of sight to the mitt, so on screen his hand disappears into it.
+   * The batter stands on the pitcher's own side, at the scale and the step toward the plate the view gives him; the
+   * catcher shifts toward the target and reaches his glove arm out along the lens's line of sight to the mitt, so on
+   * screen his hand disappears into it.
    */
-  update(glove: THREE.Vector3, targetX: number, lens: THREE.Vector3, lefty: boolean) {
-    this.batter.scale.x = lefty ? -1 : 1;
+  update(glove: THREE.Vector3, targetX: number, lens: THREE.Vector3, lefty: boolean, batter: { scale: number; shift: number }) {
+    const side = lefty ? -1 : 1;
+    this.batter.scale.set(side * batter.scale, batter.scale, batter.scale);
+    this.batter.position.x = side * batter.shift;
     this.catcher.position.set(THREE.MathUtils.clamp(targetX * SHIFT, -0.2, 0.2), 0, SET_UP_Z);
     if (!this.upper || !this.fore) return;
     // the point behind the mitt, on the ray from the lens, at the depth just in front of the shoulder

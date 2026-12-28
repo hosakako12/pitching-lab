@@ -13,7 +13,7 @@ import {
 import { clamp, SeededRng } from './rng';
 
 /** Where the mitt can be set up in the bullpen (Statcast metres at the front of the plate): the zone and its chase area. */
-export const TARGET_BOUNDS: Record<'x' | 'z', [number, number]> = { x: [-0.42, 0.42], z: [0.22, 1.32] };
+export const TARGET_BOUNDS: Record<'x' | 'z', [number, number]> = { x: [-0.38, 0.38], z: [0.24, 1.3] };
 /** Heart of the zone. */
 export const TARGET_HOME: [number, number] = [0, 0.78];
 /** Pitches a session keeps for comparison. */
@@ -93,84 +93,12 @@ export function launchError(grip: number, effort: number, seed: number): { yawDe
   return { yawDeg: draw() * 0.9, pitchDeg: draw() * 1.1 };
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// ProSpi timing: the delivery runs on its own clock and the release is a tap on a shrinking ring
-// ---------------------------------------------------------------------------------------------------------------------
-
 /** Milliseconds from the first move of the delivery to the release. */
 export const WINDUP_MS = 1180;
-/**
- * Moments of the delivery (share of WINDUP_MS): the ring appears at `open` with the stride, closes onto the target at
- * `perfect` and a late tap still counts until the ball leaves the hand at `close`.
- */
-export const TIMING = { open: 0.22, perfect: 0.86, close: 1 } as const;
-
-export type TimingGrade = 'best' | 'nice' | 'miss';
-export type TimingSide = 'on' | 'early' | 'late' | 'timeout';
-export interface TimingResult {
-  grade: TimingGrade;
-  side: TimingSide;
-  /** Share of the delivery between the tap and the perfect moment (negative = early); null without a tap */
-  offset: number | null;
-  labelJa: string;
-}
-
-export const BEST_TIMING: TimingResult = { grade: 'best', side: 'on', offset: 0, labelJa: 'BEST PITCH!!' };
-
-/**
- * Half widths (share of the delivery) of the best and the nice window. A calm hand gets the widest ones; a slipping or
- * a cramped grip and an all-out arm narrow them, as they cost command.
- */
-export function timingWindow(grip: number, effort: number): { best: number; nice: number } {
-  const k = clamp(SIGMA_DEG / commandSigmaDeg(grip, effort), 0.3, 1);
-  return { best: 0.014 + 0.03 * k, nice: 0.07 + 0.06 * k };
-}
-
-/** Grade of a tap at `u` (share of the delivery), or of no tap at all (null). */
-export function evaluateTiming(u: number | null, grip: number, effort: number): TimingResult {
-  if (u === null || !Number.isFinite(u)) return { grade: 'miss', side: 'timeout', offset: null, labelJa: '失投（タイムアウト）' };
-  const offset = u - TIMING.perfect;
-  const w = timingWindow(grip, effort);
-  if (Math.abs(offset) <= w.best) return { grade: 'best', side: 'on', offset, labelJa: 'BEST PITCH!!' };
-  const side: TimingSide = offset < 0 ? 'early' : 'late';
-  if (Math.abs(offset) <= w.nice) return { grade: 'nice', side, offset, labelJa: 'NICE' };
-  return { grade: 'miss', side, offset, labelJa: side === 'early' ? '失投（早すぎ）' : '失投（遅すぎ）' };
-}
-
-/** Where a hanging pitch drifts (Statcast m): the middle of the zone, a little up. */
-export const HANG_SPOT: [number, number] = [0, 0.9];
-
-/**
- * What the timing of the release does to the launch. +yaw = catcher's right, +pitch = up.
- * - best: nothing, the ball goes exactly where it was meant to
- * - nice: early lets the ball go high to the arm side, late pulls it low to the glove side, more the farther off
- * - miss: early hangs it toward the middle of the zone; late (or no tap) yanks it wide and low
- * `hang` = share of the way from the aimed spot to HANG_SPOT.
- */
-export function timingError(
-  t: TimingResult, grip: number, effort: number, lefty: boolean, seed = 1,
-): { yawDeg: number; pitchDeg: number; hang: number } {
-  if (t.grade === 'best') return { yawDeg: 0, pitchDeg: 0, hang: 0 };
-  const sigma = commandSigmaDeg(grip, effort);
-  const arm = insideSign(lefty);
-  const rng = new SeededRng(seed);
-  const jitter = () => 1 + 0.15 * clamp(rng.nextGaussian(), -2, 2);
-  if (t.grade === 'nice') {
-    const e = clamp(Math.abs(t.offset ?? 0) / timingWindow(grip, effort).nice, 0, 1);
-    const mag = sigma * (0.6 + 1.6 * e);
-    const s = t.side === 'early' ? 1 : -1;
-    return { yawDeg: s * arm * mag * 0.8 * jitter(), pitchDeg: s * mag * jitter(), hang: 0 };
-  }
-  if (t.side === 'early') return { yawDeg: arm * sigma * 0.6 * jitter(), pitchDeg: sigma * 1.2 * jitter(), hang: 0.6 };
-  const k = t.side === 'timeout' ? 1.2 : 1;
-  return { yawDeg: -arm * sigma * 3.4 * k * jitter(), pitchDeg: -sigma * 3 * k * jitter(), hang: 0 };
-}
 
 export interface BullpenThrow {
   /** Number of the pitch within the session, from 1 */
   n: number;
-  /** Timing of the release when it was tapped (ProSpi style); null for a throw without the timing ring */
-  timing: TimingResult | null;
   /** The simulated flight, with its name, colour, speed, spin and break */
   result: PitchSimulationResult;
   aimMode: CompareMode;
@@ -207,33 +135,19 @@ export function throwBullpenPitch(params: {
   prev?: BullpenThrow | null;
   /** Recipe the setup was built from */
   baseRecipeId?: string | null;
-  /** Graded release: replaces the plain command error (a best pitch goes exactly where it was meant to) */
-  timing?: TimingResult | null;
 }): BullpenThrow {
   const { input, profile, aimMode = 'aim_zone', disableSsw, scatter = false, seed = 1, prev = null } = params;
   const baseRecipeId = params.baseRecipeId ?? null;
-  const timing = params.timing ?? null;
   const targetX = clamp(params.targetX, ...TARGET_BOUNDS.x);
   const targetZ = clamp(params.targetZ, ...TARGET_BOUNDS.z);
-  let error = scatter ? launchError(input.grip, input.effort, seed) : undefined;
-  let aimX = targetX;
-  let aimZ = targetZ;
-  if (timing) {
-    const t = timingError(timing, input.grip, input.effort, input.lefty, seed);
-    // on top of a missed timing, the hand still has its own scatter; a best pitch has none
-    const human = scatter && timing.grade !== 'best' ? launchError(input.grip, input.effort, seed + 1) : { yawDeg: 0, pitchDeg: 0 };
-    error = { yawDeg: t.yawDeg + human.yawDeg, pitchDeg: t.pitchDeg + human.pitchDeg };
-    aimX += (HANG_SPOT[0] - targetX) * t.hang;
-    aimZ += (HANG_SPOT[1] - targetZ) * t.hang;
-  }
   const result = simulateBreakingPitch({
     input,
     profile,
     compareMode: aimMode,
-    targetX: aimX,
-    targetZ: aimZ,
+    targetX,
+    targetZ,
     disableSsw,
-    launchError: error,
+    launchError: scatter ? launchError(input.grip, input.effort, seed) : undefined,
   });
 
   const bounced = result.plateZ < BALL_RADIUS_M;
@@ -241,7 +155,6 @@ export function throwBullpenPitch(params: {
   const arrivalZ = arrivalHeight(result.plateZ);
   return {
     n: (prev?.n ?? 0) + 1,
-    timing,
     result,
     aimMode,
     targetX,
@@ -325,8 +238,8 @@ export function recipeDelta(current: PitchSimulationResult, base: PitchSimulatio
 
 /** Part of the plate's plane the bullpen lens always shows (Statcast m): the arrow is shortened to stay inside it. */
 export const PREVIEW_BOX: Record<'x' | 'z', [number, number]> = {
-  x: [TARGET_BOUNDS.x[0] - 0.13, TARGET_BOUNDS.x[1] + 0.13],
-  z: [0.02, TARGET_BOUNDS.z[1] + 0.13],
+  x: [TARGET_BOUNDS.x[0] - 0.05, TARGET_BOUNDS.x[1] + 0.05],
+  z: [0.15, TARGET_BOUNDS.z[1] + 0.01],
 };
 
 type P2 = [number, number];

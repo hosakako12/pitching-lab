@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { recipeDelta, TIMING, WINDUP_MS } from '../sim/bullpen';
+import { recipeDelta, WINDUP_MS } from '../sim/bullpen';
 import { INPUT_LIMITS, PITCH_RECIPES, simulateBreakingPitch, type GripStyleId, type SeamGripId } from '../sim/pitchModel';
 import { PROFILE_LIMITS } from '../sim/sanitize';
 import {
@@ -10,6 +10,12 @@ import {
 const initial = usePitchStore.getState();
 const get = usePitchStore.getState;
 beforeEach(() => usePitchStore.setState(initial, true));
+/** One pitch from the tap to the next set, without waiting for the clock. */
+const pitch = () => {
+  get().throwBullpen();
+  get().bullpenLaunch();
+  get().bullpenReady();
+};
 
 const CHANGES: Array<[string, () => void]> = [
   ['recipe', () => get().applyRecipe('curveball')],
@@ -75,14 +81,14 @@ describe('bullpen', () => {
     get().setTarget(0.2, 0.5);
     for (const id of ['fourSeam', 'sweeper', 'splitter', 'curveball', 'sinker', 'cutter', 'changeup']) {
       get().applyRecipe(id);
-      get().throwBullpen();
+      pitch();
     }
     const throws = get().bullpenThrows;
     expect(throws.map((t) => t.n)).toEqual([7, 6, 5, 4, 3, 2]);
     for (const t of throws) expect(t.missCm).toBeLessThan(1);
     expect(throws[0].result.input).toEqual(get().input);
     get().clearBullpenThrows();
-    get().throwBullpen();
+    pitch();
     expect(get().bullpenThrows).toHaveLength(1);
     expect(get().bullpenThrows[0]).toMatchObject({ n: 1, deltaKmh: null });
   });
@@ -90,20 +96,20 @@ describe('bullpen', () => {
   it('keeps the cursor inside its bounds', () => {
     get().setCameraView('bullpen');
     get().setTarget(9, 9);
-    expect([get().targetX, get().targetZ]).toEqual([0.42, 1.32]);
+    expect([get().targetX, get().targetZ]).toEqual([0.38, 1.3]);
   });
 
   it('leaves the other views as they were and finds its own cursor again', () => {
     const before = get().currentResult;
     get().setCameraView('bullpen');
     get().setBullpenAimMode('same_launch');
-    get().setTarget(0.4, 0.3);
+    get().setTarget(0.35, 0.3);
     expect(get().currentResult.plateX).not.toBeCloseTo(before.plateX, 2);
     get().setCameraView('release');
     expect(get().currentResult.trajectory).toEqual(before.trajectory);
     expect([get().targetX, get().targetZ]).toEqual([0, 0.78]);
     get().setCameraView('bullpen');
-    expect([get().targetX, get().targetZ]).toEqual([0.4, 0.3]);
+    expect([get().targetX, get().targetZ]).toEqual([0.35, 0.3]);
   });
 
   it('同じ投げ出し: a four-seam reaches the cursor and a curve breaks away from it, each throw keeping its mode', () => {
@@ -111,9 +117,9 @@ describe('bullpen', () => {
     get().setBullpenAimMode('same_launch');
     get().setTarget(0.1, 1.0);
     get().applyRecipe('fourSeam');
-    get().throwBullpen();
+    pitch();
     get().applyRecipe('curveball');
-    get().throwBullpen();
+    pitch();
     const [curve, ff] = get().bullpenThrows;
     expect(ff.aimMode).toBe('same_launch');
     expect(ff.missCm).toBeLessThan(8);
@@ -122,7 +128,7 @@ describe('bullpen', () => {
     // switching the mode afterwards changes the next throw, not the record
     get().setBullpenAimMode('aim_zone');
     expect(get().bullpenThrows[0].aimMode).toBe('same_launch');
-    get().throwBullpen();
+    pitch();
     expect(get().bullpenThrows[0]).toMatchObject({ aimMode: 'aim_zone', n: 3 });
     expect(get().bullpenThrows[0].missCm).toBeLessThan(1);
   });
@@ -137,7 +143,7 @@ describe('bullpen', () => {
   });
 });
 
-describe('ProSpi 2-step pitching', () => {
+describe('1-tap pitching', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     vi.setSystemTime(1_000_000);
@@ -147,99 +153,75 @@ describe('ProSpi 2-step pitching', () => {
     cancelBullpenTimer();
     vi.useRealTimers();
   });
-  const at = (u: number) => get().bullpenWindupAt + u * WINDUP_MS;
 
-  it('starts with the timing ring on and the pitcher set', () => {
-    expect(get().bullpenTimingOn).toBe(true);
-    expect(get().bullpenPhase).toBe('aiming');
-  });
-
-  it('投げる locks the course and starts the delivery; the ball leaves the hand at the end of it', () => {
+  it('one tap locks the course and starts the delivery; the ball leaves the hand at the end of it by itself', () => {
+    expect(get().bullpenPhase).toBe('aim');
     get().setTarget(0.2, 0.5);
-    get().bullpenAction();
-    expect(get().bullpenPhase).toBe('timing');
+    get().throwBullpen();
+    expect(get().bullpenPhase).toBe('delivery');
     expect(get().bullpenThrows).toEqual([]);
     // the course is locked while the pitcher delivers
     get().setTarget(-0.3, 1.2);
     expect([get().targetX, get().targetZ]).toEqual([0.2, 0.5]);
-    get().bullpenTapRelease(at(TIMING.perfect));
-    expect(get().bullpenTap?.grade).toBe('best');
     vi.advanceTimersByTime(WINDUP_MS);
     const s = get();
     expect(s.bullpenPhase).toBe('flight');
     expect(s.bullpenLaunchAt).toBe(s.bullpenWindupAt + WINDUP_MS);
     expect(s.bullpenThrows[0]).toMatchObject({ n: 1, targetX: 0.2, targetZ: 0.5 });
-    expect(s.bullpenThrows[0].timing?.grade).toBe('best');
     expect(s.bullpenThrows[0].missCm).toBeLessThan(1);
     expect(s.history[0]).toBe(s.bullpenThrows[0].result);
   });
 
-  it('runs flight -> result -> aiming on its own, and a tap or a drag cuts the result short', () => {
-    get().bullpenAction();
+  it('runs delivery -> flight -> result -> aim from that one tap, and aiming cuts the result short', () => {
+    get().throwBullpen();
     vi.advanceTimersByTime(WINDUP_MS);
     expect(get().bullpenPhase).toBe('flight');
     vi.advanceTimersByTime(800);
     expect(get().bullpenPhase).toBe('result');
     vi.advanceTimersByTime(RESULT_HOLD_MS + 10);
-    expect(get().bullpenPhase).toBe('aiming');
+    expect(get().bullpenPhase).toBe('aim');
+    expect(get().bullpenThrows).toHaveLength(1);
     // the next one: aiming during the result goes straight back to aiming
-    get().bullpenAction();
+    get().throwBullpen();
     vi.advanceTimersByTime(WINDUP_MS + 800);
     expect(get().bullpenPhase).toBe('result');
     get().setTarget(0.1, 0.9);
-    expect(get().bullpenPhase).toBe('aiming');
+    expect(get().bullpenPhase).toBe('aim');
     expect([get().targetX, get().targetZ]).toEqual([0.1, 0.9]);
     // and 投げる during a result starts the next delivery at once
-    get().bullpenAction();
+    get().throwBullpen();
     vi.advanceTimersByTime(WINDUP_MS + 800);
-    get().bullpenAction();
-    expect(get().bullpenPhase).toBe('timing');
+    get().throwBullpen();
+    expect(get().bullpenPhase).toBe('delivery');
   });
 
-  it('the primary action taps the release while the ring runs; only the first tap counts', () => {
-    get().bullpenAction();
-    vi.advanceTimersByTime(Math.round(TIMING.perfect * WINDUP_MS));
-    get().bullpenAction();
-    expect(get().bullpenPhase).toBe('timing');
-    expect(get().bullpenTap?.grade).toBe('best');
-    get().bullpenTapRelease(at(0.99));
-    expect(get().bullpenTap?.grade).toBe('best');
-  });
-
-  it('ignores a tap before the ring appears (the tap that threw), and grades early and late taps', () => {
-    get().bullpenAction();
-    get().bullpenTapRelease(at(0.05));
-    expect(get().bullpenTap).toBeNull();
-    get().bullpenTapRelease(at(0.45));
-    expect(get().bullpenTap).toMatchObject({ grade: 'miss', side: 'early' });
-    vi.advanceTimersByTime(WINDUP_MS);
-    expect(get().bullpenThrows[0].timing).toMatchObject({ grade: 'miss', side: 'early' });
-  });
-
-  it('no tap at all is a timeout: a miss', () => {
-    get().bullpenAction();
-    vi.advanceTimersByTime(WINDUP_MS);
-    expect(get().bullpenThrows[0].timing).toMatchObject({ grade: 'miss', side: 'timeout' });
-    expect(get().bullpenThrows[0].missCm).toBeGreaterThan(10);
-  });
-
-  it('タイミング 無: the pitcher still delivers, and every release is a best pitch without a second tap', () => {
-    get().setBullpenTimingOn(false);
-    get().setBullpenScatter(true);
-    get().bullpenAction();
-    expect(get().bullpenPhase).toBe('timing');
-    get().bullpenTapRelease(at(0.4)); // ignored without the ring
-    expect(get().bullpenTap).toBeNull();
-    vi.advanceTimersByTime(WINDUP_MS);
-    expect(get().bullpenThrows[0].timing?.grade).toBe('best');
+  it('a second tap during the delivery changes nothing: neither the release nor the pitch', () => {
+    get().throwBullpen();
+    const { bullpenWindupAt, bullpenLock } = get();
+    vi.advanceTimersByTime(WINDUP_MS / 2);
+    get().throwBullpen();
+    expect(get().bullpenWindupAt).toBe(bullpenWindupAt);
+    expect(get().bullpenLock).toBe(bullpenLock);
+    vi.advanceTimersByTime(WINDUP_MS / 2);
+    expect(get().bullpenPhase).toBe('flight');
+    expect(get().bullpenThrows).toHaveLength(1);
     expect(get().bullpenThrows[0].missCm).toBeLessThan(1);
+  });
+
+  it('実戦ブレ is the only source of error', () => {
+    const misses = (on: boolean) => {
+      get().setBullpenScatter(on);
+      for (let i = 0; i < 6; i++) pitch();
+      return Math.max(...get().bullpenThrows.map((t) => t.missCm));
+    };
+    expect(misses(false)).toBeLessThan(1);
+    expect(misses(true)).toBeGreaterThan(1);
   });
 
   it('throws the setup locked at the start, whatever the sliders do during the delivery', () => {
     get().applyRecipe('curveball');
-    get().bullpenAction();
+    get().throwBullpen();
     get().applyRecipe('fourSeam');
-    get().bullpenTapRelease(at(TIMING.perfect));
     vi.advanceTimersByTime(WINDUP_MS);
     expect(get().bullpenThrows[0].result.input.seam).toBe(PITCH_RECIPES.find((r) => r.id === 'curveball')!.input.seam);
     expect(get().bullpenThrows[0].baseRecipeId).toBe('curveball');
@@ -247,35 +229,33 @@ describe('ProSpi 2-step pitching', () => {
 
   it('keeps the throw history across deliveries: six newest, numbered', () => {
     for (let i = 0; i < 8; i++) {
-      get().bullpenAction();
-      get().bullpenTapRelease(at(TIMING.perfect));
+      get().throwBullpen();
       vi.advanceTimersByTime(WINDUP_MS + 800);
       get().bullpenReady();
     }
     expect(get().bullpenThrows.map((t) => t.n)).toEqual([8, 7, 6, 5, 4, 3]);
-    expect(get().bullpenThrows.every((t) => t.timing?.grade === 'best')).toBe(true);
     get().clearBullpenThrows();
     expect(get().bullpenThrows).toEqual([]);
-    expect(get().bullpenPhase).toBe('aiming');
+    expect(get().bullpenPhase).toBe('aim');
   });
 
   it('leaving the bullpen calls the delivery off', () => {
-    get().bullpenAction();
+    get().throwBullpen();
     get().setCameraView('release');
-    expect(get().bullpenPhase).toBe('aiming');
+    expect(get().bullpenPhase).toBe('aim');
     vi.advanceTimersByTime(WINDUP_MS * 2);
     expect(get().bullpenThrows).toEqual([]);
   });
 
   it('does nothing outside the bullpen, and nothing while the ball is in the air', () => {
     get().setCameraView('release');
-    get().bullpenAction();
-    expect(get().bullpenPhase).toBe('aiming');
+    get().throwBullpen();
+    expect(get().bullpenPhase).toBe('aim');
     get().setCameraView('bullpen');
-    get().bullpenAction();
+    get().throwBullpen();
     vi.advanceTimersByTime(WINDUP_MS);
     expect(get().bullpenPhase).toBe('flight');
-    get().bullpenAction();
+    get().throwBullpen();
     expect(get().bullpenPhase).toBe('flight');
     expect(get().bullpenThrows).toHaveLength(1);
   });
@@ -357,9 +337,9 @@ describe('base recipe', () => {
 
   it('tags a throw with its grip so 標準 and 浅め can be told apart', () => {
     bullpen();
-    get().throwBullpen();
+    pitch();
     get().setGripStyle('shallow');
-    get().throwBullpen();
+    pitch();
     const [b, a] = get().bullpenThrows;
     expect(a).toMatchObject({ n: 1, baseRecipeId: 'fourSeam', custom: false, gripJa: null });
     expect(b).toMatchObject({ n: 2, baseRecipeId: 'fourSeam', custom: true, gripJa: '浅め' });

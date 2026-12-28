@@ -64,8 +64,7 @@ export default function App() {
       const own = st.cameraView === 'bullpen' ? 'button, a' : 'button, input, select, textarea, a, [role="slider"]';
       if (e.target instanceof Element && e.target.closest(own)) return;
       e.preventDefault();
-      // in the bullpen: throw, then release on the timing ring
-      if (st.cameraView === 'bullpen') st.bullpenAction();
+      if (st.cameraView === 'bullpen') st.throwBullpen();
       else if (st.cameraView === 'release') st.setReleasePlaying(!st.releasePlaying);
       else st.throwCurrentPitch(false);
     };
@@ -76,7 +75,7 @@ export default function App() {
   return (
     <div className="shell">
       <main
-        className="device"
+        className={bullpen ? 'device pen' : 'device'}
         inert={s.showMovementMap || s.showProfileSheet}
         // a button chosen with the mouse gives the space bar back to the throw; keyboard users keep their focus
         onClick={(e) => {

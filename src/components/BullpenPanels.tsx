@@ -1,6 +1,6 @@
 import React from 'react';
 import {
-  AIM_MODE_COPY, courseLabelJa, differsFromRecipe, findRecipe, type BullpenThrow, type TimingGrade,
+  AIM_MODE_COPY, courseLabelJa, differsFromRecipe, findRecipe, type BullpenThrow,
 } from '../sim/bullpen';
 import { GRIP_STYLES, resolveGripStyle, type PitcherInput } from '../sim/pitchModel';
 import { selectRecipeDelta, usePitchStore } from '../store/usePitchStore';
@@ -51,9 +51,6 @@ export const RecipeDeltaStrip: React.FC = () => {
 /** A difference too small to show is greyed out. */
 const tone = (v: number, least = 1) => (Math.abs(v) < least - 0.5 ? 'nil' : '');
 
-/** Mark of a timing grade in the log. */
-const GRADE_MARK: Record<TimingGrade, [string, string]> = { best: ['★', 'BEST PITCH'], nice: ['●', 'NICE'], miss: ['×', '失投'] };
-
 /** Key to the numbered rings in the view: number, pitch, grip if changed, speed and break, newest first. */
 export const BullpenLog: React.FC = () => {
   const throws = usePitchStore((s) => s.bullpenThrows);
@@ -64,13 +61,10 @@ export const BullpenLog: React.FC = () => {
   // on the side the ball does not come from
   return (
     <ol className={`log ${lefty ? 'right' : ''}`} aria-label="投球の記録（番号は着弾マーカーと対応）">
-      {throws.map(({ n, result: r, gripJa, custom, baseRecipeId, timing }) => (
+      {throws.map(({ n, result: r, gripJa, custom, baseRecipeId }) => (
         <li key={n}>
           <i style={{ borderColor: r.pitchColor }} />
           <b>{n}</b>
-          {timing && (
-            <span className={`grade ${timing.grade}`} aria-label={GRADE_MARK[timing.grade][1]}>{GRADE_MARK[timing.grade][0]}</span>
-          )}
           <span>{r.pitchLabelJa}</span>
           {gripJa ? (
             <span className="grip-tag">{gripJa}{custom && differsBeyondGrip(r.input, baseRecipeId) ? '+' : ''}</span>
@@ -91,34 +85,23 @@ export const BullpenLog: React.FC = () => {
 /** "外角ボール" already says that it is one. */
 const callOf = (t: BullpenThrow) => (t.callJa === 'ストライク' ? `${t.courseJa} · ストライク` : t.courseJa);
 
-/** Result of the last pitch, the switches and the primary action: 投げる, then リリース while the ring runs. */
+/** Result of the last pitch, the switches and the throw: one tap runs the whole delivery. */
 export const BullpenBar: React.FC = () => {
   const last = usePitchStore((s) => s.bullpenThrows[0]);
   const mode = usePitchStore((s) => s.bullpenAimMode);
   const scatter = usePitchStore((s) => s.bullpenScatter);
   const setScatter = usePitchStore((s) => s.setBullpenScatter);
-  const timingOn = usePitchStore((s) => s.bullpenTimingOn);
-  const setTimingOn = usePitchStore((s) => s.setBullpenTimingOn);
-  const phase = usePitchStore((s) => s.bullpenPhase);
-  const ringOn = usePitchStore((s) => s.bullpenLock?.timingOn ?? s.bullpenTimingOn);
+  const busy = usePitchStore((s) => s.bullpenPhase === 'delivery' || s.bullpenPhase === 'flight');
   const clear = usePitchStore((s) => s.clearBullpenThrows);
-  const act = usePitchStore((s) => s.bullpenAction);
-
-  const releasing = phase === 'timing';
-  const busy = phase === 'flight' || (releasing && !ringOn);
+  const pitch = usePitchStore((s) => s.throwBullpen);
   return (
     <section className="timeline bullpen">
       <div className="result">
         <p aria-live="polite">
-          {releasing ? (
-            <span className="hint">
-              {ringOn ? '外側の円が白い円に重なる瞬間に「リリース」（画面タップ・スペースでも可）' : 'タイミング無：リリースは自動で BEST PITCH'}
-            </span>
-          ) : last ? (
+          {last ? (
             <>
               <b>
                 <i className="tag">{last.n} 結果</i>
-                {last.timing && <span className={`grade ${last.timing.grade}`}>{last.timing.labelJa} </span>}
                 {callOf(last)}
               </b>
               {last.missCm >= 1 && <span>{AIM_MODE_COPY[last.aimMode].missJa(Math.round(last.missCm))}</span>}
@@ -136,42 +119,24 @@ export const BullpenBar: React.FC = () => {
           <button type="button" className={`quiet ${scatter ? 'on' : ''}`} aria-pressed={scatter} onClick={() => setScatter(!scatter)}>
             実戦ブレ {scatter ? '有' : '無'}
           </button>
-          <button
-            type="button"
-            className={`quiet ${timingOn ? 'on' : ''}`}
-            aria-pressed={timingOn}
-            aria-label={`タイミング入力 ${timingOn ? '有' : '無'}`}
-            onClick={() => setTimingOn(!timingOn)}
-          >
-            タイミング {timingOn ? '有' : '無'}
-          </button>
-          {last && !releasing && <button type="button" className="quiet" onClick={clear}>クリア</button>}
+          {last && <button type="button" className="quiet" onClick={clear}>クリア</button>}
         </div>
       </div>
-      <button
-        type="button"
-        className={`throw ${releasing && ringOn ? 'release' : ''}`}
-        aria-disabled={busy}
-        onClick={() => act()}
-      >
-        {releasing && ringOn ? 'リリース' : '投げる'}
-      </button>
+      <button type="button" className="throw" aria-disabled={busy} onClick={pitch}>投げる</button>
     </section>
   );
 };
 
 /**
- * The ProSpi call-out over the view once the ball is in the glove: the timing grade, the course and the call, the
- * speed and the break, and how the hand had changed the recipe.
+ * The call-out over the view once the ball is in the glove: the course and the call, the speed and the break, and how
+ * the hand had changed the recipe.
  */
 export const BullpenCallout: React.FC = () => {
   const phase = usePitchStore((s) => s.bullpenPhase);
   const last = usePitchStore((s) => s.bullpenThrows[0]);
   if (phase !== 'result' || !last) return null;
-  const grade = last.timing?.grade;
   return (
-    <div key={last.n} className={`callout ${grade ?? 'plain'}`} role="status">
-      {last.timing && <strong>{last.timing.labelJa}</strong>}
+    <div key={last.n} className="callout" role="status">
       <span className="call">{callOf(last)}</span>
       <span className="nums">
         {Math.round(last.result.release.kmh)}<small>km/h</small> 横{signed(last.result.hbCm)} 縦{signed(last.result.ivbCm)}<small>cm</small>
