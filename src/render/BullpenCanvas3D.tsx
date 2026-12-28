@@ -3,7 +3,8 @@ import * as THREE from 'three';
 import { stadiumAudio } from '../audio/pitchAudio';
 import { battedAt, CORE_RADIUS_M, MEET_RADIUS_M } from '../sim/batting';
 import {
-  AIM_MODE_COPY, arrivalHeight, insideSign, MAX_THROWS, TARGET_HOME, WINDUP_MS, type BreakPreview, type BullpenThrow,
+  AIM_MODE_COPY, arrivalHeight, insideSign, MAX_THROWS, sampleZoneBreak, TARGET_HOME, WINDUP_MS, zoneBreakPath,
+  type BreakPreview, type BullpenThrow, type ZoneBreakPath,
 } from '../sim/bullpen';
 import { BALL_RADIUS_M, sampleAtTime, STRIKE_ZONE, Y_PLATE } from '../sim/physics';
 import { toRelease, type PitcherInput, type PitcherBaseProfile, type PitchSimulationResult } from '../sim/pitchModel';
@@ -438,6 +439,187 @@ class MeetCursor {
   }
 }
 
+const ZONE_TRAIL_N = 28;
+
+/**
+ * ProSpi A-style in-flight strike-zone break indicator: shows where a pitch starts (初動), traces its real aerodynamic
+ * curve across the strike zone as it approaches, and finishes right at home-plate arrival (終わり).
+ */
+class ZoneBreakTracker {
+  readonly group = new THREE.Group();
+  private readonly originGroup = new THREE.Group();
+  private readonly originRing = new Hairlines(1.5, '#ffffff', false);
+  private readonly originDot = new THREE.Mesh(
+    new THREE.CircleGeometry(BALL_RADIUS_M * 0.16, 16),
+    new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.72, depthTest: false, depthWrite: false }),
+  );
+  private readonly trailMesh: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>;
+  private readonly pos = new Float32Array(ZONE_TRAIL_N * 2 * 3);
+  private readonly fade = new Float32Array(ZONE_TRAIL_N * 2);
+  private readonly pts = new Float32Array(ZONE_TRAIL_N * 2);
+  private readonly posAttr: THREE.BufferAttribute;
+  private readonly fadeAttr: THREE.BufferAttribute;
+  private readonly ballGroup = new THREE.Group();
+  private readonly ballFill = new THREE.Mesh(
+    new THREE.CircleGeometry(BALL_RADIUS_M, 36),
+    new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.24, depthTest: false, depthWrite: false }),
+  );
+  private readonly ballRing = new Hairlines(2.2, '#ffffff', false);
+  private readonly ballDot = new THREE.Mesh(
+    new THREE.CircleGeometry(0.006, 16),
+    new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.95, depthTest: false, depthWrite: false }),
+  );
+  private readonly approachRing = new Hairlines(1.4, '#ffffff', false);
+
+  constructor() {
+    this.originRing.set(loop(ringPoints(BALL_RADIUS_M * 0.42, 24)));
+    this.originRing.alpha(0.65);
+    this.originGroup.add(this.originRing.mesh, this.originDot);
+
+    const idx: number[] = [];
+    for (let i = 0; i < ZONE_TRAIL_N - 1; i++) idx.push(2 * i, 2 * i + 1, 2 * i + 2, 2 * i + 1, 2 * i + 3, 2 * i + 2);
+    const g = new THREE.BufferGeometry();
+    this.posAttr = new THREE.BufferAttribute(this.pos, 3).setUsage(THREE.DynamicDrawUsage);
+    this.fadeAttr = new THREE.BufferAttribute(this.fade, 1).setUsage(THREE.DynamicDrawUsage);
+    g.setAttribute('position', this.posAttr);
+    g.setAttribute('fade', this.fadeAttr);
+    g.setIndex(idx);
+    const m = new THREE.ShaderMaterial({
+      transparent: true, depthTest: false, depthWrite: false, side: THREE.DoubleSide,
+      uniforms: { uC: { value: new THREE.Color('#ffffff') }, uA: { value: 0.85 } },
+      vertexShader: /* glsl */ `
+        attribute float fade; varying float vF;
+        void main(){ vF = fade; gl_Position = projectionMatrix*modelViewMatrix*vec4(position,1.); }`,
+      fragmentShader: /* glsl */ `
+        uniform vec3 uC; uniform float uA; varying float vF;
+        void main(){ gl_FragColor = vec4(uC, uA*vF); }`,
+    });
+    this.trailMesh = new THREE.Mesh(g, m);
+    this.trailMesh.frustumCulled = false;
+
+    this.ballRing.set(loop(ringPoints(BALL_RADIUS_M, 36)));
+    this.ballGroup.add(this.ballFill, this.ballRing.mesh, this.ballDot);
+    this.approachRing.set(loop(ringPoints(1, 40)));
+
+    // sit clearly over the strike zone grid and underneath/alongside the meet cursor
+    this.trailMesh.renderOrder = 7.4;
+    this.originRing.mesh.renderOrder = 7.5;
+    this.originDot.renderOrder = 7.55;
+    this.ballFill.renderOrder = 7.7;
+    this.ballRing.mesh.renderOrder = 7.8;
+    this.ballDot.renderOrder = 7.85;
+    this.approachRing.mesh.renderOrder = 7.9;
+
+    this.group.add(this.trailMesh, this.originGroup, this.ballGroup, this.approachRing.mesh);
+    this.group.visible = false;
+  }
+
+  hide() {
+    this.group.visible = false;
+  }
+
+  /**
+   * Renders the strike-zone movement at progress `w` (0 = release / 初動 .. 1 = plate / 終わり).
+   * `plateM` = metres per CSS px on the plate plane.
+   */
+  update(opts: {
+    path: ZoneBreakPath;
+    w: number;
+    plateM: number;
+    color: string;
+    trailAlpha: number;
+    showBall: boolean;
+    showApproach: boolean;
+  }) {
+    const { path, w, plateM, color, trailAlpha, showBall, showApproach } = opts;
+    const z = -Y_PLATE;
+    const clampedW = THREE.MathUtils.clamp(w, 0, 1);
+    const fadeIn = showBall ? s(clampedW, 0, 0.07) : 1;
+    this.group.visible = true;
+
+    const showOrigin = path.lengthM > 0.025;
+    this.originGroup.visible = showOrigin;
+    if (showOrigin) {
+      this.originGroup.position.set(path.start[0], path.start[1], z);
+      this.originRing.mat.color.set(color);
+      this.originRing.alpha((showBall ? 0.65 : 0.55) * fadeIn);
+      this.originDot.material.color.set(color);
+      this.originDot.material.opacity = (showBall ? 0.72 : 0.6) * fadeIn;
+    }
+
+    const head = sampleZoneBreak(path, clampedW);
+    const distNow = Math.hypot(head[0] - path.start[0], head[1] - path.start[1]);
+    this.trailMesh.visible = distNow > 0.004;
+    if (this.trailMesh.visible) {
+      for (let i = 0; i < ZONE_TRAIL_N; i++) {
+        const u = i / (ZONE_TRAIL_N - 1);
+        const pt = sampleZoneBreak(path, clampedW * u);
+        this.pts[2 * i] = pt[0];
+        this.pts[2 * i + 1] = pt[1];
+      }
+      for (let i = 0; i < ZONE_TRAIL_N; i++) {
+        const a = Math.max(0, i - 1);
+        const b = Math.min(ZONE_TRAIL_N - 1, i + 1);
+        let nx = -(this.pts[2 * b + 1] - this.pts[2 * a + 1]);
+        let nz = this.pts[2 * b] - this.pts[2 * a];
+        const l = Math.hypot(nx, nz) || 1;
+        nx /= l;
+        nz /= l;
+        const u = i / (ZONE_TRAIL_N - 1);
+        const halfW = (0.7 + 1.15 * u) * plateM;
+        const f = 0.25 + 0.75 * u;
+        const i0 = 2 * i;
+        const i1 = i0 + 1;
+        this.pos[3 * i0] = this.pts[2 * i] + nx * halfW;
+        this.pos[3 * i0 + 1] = this.pts[2 * i + 1] + nz * halfW;
+        this.pos[3 * i0 + 2] = z;
+        this.fade[i0] = f;
+        this.pos[3 * i1] = this.pts[2 * i] - nx * halfW;
+        this.pos[3 * i1 + 1] = this.pts[2 * i + 1] - nz * halfW;
+        this.pos[3 * i1 + 2] = z;
+        this.fade[i1] = f;
+      }
+      this.posAttr.needsUpdate = true;
+      this.fadeAttr.needsUpdate = true;
+      this.trailMesh.material.uniforms.uC.value.set(color);
+      this.trailMesh.material.uniforms.uA.value = trailAlpha * fadeIn;
+    }
+
+    this.ballGroup.visible = showBall;
+    if (showBall) {
+      this.ballGroup.position.set(head[0], head[1], z);
+      this.ballRing.mat.color.set(color);
+      this.ballRing.alpha(0.95 * fadeIn);
+      this.ballFill.material.color.set(color);
+      this.ballFill.material.opacity = 0.24 * fadeIn;
+      this.ballDot.material.color.set(color);
+      this.ballDot.material.opacity = 0.95 * fadeIn;
+    }
+
+    this.approachRing.mesh.visible = showBall && showApproach;
+    if (this.approachRing.mesh.visible) {
+      const r = BALL_RADIUS_M * THREE.MathUtils.lerp(2.15, 1.0, clampedW);
+      this.approachRing.mesh.position.set(head[0], head[1], z);
+      this.approachRing.mesh.scale.setScalar(r);
+      this.approachRing.alpha(THREE.MathUtils.lerp(0.38, 0.9, clampedW) * fadeIn);
+    }
+  }
+
+  dispose() {
+    this.originRing.dispose();
+    this.originDot.geometry.dispose();
+    this.originDot.material.dispose();
+    this.trailMesh.geometry.dispose();
+    this.trailMesh.material.dispose();
+    this.ballFill.geometry.dispose();
+    this.ballFill.material.dispose();
+    this.ballRing.dispose();
+    this.ballDot.geometry.dispose();
+    this.ballDot.material.dispose();
+    this.approachRing.dispose();
+  }
+}
+
 /** Where the simulation lets the ball go (scene frame), remembered per setup and per thrown pitch. */
 const releaseMemo = new WeakMap<object, THREE.Vector3>();
 function releaseOf(input: PitcherInput, profile: PitcherBaseProfile): THREE.Vector3 {
@@ -591,7 +773,8 @@ export const BullpenCanvas3D: React.FC = () => {
       r.mesh.renderOrder = 1;
     }
     batKit.add(meet.group, pitchTrail.mesh, battedTrail.mesh);
-    scene.add(moundKit, batKit);
+    const zoneTracker = new ZoneBreakTracker();
+    scene.add(moundKit, batKit, zoneTracker.group);
 
     // --- glove and ball. The glove model faces +z, the pitcher stands at -z
     const mittMaterial = createMittMaterial();
@@ -762,6 +945,8 @@ export const BullpenCanvas3D: React.FC = () => {
     let lastRole: BullpenRole | null = null;
     let batFor: BullpenThrow | null = null;
     let swingFor: BattingSwing | null = null;
+    let zonePathFor: BullpenThrow | null = null;
+    let zonePath: ZoneBreakPath | null = null;
     /** what the batter is doing: waiting in his stance, loading, or swinging */
     let batterDoes: 'rest' | 'load' | 'swing' = 'rest';
     const follow3 = new THREE.Vector3();
@@ -1071,6 +1256,30 @@ export const BullpenCanvas3D: React.FC = () => {
         if (!live) battedTrail.mesh.visible = false;
       }
 
+      // --- ProSpi A strike-zone break indicator (初動 → 終わり): live in flight in both modes, kept for review at bat
+      const batLast = bat && (phaseNow === 'aim' || phaseNow === 'result') ? st.battingLast : null;
+      const trackPitch = bat
+        ? phaseNow === 'flight' ? batFor : batLast?.pitch ?? null
+        : live && flying ? live : null;
+      if (trackPitch !== zonePathFor) {
+        zonePathFor = trackPitch;
+        zonePath = trackPitch ? zoneBreakPath(trackPitch, st.profile, st.disableSswPreview) : null;
+      }
+      if (zonePath && trackPitch) {
+        const liveTrack = !!live && flying;
+        zoneTracker.update({
+          path: zonePath,
+          w: liveTrack ? w : 1,
+          plateM,
+          // keep batting in-flight indicator bright white so ランダム never leaks the pitch type before swing
+          color: bat && liveTrack ? '#ffffff' : trackPitch.result.pitchColor,
+          trailAlpha: liveTrack ? (bat ? 0.85 : 0.82) : 0.58,
+          showBall: liveTrack,
+          // approach ring only in 打つ mode (never in 投げる mode)
+          showApproach: bat && liveTrack,
+        });
+      } else zoneTracker.hide();
+
       cursor.mesh.position.set(tx, tz, -Y_PLATE);
       cursor.mesh.scale.setScalar(CURSOR_PX * plateM);
       cursor.mat.color.set(drag ? '#ff5a3c' : '#ffffff');
@@ -1154,7 +1363,7 @@ export const BullpenCanvas3D: React.FC = () => {
       el.removeEventListener('keydown', nudge);
       window.removeEventListener('pointerup', unlock);
       window.removeEventListener('keydown', unlock);
-      for (const o of [zone, cells, cursor, inside, outside, caption, landing, arrow, ghost, ...trails, ...marks, meet, pitchTrail, battedTrail, ball, rig, batter, field]) o.dispose();
+      for (const o of [zone, cells, cursor, inside, outside, caption, landing, arrow, ghost, ...trails, ...marks, meet, zoneTracker, pitchTrail, battedTrail, ball, rig, batter, field]) o.dispose();
       pane.geometry.dispose();
       pane.material.dispose();
       mitt.traverse((o) => {

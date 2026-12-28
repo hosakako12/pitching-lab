@@ -371,3 +371,50 @@ export function breakPreview(params: {
   }
   return { aimMode, from, bend: previewBend(from, to, input.lefty), to, dx, dz, landing, clipped: k < 1 - 1e-9 };
 }
+
+/**
+ * ProSpi A-style in-flight strike-zone movement path: starts at the pitch's initial line (初動) right at release,
+ * curves along the aerodynamic break, and finishes at the exact home-plate arrival (終わり).
+ */
+export interface ZoneBreakPath {
+  /** Initial projected spot on the plate plane at release (初動) */
+  start: P2;
+  /** Quadratic Bezier control point giving the late-breaking curve */
+  bend: P2;
+  /** Exact final arrival spot at home plate (終わり) */
+  end: P2;
+  /** Displayed break span on the plate plane (m) */
+  lengthM: number;
+}
+
+/** Break exponent: a real breaking ball holds its initial tunnel early and breaks sharply late. */
+export const ZONE_BREAK_EXP = 1.85;
+
+/** Builds the live strike-zone break curve (初動 → 終わり) for a thrown pitch. */
+export function zoneBreakPath(
+  pitch: Pick<BullpenThrow, 'result' | 'arrivalX' | 'arrivalZ'>,
+  profile?: PitcherBaseProfile,
+  disableSsw = false,
+): ZoneBreakPath {
+  const end: P2 = [pitch.arrivalX, pitch.arrivalZ];
+  const tx = clamp(end[0], ...TARGET_BOUNDS.x);
+  const tz = clamp(end[1], ...TARGET_BOUNDS.z);
+  const { input } = pitch.result;
+  const r = simulateBreakingPitch({ input, profile, compareMode: 'same_launch', targetX: tx, targetZ: tz, disableSsw });
+  const dx = r.plateX - tx;
+  const dz = r.plateZ - tz + HOP_SHARE * fourSeamRiseM(input, profile, disableSsw);
+  const k = fit(end, [-dx, -dz]);
+  const start: P2 = [end[0] - dx * k, end[1] - dz * k];
+  const bend = previewBend(start, end, input.lefty);
+  return { start, bend, end, lengthM: Math.hypot(end[0] - start[0], end[1] - start[1]) };
+}
+
+/** Position of the live strike-zone ball marker at flight progress `w` (0 = release / 初動, 1 = plate / 終わり). */
+export function sampleZoneBreak(path: ZoneBreakPath, w: number): P2 {
+  const s = Math.pow(clamp(w, 0, 1), ZONE_BREAK_EXP);
+  const u = 1 - s;
+  return [
+    u * u * path.start[0] + 2 * u * s * path.bend[0] + s * s * path.end[0],
+    u * u * path.start[1] + 2 * u * s * path.bend[1] + s * s * path.end[1],
+  ];
+}

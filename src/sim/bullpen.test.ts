@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   addThrow, AIM_MODE_COPY, arrivalHeight, breakPreview, commandSigmaDeg, courseLabelJa, differsFromRecipe, gripNoteJa, HOP_SHARE,
-  insideSign, launchError, matchingRecipeId, MAX_THROWS, PREVIEW_BOX, previewBend, recipeDelta, recipeInput, TARGET_BOUNDS,
-  throwBullpenPitch, type BreakPreview, type BullpenThrow,
+  insideSign, launchError, matchingRecipeId, MAX_THROWS, PREVIEW_BOX, previewBend, recipeDelta, recipeInput, sampleZoneBreak,
+  TARGET_BOUNDS, throwBullpenPitch, zoneBreakPath, type BreakPreview, type BullpenThrow,
 } from './bullpen';
 import { BALL_RADIUS_M, STRIKE_ZONE } from './physics';
 import { PITCH_RECIPES, type PitcherInput } from './pitchModel';
@@ -398,5 +398,56 @@ describe('実戦ブレ', () => {
       expect([b.arrivalX, b.arrivalZ]).toEqual([a.arrivalX, a.arrivalZ]);
     }
     expect(Math.max(...[1, 2, 3, 99].map((seed) => at(true, seed).missCm))).toBeGreaterThan(3);
+  });
+});
+
+describe('zoneBreakPath (初動 → 終わり)', () => {
+  it('starts at 初動 (w=0), ends at exact plate arrival (w=1), and breaks late along the curve', () => {
+    const curve = throwBullpenPitch({ input: recipe('curveball'), ...heart });
+    const path = zoneBreakPath(curve);
+    expect(sampleZoneBreak(path, 0)).toEqual(path.start);
+    expect(sampleZoneBreak(path, 1)).toEqual([curve.arrivalX, curve.arrivalZ]);
+    // curveball starts clearly higher than its final arrival and breaks down + glove-side
+    expect(path.start[1]).toBeGreaterThan(path.end[1] + 0.25);
+    expect(path.end[0]).toBeGreaterThan(path.start[0] + 0.05);
+    // late-breaking feel: halfway through flight, less than 35% of the vertical drop has happened yet
+    const mid = sampleZoneBreak(path, 0.5);
+    const dropShare = (path.start[1] - mid[1]) / (path.start[1] - path.end[1]);
+    expect(dropShare).toBeGreaterThan(0.05);
+    expect(dropShare).toBeLessThan(0.35);
+  });
+
+  it('shows distinct real-physics paths for sweeper, splitter, sinker, and four-seam, and mirrors for lefty', () => {
+    const sweeper = zoneBreakPath(throwBullpenPitch({ input: recipe('sweeper'), ...heart }));
+    const splitter = zoneBreakPath(throwBullpenPitch({ input: recipe('splitter'), ...heart }));
+    const sinker = zoneBreakPath(throwBullpenPitch({ input: recipe('sinker'), ...heart }));
+    const fourSeam = zoneBreakPath(throwBullpenPitch({ input: recipe('fourSeam'), ...heart }));
+    // sweeper sweeps strongly to glove side (+x for RHP)
+    expect(sweeper.end[0] - sweeper.start[0]).toBeGreaterThan(0.22);
+    // splitter drops sharply downward
+    expect(splitter.start[1] - splitter.end[1]).toBeGreaterThan(0.2);
+    // sinker runs arm-side (-x for RHP) and drops
+    expect(sinker.end[0] - sinker.start[0]).toBeLessThan(-0.04);
+    expect(sinker.start[1] - sinker.end[1]).toBeGreaterThan(0.1);
+    // four-seam stays compact with a slight lively rise
+    expect(fourSeam.end[1] - fourSeam.start[1]).toBeGreaterThan(0.03);
+    expect(fourSeam.end[1] - fourSeam.start[1]).toBeLessThan(0.18);
+    // lefty exact mirror
+    const leftSweeper = zoneBreakPath(throwBullpenPitch({ input: recipe('sweeper', { lefty: true }), ...heart }));
+    expect(leftSweeper.start[0]).toBeCloseTo(-sweeper.start[0], 6);
+    expect(leftSweeper.start[1]).toBeCloseTo(sweeper.start[1], 6);
+    expect(leftSweeper.end[0]).toBeCloseTo(-sweeper.end[0], 6);
+  });
+
+  it('keeps the initial point inside PREVIEW_BOX even for low/edge breaking balls', () => {
+    for (const id of ['curveball', 'sweeper', 'splitter', 'sinker']) {
+      for (const [targetX, targetZ] of [[-0.38, 0.24], [0.38, 0.24], [-0.38, 1.3], [0.38, 1.3]]) {
+        const path = zoneBreakPath(throwBullpenPitch({ input: recipe(id), targetX, targetZ }));
+        expect(path.start[0]).toBeGreaterThanOrEqual(PREVIEW_BOX.x[0] - 1e-6);
+        expect(path.start[0]).toBeLessThanOrEqual(PREVIEW_BOX.x[1] + 1e-6);
+        expect(path.start[1]).toBeGreaterThanOrEqual(PREVIEW_BOX.z[0] - 1e-6);
+        expect(path.start[1]).toBeLessThanOrEqual(PREVIEW_BOX.z[1] + 1e-6);
+      }
+    }
   });
 });
