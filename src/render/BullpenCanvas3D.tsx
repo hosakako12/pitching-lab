@@ -70,8 +70,6 @@ const LEAST_DPR = 1.5;
 const MITT_BACK_M = 0.14;
 const MITT_CLEAR = 0.3;
 const MITT_SOLID = 0.94;
-/** At bat the glove is fainter still: it must not hide the ball, nor tell where it is going. */
-const MITT_BAT = 0.14;
 /** Seconds after the follow-through, or after a pitch let go, before the batter takes his stance again. */
 const POSE_HOLD = 0.8;
 const PRACTICE_HOLD_MS = 220;
@@ -1497,14 +1495,16 @@ export const BullpenCanvas3D: React.FC = () => {
       glove.lerp(goal, Math.max(1 - Math.exp(-dt * (drag ? 40 : 16)), s(w, 0.6, 0.95)));
       const back = mittRecoil(inGlove);
       // set back from the front of the plate along the line of sight: it stays under the cursor
-      stand.position.copy(glove).lerp(cam.pos, MITT_BACK_M / CAMERA_FROM_PLATE_M);
-      stand.position.y -= back * 0.18;
-      stand.position.z += back;
-      const clear = bat ? MITT_BAT : MITT_CLEAR;
-      mittMaterial.opacity = live && !contact ? THREE.MathUtils.lerp(clear, MITT_SOLID, s(age, dur - 0.03, dur + 0.05)) : clear;
-      mitt.rotation.set(-0.7 * low - back * 1.3, reach * 0.25, -reach * 0.5 - back * 0.9);
-      const grab = inGlove >= 0 ? 1 - Math.exp(-inGlove * 30) : 0;
-      mitt.scale.set(1 - 0.06 * grab, 1, 1 + 0.05 * grab);
+      stand.visible = !bat;
+      if (!bat) {
+        stand.position.copy(glove).lerp(cam.pos, MITT_BACK_M / CAMERA_FROM_PLATE_M);
+        stand.position.y -= back * 0.18;
+        stand.position.z += back;
+        mittMaterial.opacity = live && !contact ? THREE.MathUtils.lerp(MITT_CLEAR, MITT_SOLID, s(age, dur - 0.03, dur + 0.05)) : MITT_CLEAR;
+        mitt.rotation.set(-0.7 * low - back * 1.3, reach * 0.25, -reach * 0.5 - back * 0.9);
+        const grab = inGlove >= 0 ? 1 - Math.exp(-inGlove * 30) : 0;
+        mitt.scale.set(1 - 0.06 * grab, 1, 1 + 0.05 * grab);
+      }
       spot.position.set(glove.x + 0.9, glove.y + 1.5, glove.z + 1.5);
       spot.target.position.copy(glove);
 
@@ -1592,9 +1592,9 @@ export const BullpenCanvas3D: React.FC = () => {
       landing.mesh.position.set(st.targetX + rel[4], st.targetZ + rel[5], -Y_PLATE);
       landing.mesh.scale.setScalar(LANDING_PX * plateM);
 
-      // --- ball: in the pitcher's hand through the delivery, then in the air and in the glove
+      // --- ball: in the pitcher's hand through the delivery, then in the air and in the glove (exits behind home on an untouched take at bat)
       const inHand = phaseNow === 'delivery';
-      ball.group.visible = inHand || !!live;
+      ball.group.visible = inHand || (!!live && (!bat || flying || !!batted));
       if (inHand) {
         ball.group.position.copy(rig.ball);
         ball.group.quaternion.copy(q0);
