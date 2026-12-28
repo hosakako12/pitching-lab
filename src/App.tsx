@@ -3,7 +3,7 @@ import { ScatterChart, SlidersHorizontal } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { ArmAngleControl } from './components/ArmAngleControl';
 import {
-  BattingBar, BattingCallout, BattingPitchSwitch, BattingReadout, RandomDeck, RandomPitchTitle, RoleSwitch,
+  BattingBar, BattingCallout, BattingPitchSwitch, BattingReadout, RandomDeck, RandomPitchTitle,
 } from './components/BattingPanels';
 import { BullpenAim, BullpenBar, BullpenCallout, BullpenLog, RecipeDeltaStrip } from './components/BullpenPanels';
 import { centreActive } from './components/centreActive';
@@ -29,6 +29,7 @@ const FLIGHT_VIEWS: Array<[CameraView, string]> = [['pitcher', '投手'], ['side
 const TABS: Array<[ControlTab, string]> = [['grip', '握り'], ['seam', '縫い目'], ['wrist', '捻転'], ['arm', '腕'], ['power', '力']];
 
 const AIM_MODES: Array<[CompareMode, string]> = [['aim_zone', 'コース狙い'], ['same_launch', '同じ投げ出し']];
+type AppMode = 'release' | 'flight' | 'pitch' | 'bat';
 
 export default function App() {
   // the meet cursor moves with every frame of a drag while a pitch is in the air: nothing here depends on it
@@ -37,10 +38,17 @@ export default function App() {
   const release = s.cameraView === 'release';
   const bullpen = s.cameraView === 'bullpen';
   const bat = bullpen && s.bullpenRole === 'bat';
+  const mode: AppMode = release ? 'release' : bullpen ? (bat ? 'bat' : 'pitch') : 'flight';
   const random = bat && s.battingPitchMode === 'random';
   // a thumb steering the meet cursor must not land on a switch that calls the pitch off
   const steering = selectAtBatLive(s);
-  const go = (view: CameraView) => {
+  const go = (next: AppMode) => {
+    if (next === mode) return;
+    if (next === 'pitch' || next === 'bat') {
+      s.enterBullpen(next);
+      return;
+    }
+    const view: CameraView = next === 'release' ? 'release' : 'pitcher';
     s.setCameraView(view);
     if (view === 'release') s.setReleasePlaying(true);
     s.throwCurrentPitch(false);
@@ -73,7 +81,8 @@ export default function App() {
       // a focused control keeps its own meaning of the space bar; a slider has none, so in the bullpen it throws
       const atBat = st.cameraView === 'bullpen' && st.bullpenRole === 'bat';
       const own = atBat ? OWN_SPACE_AT_BAT
-        : st.cameraView === 'bullpen' ? 'button, a' : 'button, input, select, textarea, a, [role="slider"]';
+        : st.cameraView === 'bullpen' ? 'button:not(.mode.on), a'
+        : 'button:not(.mode.on), input, select, textarea, a, [role="slider"]';
       if (e.target instanceof Element && e.target.closest(own)) return;
       e.preventDefault();
       if (atBat) st.battingAction();
@@ -90,9 +99,14 @@ export default function App() {
       <main
         className={bullpen ? 'device pen' : 'device'}
         inert={s.showMovementMap || s.showProfileSheet}
-        // a button chosen with the mouse gives the space bar back to the throw; keyboard users keep their focus
+        // a button chosen with the mouse gives the space bar back to the view action; keyboard users keep their focus
         onClick={(e) => {
-          if (bullpen && e.detail > 0 && e.target instanceof Element) e.target.closest<HTMLElement>('button')?.blur();
+          if (e.detail > 0 && e.target instanceof Element) {
+            const button = e.target.closest<HTMLElement>('button');
+            if (button && (button.closest('.modes') || usePitchStore.getState().cameraView === 'bullpen')) {
+              button.blur();
+            }
+          }
         }}
       >
         <section className={steering ? 'view steering' : 'view'} onClickCapture={stopDisabled}>
@@ -121,7 +135,6 @@ export default function App() {
             </nav>
           </header>
 
-          {bullpen && <RoleSwitch />}
           {bullpen && !bat && <BullpenLog />}
           {bat ? <BattingCallout /> : bullpen && <BullpenCallout />}
 
@@ -204,14 +217,17 @@ export default function App() {
                       {l}
                     </button>
                   ))}
-            <i />
-            {!bullpen && <button type="button" className="switch main" onClick={() => go('bullpen')}>投球練習</button>}
-            {!release && <button type="button" className="switch" aria-disabled={steering} onClick={() => go('release')}>手元</button>}
-            {(release || bullpen) && <button type="button" className="switch" aria-disabled={steering} onClick={() => go('pitcher')}>弾道</button>}
           </div>
         </section>
 
         <div className="deck">
+          <nav className="modes" aria-label="モード" onClickCapture={stopDisabled}>
+            <button type="button" className={mode === 'release' ? 'mode on' : 'mode'} aria-pressed={mode === 'release'} aria-disabled={steering} onClick={() => go('release')}>手元</button>
+            <button type="button" className={mode === 'flight' ? 'mode on' : 'mode'} aria-pressed={mode === 'flight'} aria-disabled={steering} onClick={() => go('flight')}>弾道</button>
+            <span className="modes-sep" aria-hidden="true" />
+            <button type="button" className={mode === 'pitch' ? 'mode on' : 'mode'} aria-pressed={mode === 'pitch'} aria-disabled={steering} onClick={() => go('pitch')}>投げる</button>
+            <button type="button" className={mode === 'bat' ? 'mode on' : 'mode'} aria-pressed={mode === 'bat'} aria-disabled={steering} onClick={() => go('bat')}>打つ</button>
+          </nav>
           {release ? (
             <ReleaseScrubberBar />
           ) : bat ? (

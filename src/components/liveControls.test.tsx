@@ -12,33 +12,62 @@ const start = usePitchStore.getInitialState();
 const untouched = { ...start };
 afterEach(() => { Object.assign(start, untouched); });
 
-/** Label → whether it is marked as disabled, for every button of the page. */
+/** Label → flags for every button of the page. */
 const buttons = (patch: Partial<State>) => {
   Object.assign(start, patch);
   const html = renderToStaticMarkup(<App />);
   return new Map([...html.matchAll(/<button([^>]*)>(.*?)<\/button>/gs)].map(([, attrs, inner]) => [
     /aria-label="([^"]*)"/.exec(attrs)?.[1] ?? inner.replace(/<[^>]*>/g, ''),
-    attrs.includes('aria-disabled="true"'),
+    {
+      disabled: attrs.includes('aria-disabled="true"'),
+      pressed: attrs.includes('aria-pressed="true"'),
+    },
   ]));
 };
-const OVER_THE_VIEW = ['変化量', '設定', '投げる', '打つ', '球種固定', 'ランダム', '手元', '弾道'];
+const MODE_LABELS = ['手元', '弾道', '投げる', '打つ'] as const;
+const LOCKED_AT_BAT = ['変化量', '設定', '球種固定', 'ランダム', ...MODE_LABELS];
 
-describe('the switches over the view', () => {
+describe('the unified mode bar', () => {
+  it.each([
+    [{ cameraView: 'release' as const }, '手元'],
+    [{ cameraView: 'pitcher' as const }, '弾道'],
+    [{ cameraView: 'bullpen' as const, bullpenRole: 'pitch' as const }, '投げる'],
+    [{ cameraView: 'bullpen' as const, bullpenRole: 'bat' as const }, '打つ'],
+  ])('shows all four modes with exactly one active: %j -> %s', (patch, active) => {
+    const seen = buttons(patch);
+    const pressed = MODE_LABELS.filter((label) => {
+      expect(seen.has(label)).toBe(true);
+      return seen.get(label)!.pressed;
+    });
+    expect(pressed).toEqual([active]);
+  });
+
+  it('uses distinct action button copy so 投げる/打つ modes do not collide with the throw button', () => {
+    const pitchSeen = buttons({ cameraView: 'bullpen', bullpenRole: 'pitch', bullpenPhase: 'aim' });
+    expect(pitchSeen.has('投球')).toBe(true);
+    const batFirst = buttons({ cameraView: 'bullpen', bullpenRole: 'bat', bullpenPhase: 'aim', battingCount: 0 });
+    expect(batFirst.has('投球開始')).toBe(true);
+    const batNext = buttons({ cameraView: 'bullpen', bullpenRole: 'bat', bullpenPhase: 'aim', battingCount: 2, battingLast: null });
+    expect(batNext.has('次の球')).toBe(true);
+  });
+});
+
+describe('the switches over the view and mode bar', () => {
   it.each(['delivery', 'flight'] as const)('say that they do nothing while a pitch is on its way to the batter: %s', (bullpenPhase) => {
     const seen = buttons({ cameraView: 'bullpen', bullpenRole: 'bat', bullpenPhase });
-    for (const label of OVER_THE_VIEW) expect([label, seen.get(label)]).toEqual([label, true]);
-    // the deck below the view is out of the thumb's way
-    expect(seen.get('打ち方: 強振')).toBe(false);
+    for (const label of LOCKED_AT_BAT) expect([label, seen.get(label)?.disabled]).toEqual([label, true]);
+    // the batting controls below the mode bar are out of the thumb's way
+    expect(seen.get('打ち方: 強振')?.disabled).toBe(false);
   });
 
   it.each(['aim', 'result'] as const)('work again between two pitches: %s', (bullpenPhase) => {
     const seen = buttons({ cameraView: 'bullpen', bullpenRole: 'bat', bullpenPhase });
-    for (const label of OVER_THE_VIEW) expect([label, seen.get(label)]).toEqual([label, false]);
+    for (const label of LOCKED_AT_BAT) expect([label, seen.get(label)?.disabled]).toEqual([label, false]);
   });
 
   it('stay in use on the mound, where nothing is steered', () => {
     const seen = buttons({ cameraView: 'bullpen', bullpenRole: 'pitch', bullpenPhase: 'flight' });
-    for (const label of ['変化量', '設定', '打つ', '手元', '弾道']) expect([label, seen.get(label)]).toEqual([label, false]);
+    for (const label of ['変化量', '設定', ...MODE_LABELS]) expect([label, seen.get(label)?.disabled]).toEqual([label, false]);
   });
 });
 
@@ -59,7 +88,8 @@ describe('stopDisabled', () => {
     expect(click(false).stopPropagation).not.toHaveBeenCalled();
   });
 
-  it('leaves the space bar to the swing on a disabled button', () => {
+  it('leaves the space bar to the swing on disabled buttons and the active mode tab', () => {
     expect(OWN_SPACE_AT_BAT).toContain(':not([aria-disabled="true"])');
+    expect(OWN_SPACE_AT_BAT).toContain(':not(.mode.on)');
   });
 });

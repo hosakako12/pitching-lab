@@ -61,7 +61,7 @@ export const AIM_MODE_COPY: Record<CompareMode, { cursorJa: string; captionJa: s
   aim_zone: {
     cursorJa: '狙い',
     captionJa: '狙いコース',
-    hintJa: 'ミットを動かして「投げる」。変化を逆算してミットに投げ込む',
+    hintJa: 'ミットを動かして「投球」。変化を逆算してミットに投げ込む',
     missJa: (cm) => `狙いから ${cm} cm`,
   },
   same_launch: {

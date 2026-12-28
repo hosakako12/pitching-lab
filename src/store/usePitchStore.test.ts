@@ -318,6 +318,39 @@ describe('batting practice', () => {
     expect(get().bullpenPhase).toBe('aim');
   });
 
+  it('enterBullpen transitions atomically to either role and preserves target, throws, and stats across round-trips', () => {
+    // start in release, enter 投げる, aim and throw one pitch
+    get().setCameraView('release');
+    get().enterBullpen('pitch');
+    expect(get()).toMatchObject({ cameraView: 'bullpen', bullpenRole: 'pitch', bullpenPhase: 'aim' });
+    get().setTarget(0.18, 0.92);
+    pitch();
+    const { bullpenThrows } = get();
+    expect(bullpenThrows).toHaveLength(1);
+
+    // switch straight to 打つ, see a pitch, then leave for 手元, then return directly to 投げる
+    get().enterBullpen('bat');
+    expect(get()).toMatchObject({ cameraView: 'bullpen', bullpenRole: 'bat', targetX: 0.18, targetZ: 0.92 });
+    toFlight(5);
+    toResult();
+    expect(get().battingCount).toBe(1);
+
+    get().setCameraView('release');
+    expect(get().cameraView).toBe('release');
+    get().enterBullpen('pitch');
+    expect(get()).toMatchObject({ cameraView: 'bullpen', bullpenRole: 'pitch', targetX: 0.18, targetZ: 0.92 });
+    expect(get().bullpenThrows).toBe(bullpenThrows);
+    expect(get().battingCount).toBe(1);
+
+    // re-entering the already active role is a no-op and never cancels a live pitch
+    get().enterBullpen('bat');
+    toFlight(7);
+    const livePitch = get().battingPitch;
+    get().enterBullpen('bat');
+    expect(get().bullpenPhase).toBe('flight');
+    expect(get().battingPitch).toBe(livePitch);
+  });
+
   it('switching sides, or leaving the bullpen, calls the pitch off', () => {
     for (const leave of [() => get().setBullpenRole('pitch'), () => get().setCameraView('release')]) {
       get().setCameraView('bullpen');

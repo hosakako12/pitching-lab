@@ -12,6 +12,6 @@ export function stopDisabled(e: SyntheticEvent) {
 
 /**
  * What keeps its own meaning of the space bar at bat. The big button does not: its click would only come when the key is
- * let go, too late for a swing. Nor does a button that does nothing while the pitch is on its way.
+ * let go, too late for a swing. Nor does a disabled button, or the already-active mode tab (re-selecting it is a no-op).
  */
-export const OWN_SPACE_AT_BAT = 'button:not(.at-bat):not([aria-disabled="true"]), a';
+export const OWN_SPACE_AT_BAT = 'button:not(.at-bat):not([aria-disabled="true"]):not(.mode.on), a';

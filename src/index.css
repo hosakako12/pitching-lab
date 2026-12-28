@@ -16,7 +16,6 @@
   --panel: 132px;
   --icon: 66px;
   --clock: 40px;
-  --roles: 78px;
   font-family: -apple-system, BlinkMacSystemFont, 'Hiragino Sans', 'Hiragino Kaku Gothic ProN', 'Noto Sans JP', sans-serif;
   color: var(--t1);
   background: var(--bg);
@@ -145,10 +144,47 @@ button:focus-visible, [tabindex='0']:focus-visible, input:focus-visible {
 .readout dd small { font-size: 11px; color: var(--t2); }
 
 .angles { left: max(10px, calc(var(--safe-l) - 10px)); right: 10px; bottom: 4px; display: flex; align-items: center; }
-.angles i { flex: 1; }
 .angles button { padding: 12px 10px; font-size: 13px; color: var(--t3); transition: color 0.2s; }
 .angles button.on { color: var(--t1); }
-.angles .switch { color: var(--t1); text-decoration: underline; text-decoration-color: rgba(255, 255, 255, 0.3); text-underline-offset: 5px; }
+
+/* ---------- mode bar: 手元 | 弾道  ┊  投げる | 打つ ---------- */
+.modes {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px var(--gutter);
+  background: var(--bg);
+  border-top: 1px solid var(--line);
+}
+.modes button {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 36px;
+  border-radius: 18px;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: rgba(244, 244, 242, 0.78);
+  transition: background 0.18s var(--ease), color 0.18s var(--ease);
+}
+.modes button.on {
+  background: var(--t1);
+  color: #0a0a0b;
+  font-weight: 600;
+}
+.modes button[aria-disabled='true'] {
+  opacity: 0.45;
+  pointer-events: none;
+}
+.modes-sep {
+  flex: none;
+  width: 1px;
+  height: 16px;
+  margin: 0 3px;
+  background: rgba(255, 255, 255, 0.16);
+}
 
 /* ---------- timeline ---------- */
 .timeline { padding: 8px var(--gutter) 10px calc(var(--gutter) - 10px); border-top: 1px solid var(--line); }
@@ -217,15 +253,14 @@ button:focus-visible, [tabindex='0']:focus-visible, input:focus-visible {
 /* ---------- bullpen ---------- */
 .canvas-root.aim, .canvas-root.aim:active { cursor: crosshair; }
 .canvas-root.aim:focus-visible { outline-offset: -3px; }
-.angles .switch.main { font-weight: 600; text-decoration-color: var(--seam); }
 /* the caption names what the spot is (aim, or where a four-seam would arrive); its ring is the crosshair in the view */
 .course em { display: flex; align-items: center; gap: 5px; margin-bottom: 5px; font-style: normal; font-size: 11px; color: var(--t2); }
 .course em::before { content: ''; flex: none; width: 7px; height: 7px; border: 1.5px solid var(--t1); border-radius: 50%; }
 .course span { display: block; font-size: 22px; font-weight: 300; line-height: 1.1; }
-/* aim mode: a segmented switch, the active half filled */
-.angles .seg { display: flex; padding: 2px; margin-left: 10px; border-radius: 18px; background: rgba(255, 255, 255, 0.08); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08); }
+/* sub-mode switch over the view: deliberately softer than the white mode pill and throw button */
+.angles .seg { display: flex; padding: 2px; margin-left: 10px; border-radius: 18px; background: rgba(255, 255, 255, 0.08); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12); }
 .angles .seg button { padding: 7px 12px; border-radius: 16px; font-size: 12.5px; line-height: 16px; color: var(--t2); transition: background 0.2s, color 0.2s; }
-.angles .seg button.on { background: var(--t1); color: #0a0a0b; font-weight: 600; }
+.angles .seg button.on { background: rgba(255, 255, 255, 0.22); color: var(--t1); font-weight: 600; }
 /* key to the numbered rings in the view */
 .log {
   top: 82px;
@@ -297,9 +332,10 @@ button:focus-visible, [tabindex='0']:focus-visible, input:focus-visible {
 .pen .view::after { bottom: 0; height: 132px; background: linear-gradient(to top, rgba(8, 9, 10, 0.86) 0%, rgba(8, 9, 10, 0.45) 65%, transparent 100%); }
 .pen .view > :not(.canvas-root) { z-index: 2; }
 .pen .readout, .pen .log, .pen .top, .pen .angles { text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85), 0 0 10px rgba(0, 0, 0, 0.55); }
-.pen .angles .seg { background: rgba(8, 9, 10, 0.6); }
+.pen .angles .seg { background: rgba(8, 9, 10, 0.62); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14); }
 .pen .angles .seg button { text-shadow: none; }
-.pen .angles .seg button:not(.on) { color: var(--t1); }
+.pen .angles .seg button:not(.on) { color: rgba(244, 244, 242, 0.76); }
+.pen .angles .seg button.on { background: rgba(255, 255, 255, 0.22); color: var(--t1); }
 .pen .readout dt, .pen .readout small, .pen .course em { color: rgba(244, 244, 242, 0.82); }
 
 /* the call-out once the ball is in the glove: under the zone, in the place of the read-out, clear of pitcher and log */
@@ -327,22 +363,14 @@ button:focus-visible, [tabindex='0']:focus-visible, input:focus-visible {
 .callout .nums em { margin-left: 2px; padding: 0 4px; border-radius: 4px; font-style: normal; font-size: 10.5px; color: var(--t1); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.3); }
 @keyframes callout-in { from { opacity: 0; transform: translate(-50%, 8px); } }
 
-/* ---------- 投げる / 打つ ---------- */
-/* under the icons, across from the batter; the log of the session starts below it */
-.roles { top: var(--roles); right: 12px; display: flex; padding: 2px; border-radius: 17px; background: rgba(8, 9, 10, 0.6); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.16); }
-.roles button { position: relative; padding: 6px 13px; border-radius: 15px; font-size: 12.5px; line-height: 16px; color: var(--t1); transition: background 0.2s, color 0.2s; }
-.roles button.on { background: var(--t1); color: #0a0a0b; font-weight: 600; }
-/* the finger needs more than the pill */
-.roles button::after { content: ''; position: absolute; inset: -8px 0; }
-.log.right { top: calc(var(--roles) + 40px); }
-
+/* ---------- 打つ ---------- */
 .average span { font-variant-numeric: tabular-nums; }
 .aiming:has(.average) dd { min-width: 0; }
 .callout .call em { margin-left: 8px; font-style: normal; font-size: 12px; font-weight: 500; color: rgba(244, 244, 242, 0.82); }
 .callout.bat .call { font-size: 17px; line-height: 22px; }
 .callout.hr .call, .callout.double .call, .callout.single .call { color: #ffd25e; }
-/* one width for 投球 / 次の球; no swing button while the ball is live */
-.bullpen .throw.at-bat { min-width: 104px; padding-inline: 0; text-align: center; }
+/* one width for 投球開始 / 次の球; no swing button while the ball is live */
+.bullpen .throw.at-bat { min-width: 104px; padding-inline: 14px; text-align: center; }
 .mix { padding: 12px 0 2px; font-size: 12.5px; line-height: 18px; color: var(--t2); }
 .controls.random { border-top: 1px solid var(--line); }
 
@@ -529,14 +557,14 @@ input[type='range']::-moz-range-thumb { width: 20px; height: 20px; border: 0; bo
 .sums .k-ssw dt { color: #7fb4d6; }
 
 @media (hover: hover) {
-  .icon:hover, .angles button:hover, .pitches button:hover, .tabs button:hover, .grip:hover, .options button:hover { color: var(--t1); }
+  .icon:hover, .angles button:hover, .modes button:not(.on):hover, .pitches button:hover, .tabs button:hover, .grip:hover, .options button:hover { color: var(--t1); }
   .grip:hover svg { opacity: 0.8; }
   .grip.on:hover svg { opacity: 1; }
 }
 
 /* ---------- short screens: iPhone SE, small Androids, phones on their side ---------- */
 @media (max-height: 700px) {
-  :root { --panel: 108px; --icon: 50px; --clock: 32px; --roles: 66px; }
+  :root { --panel: 108px; --icon: 50px; --clock: 32px; }
   .timeline { padding-top: 5px; padding-bottom: 5px; }
   .timeline.bullpen { min-height: 58px; }
   .cause { font-size: 12px; line-height: 1.4; min-height: 2.8em; margin-top: 0; }
@@ -581,6 +609,9 @@ input[type='range']::-moz-range-thumb { width: 20px; height: 20px; border: 0; bo
   .angles .seg { margin-left: 6px; }
   .angles .seg button { padding-inline: 8px; font-size: 11.5px; }
   .angles button { padding-inline: 8px; }
+  .modes { gap: 2px; }
+  .modes button { height: 34px; font-size: 12.5px; }
+  .modes-sep { margin: 0 2px; }
   .top p .vs .std { display: none; }
   .tools { gap: 11px; }
   .tools .quiet { font-size: 12px; }
@@ -599,8 +630,9 @@ input[type='range']::-moz-range-thumb { width: 20px; height: 20px; border: 0; bo
 }
 /* upright phones: the key is a narrow column in the margin beside the zone; the delta strip takes the place of rpm */
 @media (max-width: 479px) and (orientation: portrait) {
-  /* the larger view leaves the deck less: smaller balls, so that nothing scrolls on a usual phone */
+  /* the larger view leaves the deck less: smaller balls and 59% view so the unified mode bar + deck fit without scrolling on 390x844 */
   .pen { --panel: 108px; --icon: 50px; }
+  .pen .view { flex-basis: 59%; }
   .log { left: 8px; font-size: 10px; line-height: 14px; }
   .log.right { right: 8px; }
   .log li { flex-wrap: wrap; column-gap: 3px; width: 84px; }
@@ -632,7 +664,9 @@ input[type='range']::-moz-range-thumb { width: 20px; height: 20px; border: 0; bo
     padding: var(--safe-t) var(--safe-r) 0 0;
     border-left: 1px solid var(--line);
   }
-  .deck > .timeline { border-top: 0; }
+  .modes { border-top: 0; gap: 2px; }
+  .modes button { height: 34px; font-size: 12.5px; }
+  .modes-sep { margin: 0 2px; }
   .controls { flex: 1 0 auto; }
   .panel { flex: 1 0 auto; }
   .top { padding-top: max(12px, var(--safe-t)); }
@@ -645,7 +679,7 @@ input[type='range']::-moz-range-thumb { width: 20px; height: 20px; border: 0; bo
 /* a narrow deck, on the smallest phones and beside the view of a small one on its side: three switches and the button */
 @media (max-width: 343px), (orientation: landscape) and (max-width: 800px) and (max-height: 599.98px) {
   .timeline.bullpen { gap: 8px; }
-  .bullpen .throw.at-bat { min-width: 72px; }
+  .bullpen .throw.at-bat { min-width: 72px; padding-inline: 10px; font-size: 13.5px; }
   .result.batting .tools { gap: 8px; }
   .result.batting .quiet { font-size: 11px; }
 }
@@ -658,7 +692,7 @@ input[type='range']::-moz-range-thumb { width: 20px; height: 20px; border: 0; bo
 
 /* ---------- side by side: tablet and desktop ---------- */
 @media (min-width: 860px) and (min-height: 600px) {
-  :root { --gutter: 24px; --panel: 168px; --icon: 72px; --clock: 44px; --roles: 88px; }
+  :root { --gutter: 24px; --panel: 168px; --icon: 72px; --clock: 44px; }
   .shell { padding: 20px; }
   .device {
     max-width: 1240px;
@@ -676,8 +710,8 @@ input[type='range']::-moz-range-thumb { width: 20px; height: 20px; border: 0; bo
   .pen .view::after { height: 160px; }
   .angles { left: 18px; right: 18px; bottom: 10px; }
 
-  .timeline { padding-top: 18px; padding-bottom: 12px; }
-  .deck > .timeline { border-top: 0; }
+  .timeline { padding-top: 14px; padding-bottom: 12px; }
+  .modes { border-top: 0; padding: 10px var(--gutter) 8px; }
   .cause { font-size: 13px; line-height: 1.5; min-height: 3em; margin-top: 4px; }
   .timeline.flight { min-height: 124px; }
   .log { top: 104px; left: 28px; font-size: 12px; line-height: 20px; }

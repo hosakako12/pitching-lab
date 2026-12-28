@@ -1,28 +1,11 @@
 import React from 'react';
 import { averageJa, OUTCOME_JA, SWING_STYLES, TIMING_JA } from '../sim/batting';
 import { findRecipe } from '../sim/bullpen';
-import { selectAtBatLive, usePitchStore, type BattingOutcome, type BattingPitchMode, type BullpenRole } from '../store/usePitchStore';
+import { selectAtBatLive, usePitchStore, type BattingOutcome, type BattingPitchMode } from '../store/usePitchStore';
 import { ArmAngleControl } from './ArmAngleControl';
 import { signed } from './format';
 
-const ROLES: Array<[BullpenRole, string]> = [['pitch', '投げる'], ['bat', '打つ']];
 const PITCH_MODES: Array<[BattingPitchMode, string]> = [['fixed', '球種固定'], ['random', 'ランダム']];
-
-/** 投げる / 打つ: which side of the bullpen the player is on. */
-export const RoleSwitch: React.FC = () => {
-  const role = usePitchStore((s) => s.bullpenRole);
-  const setRole = usePitchStore((s) => s.setBullpenRole);
-  const live = usePitchStore(selectAtBatLive);
-  return (
-    <div className="roles seg" role="group" aria-label="モード">
-      {ROLES.map(([id, l]) => (
-        <button key={id} type="button" className={role === id ? 'on' : ''} aria-pressed={role === id} aria-disabled={live} onClick={() => setRole(id)}>
-          {l}
-        </button>
-      ))}
-    </div>
-  );
-};
 
 /** The pitch set up in the deck every time, or one the pitcher keeps to himself. */
 export const BattingPitchSwitch: React.FC = () => {
@@ -150,7 +133,7 @@ export const BattingBar: React.FC = () => {
           ) : live ? (
             <span className="hint">画面を押さえて合わせ、指を離すとスイング（押し続ければ見逃し）</span>
           ) : mode === 'fixed' && !courseRandom ? (
-            <span className="hint">毎球「投げる」で構えた位置に来ます。押さえて離すと素振り・スイング</span>
+            <span className="hint">「投げる」モードで構えた位置に毎球来ます。押さえて離すと素振り・スイング</span>
           ) : (
             <span className="hint">画面を押さえて離すと素振り・スイング（投球前は素振りできます）</span>
           )}
@@ -175,7 +158,7 @@ export const BattingBar: React.FC = () => {
       </div>
       {!live && (
         <button type="button" className="throw at-bat" onClick={() => startPitch()}>
-          {last ? '次の球' : '投球'}
+          {seen ? '次の球' : '投球開始'}
         </button>
       )}
     </section>

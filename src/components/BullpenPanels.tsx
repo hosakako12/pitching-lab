@@ -123,7 +123,7 @@ export const BullpenBar: React.FC = () => {
           {last && <button type="button" className="quiet" onClick={clear}>クリア</button>}
         </div>
       </div>
-      <button type="button" className="throw" aria-disabled={busy} onClick={pitch}>投げる</button>
+      <button type="button" className="throw" aria-disabled={busy} onClick={pitch}>投球</button>
     </section>
   );
 };

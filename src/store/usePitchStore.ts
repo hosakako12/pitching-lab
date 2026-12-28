@@ -219,6 +219,8 @@ interface PitchStoreState {
   clearBullpenThrows: () => void;
   /** 投げる / 打つ. Whatever is under way is called off. */
   setBullpenRole: (role: BullpenRole) => void;
+  /** Enters the bullpen directly on either side (投げる or 打つ) in one atomic transition. */
+  enterBullpen: (role: BullpenRole) => void;
   setBattingPitchMode: (mode: BattingPitchMode) => void;
   setBattingCourseRandom: (on: boolean) => void;
   setBattingStyle: (style: SwingStyle) => void;
@@ -708,6 +710,29 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
     cancelBullpenTimer();
     const next = { bullpenRole, bullpenPhase: 'aim' as const, bullpenLock: null, isDragging: false, battingCursor: TARGET_HOME, ...NO_PITCH };
     // the launch rule may change with the side
+    const nextRes = recompute({ ...s, ...next });
+    set({ ...next, currentResult: nextRes, ...(s.releasePlaying ? {} : retime(s, nextRes)) });
+  },
+
+  enterBullpen: (bullpenRole) => {
+    const s = get();
+    const inBullpen = s.cameraView === 'bullpen';
+    if (inBullpen && s.bullpenRole === bullpenRole) return;
+    cancelBullpenTimer();
+    const [targetX, targetZ] = inBullpen ? [s.targetX, s.targetZ] : s.parkedTarget;
+    const parkedTarget: [number, number] = inBullpen ? s.parkedTarget : [s.targetX, s.targetZ];
+    const next = {
+      cameraView: 'bullpen' as const,
+      bullpenRole,
+      targetX,
+      targetZ,
+      parkedTarget,
+      isDragging: false,
+      bullpenPhase: 'aim' as const,
+      bullpenLock: null,
+      battingCursor: TARGET_HOME,
+      ...NO_PITCH,
+    };
     const nextRes = recompute({ ...s, ...next });
     set({ ...next, currentResult: nextRes, ...(s.releasePlaying ? {} : retime(s, nextRes)) });
   },
