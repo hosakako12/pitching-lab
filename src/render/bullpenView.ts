@@ -62,15 +62,20 @@ function bisect(fn: (x: number) => number, lo: number, hi: number): number {
  * The longest lens that shows, on the plate's plane, everything down to `low` and out to `wide` (m) and, above the
  * horizon, everything up to `high` (rad) below the header. Height to spare is shared above and below.
  */
-function fitLens(viewWidth: number, viewHeight: number, low: number, wide: number, high: number, least = 0): Lens {
+function fitLens(
+  viewWidth: number, viewHeight: number, low: number, wide: number, high: number, least = 0,
+  /** longest lens allowed, and the share of the height to spare that goes above */
+  most = Infinity, above = 0.5,
+): Lens {
   const yTop = viewHeight / 2 - headerPx(viewHeight);
   const yLow = EDGE_PX - viewHeight / 2;
   const lowRise = rise(low, CAMERA_FROM_PLATE_M);
   const tiltFor = (f: number) =>
-    bisect((t) => f * Math.tan(high + t) - yTop + f * Math.tan(lowRise + t) - yLow, -0.6, 0.9);
+    bisect((t) => (1 - above) * (f * Math.tan(high + t) - yTop) + above * (f * Math.tan(lowRise + t) - yLow), -0.6, 0.9);
   const tall = bisect((f) => f * Math.tan(high + tiltFor(f)) - yTop, 20, 20000);
   const f = Math.max(least, Math.min(
     tall,
+    most,
     (ZONE_MAX_SHARE * viewWidth * CAMERA_FROM_PLATE_M) / (2 * HW),
     // tilted, the lens is a touch nearer to the plate's plane than its distance on the ground
     ((viewWidth / 2 - EDGE_PX) * CAMERA_FROM_PLATE_M * 0.97) / wide,
@@ -113,12 +118,49 @@ export function fitBullpenShot(viewWidth: number, viewHeight: number, arrival?: 
       lens.f * OPEN_MAX,
     );
   }
-  return {
-    pos: CAMERA_POS.clone(),
-    // a point over (or under) the mound, straight down the lens
-    look: new THREE.Vector3(0, CAMERA_POS.y - Math.tan(lens.tilt) * (CAMERA_POS.z - RUBBER_Z), RUBBER_Z),
-    fov: (Math.atan(viewHeight / 2 / lens.f) * 360) / Math.PI,
-  };
+  return shotOf(lens, viewHeight);
+}
+
+const shotOf = (lens: Lens, viewHeight: number): BullpenShot => ({
+  pos: CAMERA_POS.clone(),
+  // a point over (or under) the mound, straight down the lens
+  look: new THREE.Vector3(0, CAMERA_POS.y - Math.tan(lens.tilt) * (CAMERA_POS.z - RUBBER_Z), RUBBER_Z),
+  fov: (Math.atan(viewHeight / 2 / lens.f) * 360) / Math.PI,
+});
+
+/** Half the width at the plate that batting practice shows at least (m), and how far out on the batter's side. */
+const BATTER_HALF_M = 0.7;
+const BATTER_SIDE_M = 0.82;
+
+/**
+ * Batting practice from the same spot behind the plate with everything at its real size: on a narrow view the lens is a
+ * little shorter and turned a touch to the batter's side, so that he stands in it beside the zone. Most of the height
+ * to spare is over him.
+ */
+export function fitBattingShot(viewWidth: number, viewHeight: number, batterLefty = false): BullpenShot {
+  const most = ((viewWidth / 2) * CAMERA_FROM_PLATE_M) / BATTER_HALF_M;
+  const lens = fitLens(viewWidth, viewHeight, TARGET_BOUNDS.z[0], TARGET_BOUNDS.x[1], CAP_RISE, 0, most, 0.62);
+  const shot = shotOf(lens, viewHeight);
+  const missing = Math.max(0, BATTER_SIDE_M * (lens.f / CAMERA_FROM_PLATE_M) - viewWidth / 2);
+  shot.look.x = (batterLefty ? 1 : -1) * (missing / lens.f) * (shot.pos.z - shot.look.z);
+  return shot;
+}
+
+/** Where the lens may turn after a batted ball: as far as the ballpark reaches (rad). */
+const FOLLOW_YAW = 0.62;
+const FOLLOW_PITCH = { down: -0.06, up: 0.5 } as const;
+
+/** The point to look at to follow a batted ball from the plate, as far away as the usual one. */
+export function followLook(ball: THREE.Vector3, usual: BullpenShot, out: THREE.Vector3): THREE.Vector3 {
+  const { pos, look } = usual;
+  const depth = pos.z - look.z;
+  const ahead = Math.max(0.5, pos.z - ball.z);
+  const yaw = THREE.MathUtils.clamp(Math.atan2(ball.x - pos.x, ahead), -FOLLOW_YAW, FOLLOW_YAW);
+  const flat = Math.hypot(ball.x - pos.x, ahead);
+  const level = Math.atan2(look.y - pos.y, depth);
+  // the ground in front stays in view: the lens only climbs with a ball that climbs
+  const pitch = THREE.MathUtils.clamp(Math.atan2(ball.y - pos.y, flat), Math.min(level, FOLLOW_PITCH.down), FOLLOW_PITCH.up);
+  return out.set(pos.x + depth * Math.sin(yaw), pos.y + depth * Math.tan(pitch), pos.z - depth * Math.cos(yaw));
 }
 
 /** A point on screen in CSS px, y up. */

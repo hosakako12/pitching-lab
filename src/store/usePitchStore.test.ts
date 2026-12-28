@@ -2,8 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { recipeDelta, WINDUP_MS } from '../sim/bullpen';
 import { INPUT_LIMITS, PITCH_RECIPES, simulateBreakingPitch, type GripStyleId, type SeamGripId } from '../sim/pitchModel';
 import { PROFILE_LIMITS } from '../sim/sanitize';
+import { SWING_LEAD_MS } from '../sim/batting';
 import {
-  cancelBullpenTimer, RESULT_HOLD_MS, selectBaseResult, selectBreakPreview, selectGhostPreview, selectRecipeDelta,
+  BATTED_MAX_MS, BATTING_GUARD_MS, BATTING_HOLD_MS, cancelBullpenTimer, RESULT_HOLD_MS, selectBaseResult, selectBreakPreview, selectGhostPreview, selectRecipeDelta,
   usePitchStore,
 } from './usePitchStore';
 
@@ -258,6 +259,222 @@ describe('1-tap pitching', () => {
     get().throwBullpen();
     expect(get().bullpenPhase).toBe('flight');
     expect(get().bullpenThrows).toHaveLength(1);
+  });
+});
+
+describe('batting practice', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000_000);
+    get().setCameraView('bullpen');
+    get().setBullpenRole('bat');
+  });
+  afterEach(() => {
+    cancelBullpenTimer();
+    vi.useRealTimers();
+  });
+  /** Starts a pitch and waits until the ball leaves the hand. */
+  const toFlight = (seed?: number) => {
+    get().startBattingPitch(seed);
+    vi.advanceTimersByTime(WINDUP_MS);
+    expect(get().bullpenPhase).toBe('flight');
+  };
+  /** Puts the cursor on the ball and swings so that the bat is `ms` late. */
+  const hit = (ms = 0, dz = 0) => {
+    const { arrivalX, arrivalZ } = get().battingPitch!;
+    get().setBattingCursor(arrivalX, arrivalZ - dz);
+    vi.advanceTimersByTime(get().battingArriveAt + ms - SWING_LEAD_MS - Date.now());
+    get().triggerBattingSwing();
+  };
+  const toResult = () => {
+    vi.advanceTimersByTime(1000);
+    expect(get().bullpenPhase).toBe('result');
+  };
+
+  it('starts on the mound: 打つ is one tap away and leaves the session of 投げる alone', () => {
+    expect(initial.bullpenRole).toBe('pitch');
+    get().setBullpenRole('pitch');
+    pitch();
+    const { bullpenThrows } = get();
+    get().setBullpenRole('bat');
+    get().throwBullpen(); // the pitcher's button does nothing here
+    expect(get().bullpenPhase).toBe('aim');
+    toFlight();
+    toResult();
+    expect(get().bullpenThrows).toBe(bullpenThrows);
+    get().setBullpenRole('pitch');
+    get().startBattingPitch();
+    expect(get().bullpenPhase).toBe('aim');
+  });
+
+  it('switching sides, or leaving the bullpen, calls the pitch off', () => {
+    for (const leave of [() => get().setBullpenRole('pitch'), () => get().setCameraView('release')]) {
+      get().setCameraView('bullpen');
+      get().setBullpenRole('bat');
+      toFlight();
+      leave();
+      vi.advanceTimersByTime(5000);
+      expect(get()).toMatchObject({ bullpenPhase: 'aim', battingPitch: null, battingSwing: null, battingLast: null });
+      expect(get().battingStats.takes).toBe(0);
+    }
+  });
+
+  it('a swing on the ball and on time is a home run, told when the bat meets it', () => {
+    toFlight(3);
+    hit();
+    expect(get().bullpenPhase).toBe('flight');
+    expect(get().battingLast).toBeNull();
+    vi.advanceTimersByTime(SWING_LEAD_MS + 2);
+    expect(get().bullpenPhase).toBe('result');
+    const last = get().battingLast!;
+    expect(last.result).toMatchObject({ outcome: 'hr', timing: 'just' });
+    expect(Math.abs(last.result.timingDeltaMs!)).toBeLessThan(2);
+    expect(get().battingStats).toMatchObject({ ab: 1, hits: 1, hrs: 1 });
+    // followed to the stands, then the next one can come by itself no more: the player asks for it
+    vi.advanceTimersByTime(BATTING_HOLD_MS + BATTED_MAX_MS + 10);
+    expect(get().bullpenPhase).toBe('aim');
+    expect(get().battingLast).toBe(last);
+  });
+
+  it('judges the timing by the clock and the height by the cursor', () => {
+    toFlight(3);
+    hit(-45);
+    toResult();
+    expect(get().battingLast!.result.timing).toBe('early');
+    get().bullpenReady();
+    toFlight(3);
+    hit(10, -0.08);
+    toResult();
+    expect(get().battingLast!.result.contact!.launchDeg).toBeLessThan(5);
+    get().bullpenReady();
+    toFlight(3);
+    get().triggerBattingSwing(); // as soon as it leaves the hand
+    toResult();
+    expect(get().battingLast!.result).toMatchObject({ outcome: 'whiff', timing: 'miss_early' });
+  });
+
+  it('one swing per pitch, none before the ball is out of the hand, and none after it is over', () => {
+    get().startBattingPitch(5);
+    get().battingAction();
+    expect(get().battingSwing).toBeNull();
+    vi.advanceTimersByTime(WINDUP_MS);
+    get().battingAction();
+    const { battingSwing } = get();
+    expect(battingSwing).not.toBeNull();
+    get().setBattingCursor(0.3, 0.3);
+    get().battingAction();
+    expect(get().battingSwing).toBe(battingSwing);
+    toResult();
+    get().triggerBattingSwing();
+    expect(get().battingSwing).toBe(battingSwing);
+    expect(get().battingStats.ab).toBe(1);
+  });
+
+  it('a pitch let go is called, and is not an at-bat', () => {
+    get().setBattingCourseRandom(false);
+    toFlight();
+    toResult();
+    expect(get().battingLast).toMatchObject({ swing: null, result: { outcome: 'called_strike' } });
+    expect(get().battingStats).toMatchObject({ ab: 0, takes: 1 });
+  });
+
+  it('a tap that comes just after the result does not start the next pitch', () => {
+    toFlight();
+    vi.advanceTimersToNextTimer();
+    expect(get().bullpenPhase).toBe('result');
+    get().battingAction();
+    expect(get().bullpenPhase).toBe('result');
+    vi.advanceTimersByTime(BATTING_GUARD_MS);
+    get().battingAction();
+    expect(get().bullpenPhase).toBe('delivery');
+    expect(get().battingLast).toBeNull();
+  });
+
+  it('clears the swing once ready for the next pitch, and lets two swung at-bats run back to back', () => {
+    toFlight(7);
+    get().triggerBattingSwing();
+    expect(get().battingSwing).not.toBeNull();
+    toResult();
+    expect(get().bullpenPhase).toBe('result');
+    // once the hold expires, the batter is ready again with no stale swing state
+    get().bullpenReady();
+    expect(get().bullpenPhase).toBe('aim');
+    expect(get().battingSwing).toBeNull();
+    expect(get().battingLast).not.toBeNull();
+    // starting and swinging at a second consecutive pitch works cleanly
+    get().battingAction();
+    expect(get().bullpenPhase).toBe('delivery');
+    vi.advanceTimersByTime(WINDUP_MS);
+    expect(get().bullpenPhase).toBe('flight');
+    get().battingAction();
+    expect(get().battingSwing).not.toBeNull();
+    toResult();
+    expect(get().battingLast!.n).toBe(2);
+    expect(get().battingStats.ab).toBe(2);
+  });
+
+  it('球種固定 throws exactly what is set up, to a new course every time or to the same spot', () => {
+    get().setTarget(0.15, 0.55);
+    get().applyRecipe('sweeper');
+    get().setInputPartial({ alpha: 10 });
+    get().setGripStyle('deep');
+    const courses = new Set<string>();
+    for (let i = 0; i < 6; i++) {
+      toFlight(i * 31 + 1);
+      const p = get().battingPitch!;
+      expect(p.result.input).toEqual(get().input);
+      expect(p.custom).toBe(true);
+      courses.add(`${p.targetX.toFixed(3)} ${p.targetZ.toFixed(3)}`);
+      toResult();
+      get().bullpenReady();
+    }
+    expect(courses.size).toBeGreaterThan(4);
+    get().setBattingCourseRandom(false);
+    // the aim mode of the mound does not follow to the plate
+    get().setBullpenAimMode('same_launch');
+    toFlight();
+    expect(get().battingPitch).toMatchObject({ targetX: 0.15, targetZ: 0.55, aimMode: 'aim_zone' });
+    expect(get().battingPitch!.missCm).toBeLessThan(1);
+  });
+
+  it("ランダム mixes the pitches from this pitcher's slot and leaves the deck as it was", () => {
+    get().setInputPartial({ alpha: -5 });
+    const { input, currentResult } = get();
+    get().setBattingPitchMode('random');
+    const seen = new Set<string>();
+    for (let i = 0; i < 25; i++) {
+      toFlight(i * 977 + 5);
+      const p = get().battingPitch!;
+      seen.add(p.baseRecipeId!);
+      expect(p.result.input).toMatchObject({ alpha: -5, lefty: false });
+      // a secret until it is over
+      expect(get().battingLast).toBeNull();
+      expect(get().currentResult).toBe(currentResult);
+      toResult();
+      expect(get().battingLast!.pitch).toBe(p);
+      get().bullpenReady();
+    }
+    expect(seen.size).toBeGreaterThan(5);
+    expect(get().input).toBe(input);
+  });
+
+  it('keeps the cursor within its reach and ignores what is not a number', () => {
+    get().setBattingCursor(9, -9);
+    expect(get().battingCursor).toEqual([0.38, 0.24]);
+    get().setBattingCursor(Number.NaN, Infinity);
+    expect(get().battingCursor).toEqual([0.38, 0.24]);
+  });
+
+  it('リセット starts the session over', () => {
+    toFlight();
+    toResult();
+    get().bullpenReady();
+    expect(get()).toMatchObject({ battingCount: 1, battingStats: { takes: 1 } });
+    get().resetBattingStats();
+    expect(get()).toMatchObject({ battingCount: 0, battingLast: null, battingStats: { ab: 0, hits: 0, hrs: 0, whiffs: 0, takes: 0 } });
+    toFlight();
+    toResult();
+    expect(get().battingLast!.n).toBe(1);
   });
 });
 

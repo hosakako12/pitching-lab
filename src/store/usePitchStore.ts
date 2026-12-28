@@ -17,6 +17,11 @@ import {
   throwBullpenPitch, WINDUP_MS, type BreakPreview, type BullpenThrow, type RecipeDelta,
 } from '../sim/bullpen';
 import { screenFlight } from '../render/bullpenView';
+import {
+  addToStats, battingFlight, evaluateSwing, evaluateTake, NO_STATS, pickBattingCourse, pickRandomBattingPitch, SWING_LEAD_MS,
+  type BattingStats, type SwingResult,
+} from '../sim/batting';
+import { SeededRng } from '../sim/rng';
 import { bounded, mergeInput, mergeProfile, TARGET_LIMITS } from '../sim/sanitize';
 
 export type CameraView = 'pitcher' | 'release' | 'bullpen' | 'catcher' | 'side' | 'batter';
@@ -28,6 +33,42 @@ export type BullpenPhase = 'aim' | 'delivery' | 'flight' | 'result';
 
 /** Milliseconds the result stays up before the pitcher sets again. */
 export const RESULT_HOLD_MS = 1300;
+
+/** Which side of the bullpen the player is on: the mound, or the batter's box. */
+export type BullpenRole = 'pitch' | 'bat';
+/** Batting practice: the pitch set up in the deck every time, or a mix the pitcher chooses and keeps to himself. */
+export type BattingPitchMode = 'fixed' | 'random';
+
+/** Milliseconds the result of a pitch at bat stays up; one hit in the air is followed that much longer. */
+export const BATTING_HOLD_MS = 2400;
+/** A tap this soon after the result (ms) belongs to the swing before it and does not start the next pitch. */
+export const BATTING_GUARD_MS = 450;
+/** A batted ball is shown at this pace, for no longer than so many ms. */
+export const BATTED_PACE = 1.7;
+export const BATTED_MAX_MS = 3200;
+/** Milliseconds a batted ball stays on screen. */
+export const battedShowMs = (r: SwingResult): number =>
+  r.contact ? Math.min(BATTED_MAX_MS, (r.contact.ball.durationS * 1000) / BATTED_PACE) : 0;
+
+/** A swing under way: judged when it starts, told when the bat gets there. */
+export interface BattingSwing {
+  /** bullpenClock() at the tap, and when the bat crosses the plate on its own time */
+  at: number;
+  contactAt: number;
+  /** where the meet cursor stood */
+  cursor: [number, number];
+  result: SwingResult;
+}
+
+/** One pitch at bat, over. */
+export interface BattingOutcome {
+  /** number within the session, from 1 */
+  n: number;
+  pitch: BullpenThrow;
+  /** null when the batter let it go */
+  swing: BattingSwing | null;
+  result: SwingResult;
+}
 
 /** What the delivery throws: fixed when it starts, whatever the hand does with the sliders meanwhile. */
 interface BullpenLock {
@@ -102,6 +143,26 @@ interface PitchStoreState {
   bullpenLaunchAt: number;
   bullpenLock: BullpenLock | null;
 
+  /** Batting practice shares the phases and the clock of the bullpen; everything it adds starts with `batting` */
+  bullpenRole: BullpenRole;
+  battingPitchMode: BattingPitchMode;
+  /** With a fixed pitch: a new course every time, or the spot the glove is set up at in 投げる */
+  battingCourseRandom: boolean;
+  /** Centre of the meet cursor on the front of the plate (x, z) */
+  battingCursor: [number, number];
+  /** The pitch in the air or just over: a secret until `battingLast` tells it */
+  battingPitch: BullpenThrow | null;
+  /** bullpenClock() when that pitch crosses the plate */
+  battingArriveAt: number;
+  battingSwing: BattingSwing | null;
+  /** The pitch before, told in full; null again once the next delivery starts */
+  battingLast: BattingOutcome | null;
+  battingStats: BattingStats;
+  /** Pitches seen in the session */
+  battingCount: number;
+  /** bullpenClock() when the last result came up */
+  battingResultAt: number;
+
   // Actions
   setInputPartial: (patch: Partial<PitcherInput>, triggerThrow?: boolean) => void;
   applyRecipe: (recipeId: string) => void;
@@ -137,7 +198,25 @@ interface PitchStoreState {
   /** Back to aiming at once (the result is skipped) */
   bullpenReady: () => void;
   clearBullpenThrows: () => void;
+  /** 投げる / 打つ. Whatever is under way is called off. */
+  setBullpenRole: (role: BullpenRole) => void;
+  setBattingPitchMode: (mode: BattingPitchMode) => void;
+  setBattingCourseRandom: (on: boolean) => void;
+  /** Moves the meet cursor, at any time before the swing */
+  setBattingCursor: (x: number, z: number) => void;
+  /** 投球: the pitcher starts his delivery. `seed` makes the pitch and its course repeatable */
+  startBattingPitch: (seed?: number) => void;
+  /** The ball leaves the hand: called by the clock at the end of the delivery */
+  battingLaunch: () => void;
+  /** スイング: once per pitch, while the ball is in the air */
+  triggerBattingSwing: () => void;
+  /** The one button of batting practice: the next pitch, or the swing at the one in the air */
+  battingAction: () => void;
+  resetBattingStats: () => void;
 }
+
+/** Nothing pitched yet. */
+const NO_PITCH = { battingPitch: null, battingSwing: null, battingLast: null };
 
 const initialInput: PitcherInput = {
   ...PITCH_RECIPES[0].input,
@@ -164,9 +243,9 @@ function computeResult(
   });
 }
 
-/** Launch rule of the view on screen. */
-const launchMode = (s: Pick<PitchStoreState, 'cameraView' | 'compareMode' | 'bullpenAimMode'>): CompareMode =>
-  s.cameraView === 'bullpen' ? s.bullpenAimMode : s.compareMode;
+/** Launch rule of the view on screen. At bat, the pitcher always hits his spot. */
+const launchMode = (s: Pick<PitchStoreState, 'cameraView' | 'compareMode' | 'bullpenAimMode' | 'bullpenRole'>): CompareMode =>
+  s.cameraView !== 'bullpen' ? s.compareMode : s.bullpenRole === 'bat' ? 'aim_zone' : s.bullpenAimMode;
 
 /** The current pitch, computed again after something around it has changed. */
 const recompute = (s: PitchStoreState): PitchSimulationResult =>
@@ -230,6 +309,16 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
   bullpenWindupAt: 0,
   bullpenLaunchAt: 0,
   bullpenLock: null,
+
+  bullpenRole: 'pitch',
+  battingPitchMode: 'fixed',
+  battingCourseRandom: true,
+  battingCursor: TARGET_HOME,
+  ...NO_PITCH,
+  battingArriveAt: 0,
+  battingStats: NO_STATS,
+  battingCount: 0,
+  battingResultAt: 0,
 
   setInputPartial: (patch, triggerThrow = false) => {
     const s = get();
@@ -423,7 +512,7 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
     cancelBullpenTimer();
     const next = {
       cameraView, targetX, targetZ, parkedTarget, isDragging: false,
-      bullpenPhase: 'aim' as const, bullpenLock: null,
+      bullpenPhase: 'aim' as const, bullpenLock: null, ...NO_PITCH,
     };
     const nextRes = recompute({ ...s, ...next });
     set({ ...next, currentResult: nextRes, ...(s.releasePlaying ? {} : retime(s, nextRes)) });
@@ -527,7 +616,8 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
 
   throwBullpen: () => {
     const s = get();
-    if (s.cameraView !== 'bullpen' || s.bullpenPhase === 'delivery' || s.bullpenPhase === 'flight') return;
+    if (s.cameraView !== 'bullpen' || s.bullpenRole !== 'pitch') return;
+    if (s.bullpenPhase === 'delivery' || s.bullpenPhase === 'flight') return;
     set({ bullpenPhase: 'delivery', bullpenWindupAt: bullpenClock(), bullpenLock: lockOf(s) });
     schedule(WINDUP_MS, () => get().bullpenLaunch());
   },
@@ -535,7 +625,7 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
   bullpenLaunch: () => {
     const s = get();
     const lock = s.bullpenLock;
-    if (s.bullpenPhase !== 'delivery' || !lock) return;
+    if (s.bullpenPhase !== 'delivery' || !lock || s.bullpenRole !== 'pitch') return;
     const thrown = throwBullpenPitch({ ...lock, prev: s.bullpenThrows[0] });
     const launchAt = s.bullpenWindupAt + WINDUP_MS;
     set({
@@ -558,7 +648,7 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
   bullpenReady: () => {
     if (get().bullpenPhase === 'delivery') return;
     cancelBullpenTimer();
-    set({ bullpenPhase: 'aim', bullpenLock: null });
+    set({ bullpenPhase: 'aim', bullpenLock: null, battingSwing: null });
   },
 
   clearBullpenThrows: () => {
@@ -566,7 +656,116 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
     if (s.bullpenPhase !== 'delivery') cancelBullpenTimer();
     set({ bullpenThrows: [], ...(s.bullpenPhase === 'delivery' ? {} : { bullpenPhase: 'aim' as const }) });
   },
+
+  setBullpenRole: (bullpenRole) => {
+    const s = get();
+    if (bullpenRole === s.bullpenRole) return;
+    cancelBullpenTimer();
+    const next = { bullpenRole, bullpenPhase: 'aim' as const, bullpenLock: null, isDragging: false, ...NO_PITCH };
+    // the launch rule may change with the side
+    const nextRes = recompute({ ...s, ...next });
+    set({ ...next, currentResult: nextRes, ...(s.releasePlaying ? {} : retime(s, nextRes)) });
+  },
+
+  // the pitch under way was chosen before: a change counts from the next one on
+  setBattingPitchMode: (battingPitchMode) => set({ battingPitchMode }),
+  setBattingCourseRandom: (battingCourseRandom) => set({ battingCourseRandom }),
+
+  setBattingCursor: (x, z) => {
+    const { battingCursor: [cx, cz] } = get();
+    const next: [number, number] = [bounded(x, TARGET_BOUNDS.x, cx), bounded(z, TARGET_BOUNDS.z, cz)];
+    if (next[0] !== cx || next[1] !== cz) set({ battingCursor: next });
+  },
+
+  startBattingPitch: (seed = Math.floor(Math.random() * 2 ** 32)) => {
+    const s = get();
+    if (s.cameraView !== 'bullpen' || s.bullpenRole !== 'bat') return;
+    if (s.bullpenPhase === 'delivery' || s.bullpenPhase === 'flight') return;
+    const now = bullpenClock();
+    if (s.bullpenPhase === 'result' && now - s.battingResultAt < BATTING_GUARD_MS) return;
+    const setup = { ...lockOf(s), aimMode: 'aim_zone' as const, scatter: false, seed };
+    let lock: BullpenLock;
+    if (s.battingPitchMode === 'random') {
+      const { recipeId, input, targetX, targetZ } = pickRandomBattingPitch(seed, s.input);
+      lock = { ...setup, input, targetX, targetZ, disableSsw: false, baseRecipeId: recipeId };
+    } else if (s.battingCourseRandom) {
+      const [targetX, targetZ] = pickBattingCourse(new SeededRng(seed), s.baseRecipeId);
+      lock = { ...setup, targetX, targetZ };
+    } else lock = setup;
+    set({ bullpenPhase: 'delivery', bullpenWindupAt: now, bullpenLock: lock, ...NO_PITCH });
+    schedule(WINDUP_MS, () => get().battingLaunch());
+  },
+
+  battingLaunch: () => {
+    const s = get();
+    const lock = s.bullpenLock;
+    if (s.bullpenPhase !== 'delivery' || !lock || s.bullpenRole !== 'bat') return;
+    const pitch = throwBullpenPitch(lock);
+    const bullpenLaunchAt = s.bullpenWindupAt + WINDUP_MS;
+    const battingArriveAt = bullpenLaunchAt + battingFlight(pitch.result.flightTimeMs) * 1000;
+    set({
+      battingPitch: { ...pitch, n: s.battingCount + 1 },
+      battingCount: s.battingCount + 1,
+      bullpenPhase: 'flight',
+      bullpenLaunchAt,
+      battingArriveAt,
+      bullpenLock: null,
+    });
+    schedule(battingArriveAt - bullpenClock(), settleBatting);
+  },
+
+  triggerBattingSwing: () => {
+    const s = get();
+    const pitch = s.battingPitch;
+    if (s.bullpenRole !== 'bat' || s.bullpenPhase !== 'flight' || !pitch || s.battingSwing) return;
+    const at = bullpenClock();
+    const contactAt = at + SWING_LEAD_MS;
+    const result = evaluateSwing({
+      cursor: s.battingCursor,
+      ballAtSwing: [pitch.arrivalX, pitch.arrivalZ],
+      timingDeltaMs: contactAt - s.battingArriveAt,
+      batterLefty: pitch.result.input.lefty,
+    });
+    set({ battingSwing: { at, contactAt, cursor: s.battingCursor, result } });
+    // a hit is told when the ball meets the bat, a miss when both have crossed the plate
+    const over = result.contact ? s.battingArriveAt : Math.max(contactAt, s.battingArriveAt);
+    schedule(over - at, settleBatting);
+  },
+
+  battingAction: () => {
+    const { bullpenPhase } = get();
+    if (bullpenPhase === 'flight') get().triggerBattingSwing();
+    else get().startBattingPitch();
+  },
+
+  resetBattingStats: () => {
+    // the pitch under way still counts, as the first of the new session
+    const { bullpenPhase: phase } = get();
+    set({
+      battingStats: NO_STATS,
+      battingCount: phase === 'flight' ? 1 : 0,
+      ...(phase === 'aim' ? { battingLast: null } : {}),
+    });
+  },
 }));
+
+/** The pitch at bat is over: tells what it was and what became of it. */
+function settleBatting() {
+  const s = usePitchStore.getState();
+  const pitch = s.battingPitch;
+  if (s.bullpenRole !== 'bat' || s.bullpenPhase !== 'flight' || !pitch) return;
+  const swing = s.battingSwing;
+  const result = swing ? swing.result : evaluateTake(pitch.result);
+  usePitchStore.setState({
+    bullpenPhase: 'result',
+    battingResultAt: bullpenClock(),
+    battingLast: { n: s.battingCount, pitch, swing, result },
+    battingStats: addToStats(s.battingStats, result.outcome),
+  });
+  schedule(BATTING_HOLD_MS + battedShowMs(result), () => {
+    if (usePitchStore.getState().bullpenPhase === 'result') usePitchStore.getState().bullpenReady();
+  });
+}
 
 /** The bullpen pitch as set up right now: what a delivery started now would throw. */
 function lockOf(s: PitchStoreState): BullpenLock {
@@ -590,7 +789,7 @@ function lockOf(s: PitchStoreState): BullpenLock {
 
 type Derived = Pick<
   PitchStoreState,
-  'input' | 'profile' | 'cameraView' | 'compareMode' | 'bullpenAimMode' | 'targetX' | 'targetZ' | 'disableSswPreview' |
+  'input' | 'profile' | 'cameraView' | 'compareMode' | 'bullpenAimMode' | 'bullpenRole' | 'targetX' | 'targetZ' | 'disableSswPreview' |
   'baseRecipeId' | 'currentResult'
 >;
 

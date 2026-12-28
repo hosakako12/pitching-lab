@@ -1,6 +1,10 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { ScatterChart, SlidersHorizontal } from 'lucide-react';
+import { useShallow } from 'zustand/react/shallow';
 import { ArmAngleControl } from './components/ArmAngleControl';
+import {
+  BattingBar, BattingCallout, BattingPitchSwitch, BattingReadout, RandomDeck, RandomPitchTitle, RoleSwitch,
+} from './components/BattingPanels';
 import { BullpenAim, BullpenBar, BullpenCallout, BullpenLog, RecipeDeltaStrip } from './components/BullpenPanels';
 import { centreActive } from './components/centreActive';
 import { signed } from './components/format';
@@ -26,10 +30,13 @@ const TABS: Array<[ControlTab, string]> = [['grip', '握り'], ['seam', '縫い�
 const AIM_MODES: Array<[CompareMode, string]> = [['aim_zone', 'コース狙い'], ['same_launch', '同じ投げ出し']];
 
 export default function App() {
-  const s = usePitchStore();
+  // the meet cursor moves with every frame of a drag while a pitch is in the air: nothing here depends on it
+  const s = usePitchStore(useShallow((st) => ({ ...st, battingCursor: null })));
   const cur = s.currentResult;
   const release = s.cameraView === 'release';
   const bullpen = s.cameraView === 'bullpen';
+  const bat = bullpen && s.bullpenRole === 'bat';
+  const random = bat && s.battingPitchMode === 'random';
   const go = (view: CameraView) => {
     s.setCameraView(view);
     if (view === 'release') s.setReleasePlaying(true);
@@ -48,7 +55,7 @@ export default function App() {
       r.psi === s.input.psi && r.tau === s.input.tau && r.seam === s.input.seam && r.gripStyle === s.input.gripStyle &&
       r.grip === s.input.grip && r.effort === s.input.effort,
   )?.id;
-  useEffect(() => centreActive(strip.current), [active]);
+  useEffect(() => centreActive(strip.current), [active, random]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -61,10 +68,14 @@ export default function App() {
       }
       if (e.key !== ' ' || modal || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
       // a focused control keeps its own meaning of the space bar; a slider has none, so in the bullpen it throws
-      const own = st.cameraView === 'bullpen' ? 'button, a' : 'button, input, select, textarea, a, [role="slider"]';
+      // (at bat the big button is no exception: its click would only come when the key is let go, too late for a swing)
+      const atBat = st.cameraView === 'bullpen' && st.bullpenRole === 'bat';
+      const own = atBat ? 'button:not(.at-bat), a'
+        : st.cameraView === 'bullpen' ? 'button, a' : 'button, input, select, textarea, a, [role="slider"]';
       if (e.target instanceof Element && e.target.closest(own)) return;
       e.preventDefault();
-      if (st.cameraView === 'bullpen') st.throwBullpen();
+      if (atBat) st.battingAction();
+      else if (st.cameraView === 'bullpen') st.throwBullpen();
       else if (st.cameraView === 'release') st.setReleasePlaying(!st.releasePlaying);
       else st.throwCurrentPitch(false);
     };
@@ -87,12 +98,16 @@ export default function App() {
 
           <header className="top">
             <div>
-              <h1>{cur.pitchLabelJa}</h1>
-              <p>
-                {cur.release.kmh.toFixed(0)}<small>km/h</small>
-                <span className="rpm">{Math.round(cur.release.rpm)}<small>rpm</small></span>
-                {bullpen && <RecipeDeltaStrip />}
-              </p>
+              {random ? <RandomPitchTitle /> : (
+                <>
+                  <h1>{cur.pitchLabelJa}</h1>
+                  <p>
+                    {cur.release.kmh.toFixed(0)}<small>km/h</small>
+                    <span className="rpm">{Math.round(cur.release.rpm)}<small>rpm</small></span>
+                    {bullpen && <RecipeDeltaStrip />}
+                  </p>
+                </>
+              )}
             </div>
             <nav>
               <button type="button" className="icon" onClick={() => s.setShowMovementMap(true)} aria-label="変化量">
@@ -104,11 +119,12 @@ export default function App() {
             </nav>
           </header>
 
-          {bullpen && <BullpenLog />}
-          {bullpen && <BullpenCallout />}
+          {bullpen && <RoleSwitch />}
+          {bullpen && !bat && <BullpenLog />}
+          {bat ? <BattingCallout /> : bullpen && <BullpenCallout />}
 
           <div className={`readout ${bullpen ? 'aiming' : ''}`}>
-            {bullpen ? (
+            {bat ? <BattingReadout /> : bullpen ? (
               <>
                 <BullpenAim />
                 <dl>
@@ -171,7 +187,7 @@ export default function App() {
                     {l}
                   </button>
                 ))
-              : bullpen
+              : bat ? <BattingPitchSwitch /> : bullpen
                 ? (
                     <div className="seg" role="group" aria-label="狙い方">
                       {AIM_MODES.map(([id, l]) => (
@@ -196,6 +212,8 @@ export default function App() {
         <div className="deck">
           {release ? (
             <ReleaseScrubberBar />
+          ) : bat ? (
+            <BattingBar />
           ) : bullpen ? (
             <BullpenBar />
           ) : (
@@ -207,6 +225,7 @@ export default function App() {
             </section>
           )}
 
+          {random ? <RandomDeck /> : <>
           <div className="pitches" ref={strip} role="group" aria-label="球種">
             {PITCH_RECIPES.map((r) => (
               <button
@@ -239,6 +258,7 @@ export default function App() {
               {s.activeTab === 'power' && <PowerGripControl />}
             </div>
           </section>
+          </>}
         </div>
       </main>
       <MovementPlotModal />

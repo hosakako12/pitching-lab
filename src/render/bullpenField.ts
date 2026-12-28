@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { PARK } from '../sim/batting';
 import { MOUND_RUBBER_Y, STRIKE_ZONE, Y_PLATE } from '../sim/physics';
 
 /**
@@ -30,11 +31,11 @@ const BOX = { inner: STRIKE_ZONE.halfWidth + 0.1524, outer: STRIKE_ZONE.halfWidt
 const BASE_M = 27.43;
 const INFIELD_R = 28.96;
 /** The outfield wall and the warning track in front of it, from the plate. */
-const WALL_R = 120;
-const WALL_H = 3.6;
+const WALL_R = PARK.wallR;
+const WALL_H = PARK.wallH;
 const TRACK_M = 5;
 /** Top of the stands over the outfield: low enough for a strip of night sky above them. */
-const STANDS_H = 9;
+const STANDS_H = PARK.standsH;
 
 const GROUND_GLSL = /* glsl */ `
   uniform vec2 uMound; // centre z, radius
@@ -303,7 +304,7 @@ export function createBullpenField(): BullpenField {
   const wall = add(new THREE.CylinderGeometry(WALL_R, WALL_R, WALL_H, 96, 1, true, from, arc), wallMaterial());
   wall.position.y = WALL_H / 2;
   const deckH = STANDS_H - WALL_H;
-  const deck = add(new THREE.CylinderGeometry(WALL_R + 14, WALL_R + 1, deckH, 96, 1, true, from, arc), standsMaterial());
+  const deck = add(new THREE.CylinderGeometry(PARK.standsR + PARK.standsDepth, PARK.standsR, deckH, 96, 1, true, from, arc), standsMaterial());
   deck.position.y = WALL_H + deckH / 2;
   // the batter's eye: nothing but dark behind the pitcher and the ball
   const eye = add(new THREE.PlaneGeometry(26, STANDS_H + 1.5), new THREE.MeshBasicMaterial({ color: new THREE.Color(0.004, 0.011, 0.01) }));

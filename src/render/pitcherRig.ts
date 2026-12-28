@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { MOUND, moundHeight, RUBBER_Z } from './bullpenField';
+import { KeyTrack } from './keyTrack';
 
 /**
  * The pitcher on the mound, seen from the front (from behind the plate): an articulated figure (about 1.82 m) driven by a keyframed delivery.
@@ -77,39 +78,8 @@ const KEYS: number[][] = [
   /* hz     */ [0.28, 0.26, 0.06, COCK[2], COCK[2], COCK[2], COCK[2], COCK[2]],
 ];
 
-/** Slopes of a monotone cubic through each channel (no overshoot: a lifted knee never kicks past its key). */
-const SLOPES: number[][] = KEYS.map((y) => {
-  const n = KT.length;
-  const h = KT.slice(1).map((t, i) => t - KT[i]);
-  const d = h.map((hk, i) => (y[i + 1] - y[i]) / hk);
-  const m = new Array<number>(n).fill(0);
-  for (let k = 1; k < n - 1; k++) {
-    if (d[k - 1] * d[k] <= 0) continue;
-    const w1 = 2 * h[k] + h[k - 1];
-    const w2 = h[k] + 2 * h[k - 1];
-    m[k] = (w1 + w2) / (w1 / d[k - 1] + w2 / d[k]);
-  }
-  return m; // the delivery starts and ends at rest
-});
-
-function sampleKeys(u: number, out: Float64Array) {
-  const x = clamp(u, 0, DELIVERY.finish);
-  let i = 0;
-  while (i < KT.length - 2 && x > KT[i + 1]) i++;
-  const h = KT[i + 1] - KT[i];
-  const t = (x - KT[i]) / h;
-  const t2 = t * t;
-  const t3 = t2 * t;
-  const h00 = 2 * t3 - 3 * t2 + 1;
-  const h10 = t3 - 2 * t2 + t;
-  const h01 = -2 * t3 + 3 * t2;
-  const h11 = t3 - t2;
-  for (let c = 0; c < NCH; c++) {
-    const y = KEYS[c];
-    const m = SLOPES[c];
-    out[c] = h00 * y[i] + h10 * h * m[i] + h01 * y[i + 1] + h11 * h * m[i + 1];
-  }
-}
+/** No overshoot: a lifted knee never kicks past its key. */
+const TRACK = new KeyTrack(KT, KEYS);
 
 /** Lean of the trunk toward the throwing side at the release (deg): over the top leans away, a submarine into it. */
 export const slotRoll = (alpha: number) => -0.45 * (alpha - 25);
@@ -249,7 +219,7 @@ export class PitcherPoser {
     const p = this.p;
     const j = this.joints;
     const alpha = Number.isFinite(this.alpha) ? this.alpha : 40;
-    sampleKeys(u, p);
+    TRACK.sample(u, p);
 
     // the arm slot: leans and bends the trunk around the release
     const bump = smooth(u, 0.55, 0.92) * (1 - smooth(u, 1.08, 1.4));
@@ -367,7 +337,7 @@ const sA = new THREE.Vector3();
 const sB = new THREE.Vector3();
 
 /** A tapered limb between two joints, `t0`..`t1` of the way from one to the other. */
-class Limb {
+export class Limb {
   readonly mesh: THREE.Mesh;
   private readonly t0: number;
   private readonly t1: number;
@@ -388,7 +358,7 @@ class Limb {
 }
 
 /** Lettering sewn on the jersey: the number on the back, the team across the chest. */
-function lettering(text: string, width: number, font: string): THREE.CanvasTexture {
+export function lettering(text: string, width: number, font: string, fill = '#16213a', edge = '#e9ecef'): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = 128;
@@ -399,9 +369,9 @@ function lettering(text: string, width: number, font: string): THREE.CanvasTextu
     g.textBaseline = 'middle';
     g.lineWidth = 9;
     g.lineJoin = 'round';
-    g.strokeStyle = '#e9ecef';
+    g.strokeStyle = edge;
     g.strokeText(text, width / 2, 70);
-    g.fillStyle = '#16213a';
+    g.fillStyle = fill;
     g.fillText(text, width / 2, 70);
   }
   const tex = new THREE.CanvasTexture(canvas);

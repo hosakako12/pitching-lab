@@ -1,18 +1,22 @@
 import React, { useEffect, useRef } from 'react';
 import * as THREE from 'three';
 import { stadiumAudio } from '../audio/pitchAudio';
+import { battedAt, CORE_RADIUS_M, MEET_RADIUS_M } from '../sim/batting';
 import {
   AIM_MODE_COPY, arrivalHeight, insideSign, MAX_THROWS, TARGET_HOME, WINDUP_MS, type BreakPreview, type BullpenThrow,
 } from '../sim/bullpen';
 import { BALL_RADIUS_M, sampleAtTime, STRIKE_ZONE, Y_PLATE } from '../sim/physics';
 import { toRelease, type PitcherInput, type PitcherBaseProfile, type PitchSimulationResult } from '../sim/pitchModel';
-import { bullpenClock, selectBreakPreview, selectGhostPreview, usePitchStore, type BullpenPhase } from '../store/usePitchStore';
-import { createBaseball } from './baseballMesh';
-import { createBullpenField } from './bullpenField';
-import { BullpenBatter } from './bullpenPlayers';
 import {
-  CAMERA_FROM_PLATE_M, captionOffset, fitBullpenShot, flightWarp, keepInView, pinToView, placeLabels, platePpm, screenFlight,
-  traceArrow, viewBoxPx, type ArrowTrace, type BullpenShot, type LabelBox, type ScreenPoint,
+  BATTED_PACE, battedShowMs, bullpenClock, selectBreakPreview, selectGhostPreview, usePitchStore,
+  type BattingOutcome, type BattingSwing, type BullpenPhase, type BullpenRole,
+} from '../store/usePitchStore';
+import { createBaseball } from './baseballMesh';
+import { BatterRig, FOLLOW_MS, loadMoment, SWING, swingMoment } from './batterRig';
+import { createBullpenField } from './bullpenField';
+import {
+  CAMERA_FROM_PLATE_M, captionOffset, fitBattingShot, fitBullpenShot, flightWarp, followLook, keepInView, pinToView, placeLabels,
+  platePpm, screenFlight, traceArrow, viewBoxPx, type ArrowTrace, type BullpenShot, type LabelBox, type ScreenPoint,
 } from './bullpenView';
 import { mittRecoil } from './cameraRig';
 import { Hairlines, loadMitt, loop } from './catcherStage';
@@ -32,6 +36,8 @@ const HOLD = 1.5;
  * there on), numbered marker radius, gap from ring to number, font of the number.
  */
 const BALL_PX = 2.3;
+/** The same for a ball hit out over the field. */
+const BATTED_PX = 3;
 const MARK_PX = 5;
 const LABEL_GAP_PX = 2;
 const LABEL_FONT_PX = 12;
@@ -43,6 +49,11 @@ const TAP_PX = 6;
 const MITT_BACK_M = 0.14;
 const MITT_CLEAR = 0.3;
 const MITT_SOLID = 0.94;
+/** At bat the glove is fainter still: it must not hide the ball, nor tell where it is going. */
+const MITT_BAT = 0.14;
+/** Seconds after the follow-through, or after a pitch let go, before the batter takes his stance again. */
+const POSE_HOLD = 0.8;
+const TAKE_HOLD = 0.25;
 
 const KEYS: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] };
 
@@ -341,6 +352,92 @@ class BreakArrow {
   }
 }
 
+/** Points of a circle on the front of the plate around the origin of its object (m). */
+const ringPoints = (r: number, n = 48) =>
+  Array.from({ length: n }, (_, i) => new THREE.Vector3(r * Math.cos((i / n) * 2 * Math.PI), r * Math.sin((i / n) * 2 * Math.PI), 0));
+/** Every other pair of segments of a circle: a dashed ring. */
+const dashed = (r: number) => loop(ringPoints(r)).filter((_, i) => i % 4 < 2);
+
+/**
+ * What batting practice draws on the front of the plate, all at its real size: the meet cursor with its sweet spot, and
+ * after a pitch where the cursor stood, where the ball came through and the gap between them.
+ */
+class MeetCursor {
+  readonly group = new THREE.Group();
+  private readonly live = new THREE.Group();
+  private readonly ghost = new THREE.Group();
+  private readonly arrival = new THREE.Group();
+  private readonly outer = new Hairlines(2, '#ffffff', false);
+  private readonly core = new Hairlines(2, '#ff5a3c', false);
+  private readonly glass = new THREE.Mesh(
+    new THREE.CircleGeometry(MEET_RADIUS_M, 48),
+    new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.1, depthTest: false, depthWrite: false }),
+  );
+  private readonly dot = new THREE.Mesh(
+    new THREE.CircleGeometry(0.007, 20),
+    new THREE.MeshBasicMaterial({ color: '#ff5a3c', transparent: true, depthTest: false, depthWrite: false }),
+  );
+  private readonly ghostOuter = new Hairlines(1.8, '#ffffff', false);
+  private readonly ghostCore = new Hairlines(1.6, '#ffffff', false);
+  private readonly ball = new Hairlines(2.4, '#ffffff', false);
+  private readonly link = new Hairlines(1.4, '#ffffff', false);
+  /** the spot every pitch comes to in コース固定 */
+  private readonly spot = new Hairlines(1.6, '#ffd25e', false);
+  private last: BattingOutcome | null = null;
+
+  constructor() {
+    this.outer.set(loop(ringPoints(MEET_RADIUS_M)));
+    this.core.set(loop(ringPoints(CORE_RADIUS_M, 36)));
+    this.ghostOuter.set(dashed(MEET_RADIUS_M));
+    this.ghostCore.set(dashed(CORE_RADIUS_M));
+    this.ball.set(loop(ringPoints(BALL_RADIUS_M, 36)));
+    this.spot.set(dashed(BALL_RADIUS_M));
+    this.ghostOuter.alpha(0.75);
+    this.ghostCore.alpha(0.75);
+    this.link.alpha(0.8);
+    this.spot.alpha(0.8);
+    [this.glass, this.spot.mesh, this.ghostOuter.mesh, this.ghostCore.mesh, this.link.mesh, this.ball.mesh, this.outer.mesh, this.core.mesh, this.dot]
+      .forEach((m, i) => (m.renderOrder = 8 + i * 0.1));
+    this.live.add(this.glass, this.outer.mesh, this.core.mesh, this.dot);
+    this.ghost.add(this.ghostOuter.mesh, this.ghostCore.mesh);
+    this.arrival.add(this.ball.mesh);
+    this.ghost.visible = this.arrival.visible = this.link.mesh.visible = false;
+    this.group.add(this.live, this.ghost, this.arrival, this.link.mesh, this.spot.mesh);
+  }
+
+  /** `last` = the pitch to look back on, or null; `spot` = where a fixed course goes, or null. */
+  update(cursor: readonly [number, number], held: boolean, last: BattingOutcome | null, fresh: boolean, spot: readonly [number, number] | null) {
+    const z = -Y_PLATE;
+    this.live.position.set(cursor[0], cursor[1], z);
+    // right after a swing only the place it was made at counts
+    this.live.visible = !(fresh && last?.swing);
+    this.outer.mat.color.set(held ? '#ffd25e' : '#ffffff');
+    this.spot.mesh.visible = !!spot;
+    if (spot) this.spot.mesh.position.set(spot[0], spot[1], z);
+    if (last === this.last) return;
+    this.last = last;
+    const swing = last?.swing ?? null;
+    this.ghost.visible = !!swing;
+    this.arrival.visible = !!last;
+    this.link.mesh.visible = !!swing;
+    if (!last) return;
+    const { arrivalX, arrivalZ, result } = last.pitch;
+    this.arrival.position.set(arrivalX, arrivalZ, z);
+    this.ball.mat.color.set(result.pitchColor);
+    if (!swing) return;
+    this.ghost.position.set(swing.cursor[0], swing.cursor[1], z);
+    this.link.set([new THREE.Vector3(swing.cursor[0], swing.cursor[1], z), new THREE.Vector3(arrivalX, arrivalZ, z)]);
+  }
+
+  dispose() {
+    for (const l of [this.outer, this.core, this.ghostOuter, this.ghostCore, this.ball, this.link, this.spot]) l.dispose();
+    for (const m of [this.glass, this.dot]) {
+      m.geometry.dispose();
+      m.material.dispose();
+    }
+  }
+}
+
 /** Where the simulation lets the ball go (scene frame), remembered per setup and per thrown pitch. */
 const releaseMemo = new WeakMap<object, THREE.Vector3>();
 function releaseOf(input: PitcherInput, profile: PitcherBaseProfile): THREE.Vector3 {
@@ -362,12 +459,14 @@ function releaseOfPitch(res: PitchSimulationResult): THREE.Vector3 {
 
 /**
  * The bullpen as ProSpi shows it: from behind home plate, the pitcher on the mound beyond the strike zone and the batter
- * beside it, all at their real size. Aim the glove, throw with one tap and compare the pitches of the session.
+ * beside it, all at their real size. On the mound: aim the glove, throw with one tap and compare the pitches of the
+ * session. At bat: track the pitch with the meet cursor and swing.
  */
 export const BullpenCanvas3D: React.FC = () => {
   const ref = useRef<HTMLDivElement>(null);
   const { state, generation, open, rebuild } = useGlStage();
   const sound = usePitchStore((st) => st.soundEnabled);
+  const atBat = usePitchStore((st) => st.bullpenRole === 'bat');
   useEffect(() => stadiumAudio.setEnabled(sound), [sound]);
 
   useEffect(() => {
@@ -403,8 +502,8 @@ export const BullpenCanvas3D: React.FC = () => {
 
     // --- the pitcher on the mound and the batter in his box
     const rig = new PitcherRig();
-    const batter = new BullpenBatter(fail);
-    scene.add(rig.root, batter.group);
+    const batter = new BatterRig();
+    scene.add(rig.root, batter.root);
 
     // --- strike zone, drawn over the glove so that its nine cells can always be read
     const v3 = (x: number, y: number, z = -Y_PLATE) => new THREE.Vector3(x, y, z);
@@ -472,11 +571,27 @@ export const BullpenCanvas3D: React.FC = () => {
       r.mesh.renderOrder = 1;
     }
     const marks = Array.from({ length: MAX_THROWS }, () => new Marker());
-    scene.add(
-      zone.mesh, cells.mesh, pane, cursor.mesh, inside.sprite, outside.sprite, caption.sprite, landing.mesh,
+    scene.add(zone.mesh, cells.mesh, pane);
+    // what belongs to the pitcher's side only: the aim, the preview and the session
+    const moundKit = new THREE.Group();
+    moundKit.add(
+      cursor.mesh, inside.sprite, outside.sprite, caption.sprite, landing.mesh,
       ...ghost.meshes, ...arrow.meshes,
       ...trails.map((r) => r.mesh), ...marks.flatMap((m) => [m.ring, m.label]),
     );
+
+    // --- at bat: the meet cursor, the path of the last pitch and the path of the ball off the bat
+    const batKit = new THREE.Group();
+    const meet = new MeetCursor();
+    const pitchTrail = new Ribbon(N, '#ffffff', 0);
+    const battedTrail = new Ribbon(N, '#ffd25e', 0);
+    for (const r of [pitchTrail, battedTrail]) {
+      r.mesh.material.uniforms.uFlat.value = 0.55;
+      r.mesh.visible = false;
+      r.mesh.renderOrder = 1;
+    }
+    batKit.add(meet.group, pitchTrail.mesh, battedTrail.mesh);
+    scene.add(moundKit, batKit);
 
     // --- glove and ball. The glove model faces +z, the pitcher stands at -z
     const mittMaterial = createMittMaterial();
@@ -537,43 +652,56 @@ export const BullpenCanvas3D: React.FC = () => {
       ray.setFromCamera(ndc.set(((e.clientX - b.left) / b.width) * 2 - 1, 1 - ((e.clientY - b.top) / b.height) * 2), lens);
       return ray.ray.intersectPlane(front, hit) ? [hit.x, hit.y] : null;
     };
-    const aim = (x: number, z: number) => usePitchStore.getState().setTarget(x, z);
+    /** The glove on the mound's side, the meet cursor at bat. */
+    const aim = (x: number, z: number) => {
+      const st = usePitchStore.getState();
+      if (st.bullpenRole === 'bat') st.setBattingCursor(x, z);
+      else st.setTarget(x, z);
+    };
+    const aimedAt = (): [number, number] => {
+      const st = usePitchStore.getState();
+      return st.bullpenRole === 'bat' ? st.battingCursor : [st.targetX, st.targetZ];
+    };
     /**
      * A tap puts the cursor where it lands; a drag carries the cursor along from where it was, so the finger never
-     * hides the spot it aims at.
+     * hides the spot it aims at. One finger aims at a time, and at bat it may be the second one down: the other thumb
+     * can rest on the swing button.
      */
-    let drag: { x: number; y: number; from: [number, number]; at: [number, number]; moved: boolean } | null = null;
+    let drag: { id: number; x: number; y: number; from: [number, number]; at: [number, number]; moved: boolean } | null = null;
     const down = (e: PointerEvent) => {
-      if (!e.isPrimary || e.button !== 0) return;
-      const st = usePitchStore.getState();
+      const bat = usePitchStore.getState().bullpenRole === 'bat';
+      if (drag || e.button !== 0 || (!e.isPrimary && !bat)) return;
       const p = cast(e);
       if (!p) return;
-      drag = { x: e.clientX, y: e.clientY, from: [st.targetX, st.targetZ], at: p, moved: false };
+      drag = { id: e.pointerId, x: e.clientX, y: e.clientY, from: aimedAt(), at: p, moved: false };
       el.setPointerCapture(e.pointerId);
     };
     const move = (e: PointerEvent) => {
-      if (!drag || !e.isPrimary) return;
+      if (drag?.id !== e.pointerId) return;
       drag.moved ||= Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > TAP_PX;
       const p = drag.moved && cast(e);
       if (p) aim(drag.from[0] + p[0] - drag.at[0], drag.from[1] + p[1] - drag.at[1]);
     };
     const up = (e: PointerEvent) => {
-      if (!drag || !e.isPrimary) return;
+      if (drag?.id !== e.pointerId) return;
       const p = !drag.moved && cast(e);
       if (p) aim(...p);
       drag = null;
     };
     const cancel = (e: PointerEvent) => {
-      if (e.isPrimary) drag = null;
+      if (drag?.id === e.pointerId) drag = null;
     };
-    const home = () => aim(...TARGET_HOME);
+    // at bat two quick taps are two places to be, not a way home
+    const home = () => {
+      if (usePitchStore.getState().bullpenRole === 'pitch') aim(...TARGET_HOME);
+    };
     const nudge = (e: KeyboardEvent) => {
       const d = KEYS[e.key];
       if (!d) return;
       e.preventDefault();
-      const st = usePitchStore.getState();
+      const [x, z] = aimedAt();
       const k = e.shiftKey ? 0.1 : 0.02;
-      aim(st.targetX + d[0] * k, st.targetZ + d[1] * k);
+      aim(x + d[0] * k, z + d[1] * k);
     };
     // browsers only start audio from inside a gesture
     const unlock = () => {
@@ -616,6 +744,13 @@ export const BullpenCanvas3D: React.FC = () => {
     /** the phase seen last frame, and the moment of the delivery the pitcher was at */
     let lastPhase: BullpenPhase | null = null;
     let pitcherU = 0;
+    /** the side on screen, the pitch at bat its path was drawn for, and the swing already heard */
+    let lastRole: BullpenRole | null = null;
+    let batFor: BullpenThrow | null = null;
+    let swingFor: BattingSwing | null = null;
+    /** what the batter is doing: waiting in his stance, loading, or swinging */
+    let batterDoes: 'rest' | 'load' | 'swing' = 'rest';
+    const follow3 = new THREE.Vector3();
 
     // --- numbers of the markers: laid out once per framing, on the screen the lens settles on
     const settled = new THREE.PerspectiveCamera(16, 1, 0.3, 400);
@@ -678,13 +813,25 @@ export const BullpenCanvas3D: React.FC = () => {
       const phaseNow = st.bullpenPhase;
       const lock = st.bullpenLock;
 
-      // --- a view of another size
+      // --- the other side of the plate: whatever was in the air is gone
+      const bat = st.bullpenRole === 'bat';
+      if (st.bullpenRole !== lastRole) {
+        if (lastRole !== null) live = null;
+        lastRole = st.bullpenRole;
+        batFor = null;
+        moundKit.visible = !bat;
+        batKit.visible = bat;
+        drag = null;
+      }
+
+      // --- a view of another size, or of the other side
       let relayout = false;
       const sizeKey = `${viewWidth}x${viewHeight}`;
-      const resized = sizeKey !== usualFor;
-      if (resized) {
-        usualFor = sizeKey;
-        usual = fitBullpenShot(viewWidth, viewHeight);
+      const frameKey = bat ? `${sizeKey} bat ${lefty}` : sizeKey;
+      const resized = !usualFor.startsWith(sizeKey);
+      if (frameKey !== usualFor) {
+        usualFor = frameKey;
+        usual = bat ? fitBattingShot(viewWidth, viewHeight, lefty) : fitBullpenShot(viewWidth, viewHeight);
         ppm = platePpm(viewWidth, viewHeight);
         if (listed) list(listed);
         relayout = true;
@@ -695,9 +842,25 @@ export const BullpenCanvas3D: React.FC = () => {
         const first = listed === null;
         const top = st.bullpenThrows[0] ?? null;
         list(st.bullpenThrows);
-        live = first || top === live ? live : top;
+        live = first || top === live || bat ? live : top;
         caught = false;
         relayout = true;
+      }
+      if (bat && st.battingPitch !== batFor) {
+        batFor = live = st.battingPitch;
+        caught = false;
+        battedTrail.mesh.visible = false;
+        if (batFor) {
+          const p = resample(batFor.result.trajectory, N).map(hop);
+          pitchTrail.update((k, _, out) => out.copy(p[k]));
+        }
+      }
+      // the swing at the pitch in the air, and what it does to the ball
+      const swing = bat ? st.battingSwing : null;
+      const contact = swing?.result.contact ?? null;
+      if (swing !== swingFor) {
+        swingFor = swing;
+        if (swing && st.soundEnabled) stadiumAudio.playSwingWhoosh();
       }
 
       // --- the delivery: set, windup and release on the store's clock, then the follow-through
@@ -723,28 +886,66 @@ export const BullpenCanvas3D: React.FC = () => {
 
       // --- clock of the flight: from the moment the ball left the hand
       const age = live ? Math.max(0, (clock - st.bullpenLaunchAt) / 1000) : 0;
-      const dur = live ? screenFlight(live.result.flightTimeMs) : 1;
+      const dur = !live ? 1 : bat ? (st.battingArriveAt - st.bullpenLaunchAt) / 1000 : screenFlight(live.result.flightTimeMs);
       const u = live ? Math.min(1, age / dur) : 0;
-      const w = flightWarp(u);
+      // at bat the ball keeps its own pace all the way: it is there to be timed
+      const w = bat ? u : flightWarp(u);
       const flying = !!live && u < 1;
+      /** seconds since the ball crossed the plate, and since it was caught: a ball that was hit never is */
       const since = live && !flying ? age - dur : -1;
+      const inGlove = contact ? -1 : since;
       if (live && !flying && !caught) {
         caught = true;
         heldWith = res;
-        if (st.soundEnabled && since < 0.25) stadiumAudio.playCatch(live.result.release.kmh);
+        if (contact) {
+          const span = Math.min(contact.ball.durationS, (battedShowMs(swing!.result) / 1000) * BATTED_PACE);
+          battedTrail.update((_, k, out) => out.copy(toThree(battedAt(contact.ball, span * k))));
+          battedTrail.mesh.visible = true;
+        }
+        if (st.soundEnabled && since < 0.25) {
+          if (contact) stadiumAudio.playBatCrack(contact.exitKmh, contact.sweet);
+          else stadiumAudio.playCatch(live.result.release.kmh);
+        }
       }
-      if (live && (since > HOLD || (since > 0.4 && (drag?.moved || res !== heldWith)))) live = null;
+      if (bat) {
+        if (live && since > (contact ? battedShowMs(swing!.result) / 1000 + 0.5 : HOLD)) live = null;
+      } else if (live && (since > HOLD || (since > 0.4 && (drag?.moved || res !== heldWith)))) live = null;
+
+      // --- the batter: loads with the delivery, swings when told to, and takes his stance again
+      let does: typeof batterDoes = 'rest';
+      let batterV: number = SWING.stance;
+      if (swing && phaseNow !== 'aim') {
+        const meets = (contact ? st.battingArriveAt : swing.contactAt) - swing.at;
+        if (clock - swing.at < meets + FOLLOW_MS + POSE_HOLD * 1000) {
+          does = 'swing';
+          batterV = swingMoment(clock - swing.at, meets);
+        }
+      } else if (phaseNow === 'delivery' || phaseNow === 'flight' || (live && since < TAKE_HOLD)) {
+        does = 'load';
+        batterV = loadMoment(clock - (phaseNow === 'delivery' ? st.bullpenWindupAt + WINDUP_MS : st.bullpenLaunchAt));
+      }
+      if (does !== batterDoes) {
+        // the stride grows out of the stance by itself; everything else is eased into
+        if (does === 'swing') batter.crossfade(0.04);
+        else if (batterDoes !== 'rest' || does === 'rest') batter.crossfade(calm ? 0.15 : 0.45);
+        batterDoes = does;
+      }
+      const [swingX, swingZ] = swing ? swing.cursor : st.battingCursor;
+      batter.update(batterV, swingX, swingZ, thrownInput.lefty, dt, now / 1000, calm ? 0 : 1);
 
       // --- lens: over the catcher, opened for a pitch caught outside the frame while it is live
-      const want = `${sizeKey} ${live?.n ?? ''}`;
+      const want = bat ? frameKey : `${sizeKey} ${live?.n ?? ''}`;
       if (want !== shotFor) {
         shotFor = want;
-        shot = live ? fitBullpenShot(viewWidth, viewHeight, [live.arrivalX, live.arrivalZ]) : usual;
+        shot = live && !bat ? fitBullpenShot(viewWidth, viewHeight, [live.arrivalX, live.arrivalZ]) : usual;
       }
+      /** where the ball off the bat is now */
+      const batted = live && contact && since >= 0 ? toThree(battedAt(contact.ball, since * BATTED_PACE)) : null;
+      const chase = !!batted && !calm && since > 0.06;
       caption.set(AIM_MODE_COPY[st.bullpenAimMode].cursorJa);
 
       // --- break preview: follows the pitch, grip and sliders in about 140 ms, steps aside while a ball is out
-      const ready = !live && phaseNow === 'aim';
+      const ready = !bat && !live && phaseNow === 'aim';
       const follow = calm ? 1 : 1 - Math.exp(-dt / ARROW_TAU);
       const fade = calm ? 1 : 1 - Math.exp(-dt * 12);
       arrow.follow(selectBreakPreview(st), st.targetX, st.targetZ, follow, fade, ready);
@@ -767,8 +968,9 @@ export const BullpenCanvas3D: React.FC = () => {
       }
       const k = resized ? 1 : 1 - Math.exp(-dt * 6);
       cam.pos.lerp(shot.pos, k);
-      cam.look.lerp(shot.look, k);
-      cam.fov += (shot.fov - cam.fov) * k;
+      // the lens turns after a ball that was hit, and comes back to the plate for the next one
+      cam.look.lerp(chase ? followLook(batted!, usual, follow3) : shot.look, k);
+      cam.fov += (shot.fov * (chase ? 1.15 : 1) - cam.fov) * k;
       lens.aspect = camera.aspect;
       lens.fov = cam.fov;
       lens.position.copy(cam.pos);
@@ -799,27 +1001,53 @@ export const BullpenCanvas3D: React.FC = () => {
       outside.scale(plateM);
 
       // --- glove: waits on the (locked) target, reads the break, gives with the ball
-      const tx = phaseNow === 'delivery' && lock ? lock.targetX : st.targetX;
-      const tz = phaseNow === 'delivery' && lock ? lock.targetZ : st.targetZ;
-      const read = live ? s(w, 0.5, 0.97) : 0;
-      if (live) goal.set(live.targetX, live.targetZ, -Y_PLATE).lerp(tmp.set(live.arrivalX, live.arrivalZ, -Y_PLATE), read);
-      else goal.set(tx, tz, -Y_PLATE);
-      const reach = live ? THREE.MathUtils.clamp(-(live.arrivalX - live.targetX), -0.8, 0.8) * read : 0;
+      // at bat the catcher only shows the course when the player has fixed it himself
+      const secret = bat && (st.battingPitchMode === 'random' || st.battingCourseRandom);
+      const tx = secret ? TARGET_HOME[0] : phaseNow === 'delivery' && lock ? lock.targetX : st.targetX;
+      const tz = secret ? TARGET_HOME[1] - 0.12 : phaseNow === 'delivery' && lock ? lock.targetZ : st.targetZ;
+      const read = live ? (bat ? s(w, 0.8, 0.98) : s(w, 0.5, 0.97)) : 0;
+      const setX = live && !secret ? live.targetX : tx;
+      const setZ = live && !secret ? live.targetZ : tz;
+      goal.set(setX, setZ, -Y_PLATE);
+      if (live) goal.lerp(tmp.set(live.arrivalX, live.arrivalZ, -Y_PLATE), read);
+      const reach = live ? THREE.MathUtils.clamp(-(live.arrivalX - setX), -0.8, 0.8) * read : 0;
       const low = (1 - s(goal.y, 0.04, 0.42)) * (live ? read : 1);
       if (!live && !calm) goal.y += 0.004 * Math.sin(now * 0.0019);
       glove.lerp(goal, Math.max(1 - Math.exp(-dt * (drag ? 40 : 16)), s(w, 0.6, 0.95)));
-      const back = mittRecoil(since);
+      const back = mittRecoil(inGlove);
       // set back from the front of the plate along the line of sight: it stays under the cursor
       stand.position.copy(glove).lerp(cam.pos, MITT_BACK_M / CAMERA_FROM_PLATE_M);
       stand.position.y -= back * 0.18;
       stand.position.z += back;
-      mittMaterial.opacity = live ? THREE.MathUtils.lerp(MITT_CLEAR, MITT_SOLID, s(age, dur - 0.03, dur + 0.05)) : MITT_CLEAR;
+      const clear = bat ? MITT_BAT : MITT_CLEAR;
+      mittMaterial.opacity = live && !contact ? THREE.MathUtils.lerp(clear, MITT_SOLID, s(age, dur - 0.03, dur + 0.05)) : clear;
       mitt.rotation.set(-0.7 * low - back * 1.3, reach * 0.25, -reach * 0.5 - back * 0.9);
-      const grab = since >= 0 ? 1 - Math.exp(-since * 30) : 0;
+      const grab = inGlove >= 0 ? 1 - Math.exp(-inGlove * 30) : 0;
       mitt.scale.set(1 - 0.06 * grab, 1, 1 + 0.05 * grab);
       spot.position.set(glove.x + 0.9, glove.y + 1.5, glove.z + 1.5);
       spot.target.position.copy(glove);
-      batter.stand(lefty);
+
+      // --- at bat: the meet cursor, and the pitch and the swing to look back on once it is over
+      if (bat) {
+        const last = phaseNow === 'aim' || phaseNow === 'result' ? st.battingLast : null;
+        meet.update(st.battingCursor, !!drag, last, phaseNow === 'result', secret ? null : [st.targetX, st.targetZ]);
+        const m = pitchTrail.mesh;
+        m.visible = !!batFor && (phaseNow === 'flight' || !!last);
+        if (batFor) {
+          // in the air its colour would give the pitch away
+          m.material.uniforms.uC.value.set(last ? batFor.result.pitchColor : '#ffffff');
+          m.material.uniforms.uA.value = last ? 1.3 : 0.35;
+          m.material.uniforms.uHead.value = live ? w : 1;
+          m.material.uniforms.uPx.value = 1.4 * px;
+        }
+        if (batted && contact) {
+          const span = (battedShowMs(swing!.result) / 1000) * BATTED_PACE;
+          battedTrail.mesh.material.uniforms.uHead.value = Math.min(1, (since * BATTED_PACE) / Math.min(contact.ball.durationS, span));
+        }
+        battedTrail.mesh.material.uniforms.uA.value = contact?.sweet ? 1.8 : 1.2;
+        battedTrail.mesh.material.uniforms.uPx.value = 2 * px;
+        if (!live) battedTrail.mesh.visible = false;
+      }
 
       cursor.mesh.position.set(tx, tz, -Y_PLATE);
       cursor.mesh.scale.setScalar(CURSOR_PX * plateM);
@@ -864,10 +1092,11 @@ export const BullpenCanvas3D: React.FC = () => {
           const T = live.result.flightTimeMs / 1000;
           ball.group.position.copy(hop(toThree(sampleAtTime(live.result.trajectory, T * w).p)));
           turn = omega * T * w * 0.25;
-        } else ball.group.position.copy(stand.position);
+        } else if (batted) ball.group.position.copy(batted);
+        else ball.group.position.copy(stand.position);
         ball.group.quaternion.setFromAxisAngle(axis, turn).multiply(q0);
       }
-      const least = (BALL_PX * px * cam.pos.distanceTo(ball.group.position)) / BALL_RADIUS_M;
+      const least = ((batted ? BATTED_PX : BALL_PX) * px * cam.pos.distanceTo(ball.group.position)) / BALL_RADIUS_M;
       ball.group.scale.setScalar(Math.max(1, least));
 
       // --- paths and arrivals
@@ -903,7 +1132,7 @@ export const BullpenCanvas3D: React.FC = () => {
       el.removeEventListener('keydown', nudge);
       window.removeEventListener('pointerup', unlock);
       window.removeEventListener('keydown', unlock);
-      for (const o of [zone, cells, cursor, inside, outside, caption, landing, arrow, ghost, ...trails, ...marks, ball, rig, batter, field]) o.dispose();
+      for (const o of [zone, cells, cursor, inside, outside, caption, landing, arrow, ghost, ...trails, ...marks, meet, pitchTrail, battedTrail, ball, rig, batter, field]) o.dispose();
       pane.geometry.dispose();
       pane.material.dispose();
       mitt.traverse((o) => {
@@ -928,7 +1157,9 @@ export const BullpenCanvas3D: React.FC = () => {
         className="canvas-root aim"
         role="group"
         tabIndex={0}
-        aria-label="投球練習の3Dビュー。タップかドラッグでミットを動かし、スペースキーで投げます"
+        aria-label={atBat
+          ? '打撃練習の3Dビュー。ドラッグか矢印キーでミートカーソルを動かし、スペースキーで投球とスイングをします'
+          : '投球練習の3Dビュー。タップかドラッグでミットを動かし、スペースキーで投げます'}
       />
       <GlNotice state={state} onRetry={rebuild} />
     </>

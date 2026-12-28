@@ -16,6 +16,7 @@
   --panel: 132px;
   --icon: 66px;
   --clock: 40px;
+  --roles: 78px;
   font-family: -apple-system, BlinkMacSystemFont, 'Hiragino Sans', 'Hiragino Kaku Gothic ProN', 'Noto Sans JP', sans-serif;
   color: var(--t1);
   background: var(--bg);
@@ -322,6 +323,26 @@ button:focus-visible, [tabindex='0']:focus-visible, input:focus-visible {
 .callout .nums em { margin-left: 2px; padding: 0 4px; border-radius: 4px; font-style: normal; font-size: 10.5px; color: var(--t1); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.3); }
 @keyframes callout-in { from { opacity: 0; transform: translate(-50%, 8px); } }
 
+/* ---------- 投げる / 打つ ---------- */
+/* under the icons, across from the batter; the log of the session starts below it */
+.roles { top: var(--roles); right: 12px; display: flex; padding: 2px; border-radius: 17px; background: rgba(8, 9, 10, 0.6); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.16); }
+.roles button { position: relative; padding: 6px 13px; border-radius: 15px; font-size: 12.5px; line-height: 16px; color: var(--t1); transition: background 0.2s, color 0.2s; }
+.roles button.on { background: var(--t1); color: #0a0a0b; font-weight: 600; }
+/* the finger needs more than the pill */
+.roles button::after { content: ''; position: absolute; inset: -8px 0; }
+.log.right { top: calc(var(--roles) + 40px); }
+
+.average span { font-variant-numeric: tabular-nums; }
+.aiming:has(.average) dd { min-width: 0; }
+.callout .call em { margin-left: 8px; font-style: normal; font-size: 12px; font-weight: 500; color: rgba(244, 244, 242, 0.82); }
+.callout.bat .call { font-size: 17px; line-height: 22px; }
+.callout.hr .call, .callout.double .call, .callout.single .call { color: #ffd25e; }
+/* one width for every word on it: nothing beside it moves between the pitch and the swing */
+.bullpen .throw.at-bat { min-width: 104px; padding-inline: 0; text-align: center; touch-action: none; -webkit-touch-callout: none; }
+.bullpen .throw.swing { background: var(--seam); color: #fff; }
+.mix { padding: 12px 0 2px; font-size: 12.5px; line-height: 18px; color: var(--t2); }
+.controls.random { border-top: 1px solid var(--line); }
+
 /* ---------- pitches ---------- */
 .pitches {
   display: flex;
@@ -512,7 +533,7 @@ input[type='range']::-moz-range-thumb { width: 20px; height: 20px; border: 0; bo
 
 /* ---------- short screens: iPhone SE, small Androids, phones on their side ---------- */
 @media (max-height: 700px) {
-  :root { --panel: 108px; --icon: 50px; --clock: 32px; }
+  :root { --panel: 108px; --icon: 50px; --clock: 32px; --roles: 66px; }
   .timeline { padding-top: 5px; padding-bottom: 5px; }
   .cause { font-size: 12px; line-height: 1.4; min-height: 2.8em; margin-top: 0; }
   .pitches button { padding-block: 10px; }
@@ -550,6 +571,7 @@ input[type='range']::-moz-range-thumb { width: 20px; height: 20px; border: 0; bo
   .throw { padding-inline: 14px; }
   .bullpen .throw { padding-inline: 18px; }
   .result p { min-height: 4.5em; }
+  .result.batting .tag { display: none; }
   .course span { font-size: 16px; }
   .segment button { font-size: 12px; }
   .angles .seg { margin-left: 6px; }
@@ -618,7 +640,7 @@ input[type='range']::-moz-range-thumb { width: 20px; height: 20px; border: 0; bo
 
 /* ---------- side by side: tablet and desktop ---------- */
 @media (min-width: 860px) and (min-height: 600px) {
-  :root { --gutter: 24px; --panel: 168px; --icon: 72px; --clock: 44px; }
+  :root { --gutter: 24px; --panel: 168px; --icon: 72px; --clock: 44px; --roles: 88px; }
   .shell { padding: 20px; }
   .device {
     max-width: 1240px;

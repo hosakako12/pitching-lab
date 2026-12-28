@@ -300,6 +300,69 @@ class StadiumPitchAudio {
     thump.stop(hit + 0.18);
   }
 
+  /** The bat through the air: a band of noise that swells and falls with the speed of the barrel. */
+  playSwingWhoosh(): void {
+    const ctx = this.ctx;
+    if (!this.enabled || !ctx || !this.out || ctx.state !== 'running') return;
+    const t = ctx.currentTime + 0.005;
+    const n = this.makeSrc(ctx);
+    const bp = this.makeFilt(ctx, 'bandpass', 420, 1.1);
+    bp.frequency.setValueAtTime(420, t);
+    bp.frequency.exponentialRampToValueAtTime(1500, t + 0.12);
+    bp.frequency.exponentialRampToValueAtTime(360, t + 0.3);
+    const e = ctx.createGain();
+    e.gain.setValueAtTime(0.0001, t);
+    e.gain.exponentialRampToValueAtTime(0.42, t + 0.12);
+    e.gain.exponentialRampToValueAtTime(0.0001, t + 0.32);
+    n.connect(bp).connect(e).connect(this.out);
+    n.start(t, Math.random() * 2.5);
+    n.stop(t + 0.34);
+  }
+
+  /** Wood on leather: a hard click and the ring of the barrel; off the sweet spot it is duller and stings. */
+  playBatCrack(exitKmh: number, isSweetSpot: boolean): void {
+    const ctx = this.ctx;
+    if (!this.enabled || !ctx || !this.out || !this.rev || ctx.state !== 'running') return;
+    const hit = ctx.currentTime + 0.003;
+    const v = clamp01((exitKmh - 85) / 80);
+    const bus = ctx.createGain();
+    bus.gain.value = 0.3 + 0.34 * v;
+    bus.connect(this.out);
+    // a clean one echoes round the park
+    const echo = ctx.createGain();
+    echo.gain.value = isSweetSpot ? 0.6 : 0.2;
+    bus.connect(echo).connect(this.rev);
+
+    const layers: Array<[BiquadFilterType, number, number, number, number]> = isSweetSpot
+      ? [['highpass', 3200, 0.7, 1, 0.006], ['bandpass', 1750, 2.4, 1.6, 0.02], ['bandpass', 820, 2, 0.9, 0.03]]
+      : [['highpass', 2600, 0.7, 0.5, 0.005], ['bandpass', 1050, 1.8, 1.3, 0.018], ['bandpass', 430, 2, 1.1, 0.04]];
+    for (const [type, f, q, amp, dec] of layers) {
+      const n = this.makeSrc(ctx);
+      const e = ctx.createGain();
+      e.gain.setValueAtTime(amp, hit);
+      e.gain.exponentialRampToValueAtTime(0.0001, hit + dec * 5);
+      n.connect(this.makeFilt(ctx, type, f, q)).connect(e).connect(bus);
+      n.start(hit, Math.random() * 2.5);
+      n.stop(hit + dec * 5 + 0.02);
+    }
+    // the bending of the bat: absent at the sweet spot but for one clear note
+    const modes: Array<[number, number, number]> = isSweetSpot
+      ? [[1180, 0.5, 0.07], [2350, 0.22, 0.035]]
+      : [[185, 0.6, 0.13], [610, 0.4, 0.07]];
+    for (const [f, amp, dec] of modes) {
+      const o = ctx.createOscillator();
+      const e = ctx.createGain();
+      o.type = 'triangle';
+      o.frequency.setValueAtTime(f, hit);
+      o.frequency.exponentialRampToValueAtTime(f * 0.94, hit + dec);
+      e.gain.setValueAtTime(amp, hit);
+      e.gain.exponentialRampToValueAtTime(0.0001, hit + dec);
+      o.connect(e).connect(bus);
+      o.start(hit);
+      o.stop(hit + dec + 0.01);
+    }
+  }
+
   stopPitch(): void {
     for (const n of this.live) {
       try {
