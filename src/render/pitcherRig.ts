@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { MOUND, moundHeight, RUBBER_Z } from './bullpenField';
 import { KeyTrack } from './keyTrack';
 import { ROAD } from './playerTextures';
-import { PlayerBody, type Build } from './playerVisuals';
+import { placeHead, PlayerBody, type Build } from './playerVisuals';
 
 /**
  * The pitcher on the mound, seen from the front (from behind the plate): an articulated figure (about 1.82 m) driven by a keyframed delivery.
@@ -48,25 +48,30 @@ const NCH = 19;
  * Yaw: the way the body faces, 0 = the plate, -90 = third base (a right-hander in the set). Pitch: forward bend.
  * Roll: lean toward the throwing side. lift: height of the ankle above where it would stand. Foot pitch: toes down.
  */
+/*
+ * The trunk tips forward gradually, the way an ace's does: nearly upright to the foot strike, about a third of the way
+ * over at the release, a little more in the follow-through, never folded in half. The hips open before the shoulders
+ * (some 35 degrees apart at the foot strike). The lifted knee comes up over the rubber, its shin hanging under it.
+ */
 //                set    lift   break  down   stride strike lay    release      follow        finish
 const KEYS: number[][] = [
-  /* px     */ [0, 0, 0, -0.01, -0.03, -0.06, -0.1, -0.12, -0.12, -0.1, -0.08, -0.08],
-  /* py     */ [1, 0.995, 0.96, 0.9, 0.82, 0.75, 0.79, 0.84, 0.86, 0.86, 0.88, 0.93],
-  /* pz     */ [0.2, 0.1, 0.22, 0.43, 0.7, 0.97, 1.12, 1.2, 1.29, 1.35, 1.4, 1.43],
-  /* pYaw   */ [-90, -100, -96, -88, -66, -32, -4, 10, 18, 22, 14, 4],
-  /* pPitch */ [2, -2, 0, 3, 5, 8, 14, 20, 26, 28, 20, 10],
+  /* px     */ [0, 0, 0, -0.01, -0.04, -0.1, -0.19, -0.26, -0.27, -0.25, -0.22, -0.2],
+  /* py     */ [1, 0.99, 0.95, 0.89, 0.82, 0.77, 0.79, 0.81, 0.85, 0.87, 0.89, 0.91],
+  /* pz     */ [0.2, 0.12, 0.24, 0.45, 0.72, 0.98, 1.1, 1.19, 1.3, 1.36, 1.41, 1.44],
+  /* pYaw   */ [-90, -102, -98, -90, -70, -38, -8, 8, 18, 22, 14, 4],
+  /* pPitch */ [2, -1, 0, 2, 4, 6, 10, 14, 18, 19, 14, 9],
   /* pRoll  */ [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-  /* cYaw   */ [-88, -100, -96, -92, -86, -68, -18, 16, 34, 44, 24, 5],
-  /* cPitch */ [4, 1, 3, 4, 3, 0, 22, 49, 52, 48, 32, 18],
-  /* cRoll  */ [0, 0, 1, 3, 4, 2, 0, 0, 0, 0, 0, 0],
-  /* lx     */ [0.01, -0.44, -0.32, -0.16, -0.06, 0, 0, 0, 0, 0, 0, 0],
-  /* lLift  */ [0, 0.42, 0.27, 0.12, 0.08, 0, 0, 0, 0, 0, 0, 0],
-  /* lz     */ [0.36, 0.28, 0.48, 0.85, 1.24, 1.58, 1.58, 1.58, 1.58, 1.58, 1.58, 1.58],
-  /* lYaw   */ [-86, -80, -72, -58, -38, -12, -8, -8, -8, -8, -8, -8],
-  /* lPitch */ [0, 18, 14, 4, -6, 0, 0, 0, 0, 0, 0, 0],
-  /* rx     */ [0, 0, 0, 0, -0.01, -0.04, -0.09, -0.13, -0.18, -0.24, -0.34, -0.38],
-  /* rLift  */ [0, 0, 0, 0, 0, 0, 0.02, 0.08, 0.28, 0.45, 0.2, 0],
-  /* rz     */ [0.05, 0.05, 0.05, 0.05, 0.09, 0.25, 0.56, 0.76, 0.86, 0.95, 1.28, 1.55],
+  /* cYaw   */ [-88, -102, -100, -95, -88, -72, -24, 14, 32, 40, 24, 5],
+  /* cPitch */ [4, 2, 3, 4, 5, 12, 24, 34, 40, 40, 30, 17],
+  /* cRoll  */ [0, 0, 1, 2, 3, 2, 0, 0, 0, 0, 0, 0],
+  /* lx     */ [0.01, -0.35, -0.31, -0.21, -0.13, -0.1, -0.1, -0.1, -0.1, -0.1, -0.1, -0.1],
+  /* lLift  */ [0, 0.4, 0.3, 0.15, 0.08, 0, 0, 0, 0, 0, 0, 0],
+  /* lz     */ [0.36, 0.2, 0.42, 0.82, 1.22, 1.58, 1.58, 1.58, 1.58, 1.58, 1.58, 1.58],
+  /* lYaw   */ [-86, -84, -74, -58, -36, -12, -8, -8, -8, -8, -8, -8],
+  /* lPitch */ [0, 25, 16, 4, -6, 0, 0, 0, 0, 0, 0, 0],
+  /* rx     */ [0, 0, 0, 0, -0.02, -0.06, -0.14, -0.24, -0.3, -0.36, -0.43, -0.46],
+  /* rLift  */ [0, 0, 0, 0, 0, 0, 0.02, 0.08, 0.26, 0.42, 0.22, 0],
+  /* rz     */ [0.05, 0.05, 0.05, 0.05, 0.09, 0.24, 0.54, 0.74, 0.86, 0.98, 1.3, 1.55],
   /* rYaw   */ [-90, -90, -90, -90, -84, -62, -32, -12, 0, 6, 0, -4],
   /* rPitch */ [0, 0, 0, 0, 14, 42, 58, 66, 74, 70, 30, 0],
 ];
@@ -171,8 +176,11 @@ function throwingArm(alpha: number, upper: Dir, fore: Dir): ArmTrack {
 /** Bend of the elbow at the release (deg from straight), and the reach from the shoulder to the ball that leaves. */
 const RELEASE_FLEX = 23;
 const RELEASE_REACH = Math.sqrt(SEG.upper ** 2 + SEG.fore ** 2 + 2 * SEG.upper * SEG.fore * Math.cos(RELEASE_FLEX * RAD));
-/** How far the arm reaches ahead of the shoulder at the release, against its reach along the slot. */
-const RELEASE_AHEAD = 0.48;
+/**
+ * How far the arm reaches ahead of the shoulder at the release, against its reach along the slot: out in front of the
+ * trunk, in the plane of the shoulder blade, so that the shoulder stays high and back and the trunk need not fold over.
+ */
+const RELEASE_AHEAD = 0.76;
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Pose solver
@@ -357,7 +365,7 @@ export class PitcherPoser {
     const cy = p[C.cYaw];
     const headYaw = cy + clamp(-cy, -80, 80);
     j.headQ.setFromEuler(tmpE.set(p[C.cPitch] * 0.35 * RAD, headYaw * RAD, p[C.cRoll] * 0.4 * RAD, 'YXZ'));
-    j.head.set(0, 0.115, 0.02).applyQuaternion(j.headQ).add(j.neck);
+    placeHead(j.neck, j.chestQ, j.headQ, j.head);
 
     // legs: feet on the ground of the mound (or lifted), knees out in front of the hips
     const forward = tFwd.set(0, 0, 1).applyQuaternion(j.pelvisQ);

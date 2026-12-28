@@ -5,7 +5,7 @@ import {
 import { GRAVITY_MS2 } from '../sim/physics';
 import { createJoints, FIELD_BUILD, SEG, solveTwoBone, type PitcherJoints } from './pitcherRig';
 import { ROAD } from './playerTextures';
-import { PlayerBody } from './playerVisuals';
+import { placeHead, PlayerBody } from './playerVisuals';
 import { Ribbon } from './shaders';
 
 /**
@@ -102,7 +102,7 @@ export class FielderPoser {
     j.shoulderR.set(-0.19, 0.42, -0.01).applyQuaternion(j.chestQ).add(j.chest);
     j.neck.set(0, 0.47, 0).applyQuaternion(j.chestQ).add(j.chest);
     j.headQ.setFromEuler(euler.set(c[C.headPitch], c[C.headYaw], 0, 'YXZ'));
-    j.head.set(0, 0.115, 0.02).applyQuaternion(j.headQ).add(j.neck);
+    placeHead(j.neck, j.chestQ, j.headQ, j.head);
 
     // --- legs: feet on the ground, and the stride of a run
     j.hipL.set(0.1, -0.04, 0).applyQuaternion(j.pelvisQ).add(j.pelvis);

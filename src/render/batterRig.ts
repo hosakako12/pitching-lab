@@ -4,7 +4,7 @@ import { BATTER_STEP_M, placeBatter } from './bullpenPlayers';
 import { KeyTrack } from './keyTrack';
 import { solveTwoBone } from './pitcherRig';
 import { HOME } from './playerTextures';
-import { createBat, PlayerBody, type Build } from './playerVisuals';
+import { createBat, placeHead, PlayerBody, type Build } from './playerVisuals';
 
 /**
  * The batter in the box: an articulated figure of 1.78 m with a real 86 cm bat, driven by keyframes from the stance
@@ -46,39 +46,62 @@ const NCH = 19;
 /*
  * Yaw: the way the body faces, 90 = the plate (+x), 180 = the pitcher. Pitch: bend forward. Roll: lean back over the rear leg.
  * l..: front (left) foot, r..: rear foot; foot pitch: heel up. ox..oz: knob of the bat. look: head bent down toward the ball.
+ *
+ * A pro's swing: tall and balanced in the stance, the hands quiet by the rear shoulder; a short stride with a tap of the
+ * toe while the hips coil and the hands go back; then the hips fire first, a good 35 degrees ahead of the shoulders,
+ * the rear elbow drops into the slot and the barrel falls in behind the hands; the back foot turns onto its toe, the
+ * front leg firms up into a wall, both arms push through the ball toward the pitcher, and the bat finishes high over the
+ * front shoulder with the chest turned to the field.
  */
 //               stance  lift  loaded  slot  contact  through  wrap  finish
 const TRACK = new KeyTrack(KT, [
-  /* px     */ [-0.69, -0.7, -0.7, -0.71, -0.72, -0.73, -0.73, -0.73],
-  /* py     */ [0.83, 0.84, 0.81, 0.79, 0.82, 0.85, 0.86, 0.87],
-  /* pz     */ [-0.02, 0.04, -0.03, -0.1, -0.15, -0.17, -0.17, -0.16],
-  /* pYaw   */ [92, 82, 86, 130, 168, 188, 198, 202],
-  /* pPitch */ [16, 16, 16, 12, 6, 2, 0, 0],
-  /* cYaw   */ [86, 74, 70, 100, 158, 200, 226, 236],
-  /* cPitch */ [30, 30, 30, 26, 16, 8, 2, -2],
-  /* cRoll  */ [0, 0, 0, 4, 9, 7, 4, 2],
-  /* lLift  */ [0, 0.13, 0, 0, 0, 0, 0, 0],
-  /* lz     */ [-0.46, -0.44, -0.62, -0.62, -0.62, -0.62, -0.62, -0.62],
-  /* lYaw   */ [92, 94, 116, 120, 126, 132, 136, 138],
-  /* lPitch */ [0, 18, 0, 0, 0, 0, 0, 0],
-  /* rz     */ [0.32, 0.32, 0.32, 0.31, 0.27, 0.24, 0.23, 0.23],
-  /* rYaw   */ [86, 86, 86, 108, 142, 158, 164, 166],
-  /* rPitch */ [0, 0, 0, 12, 34, 46, 50, 50],
-  /* ox     */ [-0.32, -0.34, -0.38, -0.5, -0.67, -0.66, -0.9, -1],
-  /* oy     */ [1.22, 1.24, 1.26, 1.08, 0.88, 1, 1.24, 1.38],
-  /* oz     */ [0.22, 0.28, 0.33, 0.16, -0.36, -0.58, -0.48, -0.26],
-  /* look   */ [4, 4, 4, 12, 22, 16, 4, 0],
+  /* px     */ [-0.71, -0.72, -0.73, -0.76, -0.78, -0.79, -0.79, -0.79],
+  /* py     */ [0.84, 0.835, 0.83, 0.82, 0.82, 0.82, 0.83, 0.83],
+  /* pz     */ [-0.21, -0.17, -0.15, -0.15, -0.18, -0.22, -0.24, -0.26],
+  /* pYaw   */ [90, 80, 84, 128, 166, 188, 198, 202],
+  /* pPitch */ [16, 16, 15, 11, 6, 3, 1, 0],
+  /* cYaw   */ [84, 72, 68, 92, 128, 182, 210, 216],
+  /* cPitch */ [20, 20, 20, 19, 14, 10, 6, 3],
+  /* cRoll  */ [1, 0, 2, 7, 10, 8, 5, 3],
+  /* lLift  */ [0, 0.09, 0, 0, 0, 0, 0, 0],
+  /* lz     */ [-0.58, -0.56, -0.69, -0.69, -0.69, -0.69, -0.69, -0.69],
+  /* lYaw   */ [92, 96, 112, 118, 124, 130, 134, 136],
+  /* lPitch */ [0, 22, 0, 0, 0, 0, 0, 0],
+  /* rz     */ [0.23, 0.23, 0.24, 0.24, 0.22, 0.2, 0.19, 0.19],
+  /* rYaw   */ [88, 88, 88, 110, 146, 160, 166, 168],
+  /* rPitch */ [0, 0, 0, 14, 38, 50, 54, 54],
+  /* ox     */ [-0.41, -0.43, -0.46, -0.55, -0.62, -0.6, -0.9, -0.95],
+  /* oy     */ [1.14, 1.16, 1.19, 1.04, 0.88, 1.02, 1.32, 1.5],
+  /* oz     */ [0.03, 0.08, 0.18, 0.12, -0.15, -0.52, -0.38, -0.22],
+  /* look   */ [8, 8, 8, 12, 22, 16, 6, 2],
 ]);
 
-/** Feet of the stance: how far off the plate the ankles stand (scene x). */
-const ANKLE_X = -0.65;
+/**
+ * Which way each elbow points, in the chest's frame (+x his left, +y up, +z ahead), from the stance through the slot and
+ * the contact to the extension and the high finish: the arms fold the way a hitter's do at every moment instead of
+ * collapsing across the chest. [front x, y, z, rear x, y, z]
+ */
+//                stance  lift  loaded  slot  contact  through  wrap  finish
+const POLES = new KeyTrack(KT, [
+  /* front x */ [0.35, 0.35, 0.35, 0.4, 0.2, 0.05, 0.35, 0.5],
+  /* front y */ [-0.9, -0.9, -0.88, -0.75, -0.95, -1, -0.5, -0.35],
+  /* front z */ [0.3, 0.3, 0.3, 0.45, 0.35, 0.2, 0.7, 0.8],
+  /* rear x  */ [-0.6, -0.6, -0.62, -0.3, -0.2, -0.05, 0, 0.1],
+  /* rear y  */ [-0.65, -0.62, -0.6, -1, -1, -1, -0.6, -0.5],
+  /* rear z  */ [-0.3, -0.32, -0.34, 0.1, 0.3, 0.3, 0.75, 0.85],
+]);
+
+/** Feet of the stance: how far off the plate the ankles stand (scene x); the front one lands under the turning front hip. */
+const ANKLE_X = -0.73;
+const FRONT_X = -0.79;
 
 const dir = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z).normalize();
 /** The way the bat points, knob to tip: over the shoulder, laid back, [contact], out at the pitcher, round behind the back. */
 const BAT_AT = [0, 1, 1.45, 2, 2.35, 2.7, 3];
+/** up and back over the rear shoulder, cocked upright, flat behind the hands, [contact], out at the pitcher, up round the front side, high over the front shoulder and down the back */
 const BAT_DIR = [
-  dir(0.06, 0.76, -0.42), dir(-0.05, 0.8, -0.14), dir(-0.25, 0.3, 0.92), dir(1, 0, 0),
-  dir(-0.15, 0.2, -1), dir(-0.9, 0.3, 0.1), dir(-0.35, 0.02, 0.93),
+  dir(-0.35, 0.8, 0.48), dir(-0.12, 0.96, 0.12), dir(-0.3, 0.1, 0.95), dir(1, 0, 0),
+  dir(-0.1, 0.12, -1), dir(-0.75, 0.6, 0.15), dir(-0.3, -0.38, 0.88),
 ];
 const CONTACT_KEY = 3;
 
@@ -97,8 +120,10 @@ function turn(a: THREE.Vector3, b: THREE.Vector3, t: number, out: THREE.Vector3)
  * out with the bat turned toward the field, a low one with the barrel below the hands.
  */
 export function contactKnob(x: number, y: number, out: THREE.Vector3): THREE.Vector3 {
-  const kx = clamp(x - 0.66, -0.78, -0.36);
-  const ky = 0.62 + (y - 0.3) * 0.55;
+  // the hands out in front of the body, where the front arm reaches nearly straight and the barrel meets the ball ahead
+  const kx = clamp(x - 0.56, -0.8, -0.32);
+  // a low ball is met with the barrel dropped under the hands, not with the hands down at the knees
+  const ky = 0.84 + (y - 0.78) * (y < 0.78 ? 0.36 : 0.58);
   const dx = x - kx;
   const dy = y - ky;
   return out.set(kx, ky, -Y_PLATE + Math.sqrt(Math.max(0.0036, BAT.sweet ** 2 - dx * dx - dy * dy)));
@@ -146,6 +171,7 @@ const SHIFT_MAX = 0.24;
 export class BatterPoser {
   readonly joints = createJoints();
   private readonly p = new Float64Array(NCH);
+  private readonly poles = new Float64Array(6);
   private readonly bat = new THREE.Vector3();
   private readonly contactDir = new THREE.Vector3();
 
@@ -161,7 +187,8 @@ export class BatterPoser {
     const low = clamp((0.78 - y) / 0.5, -1, 1);
     p[C.cPitch] += 15 * low * aim;
     p[C.py] -= 0.08 * Math.max(0, low) * aim;
-    p[C.px] += 0.1 * clamp(x / 0.38, -1, 1) * aim;
+    // out after an outside ball; only a little way back off an inside one, the front leg keeps its foot down
+    p[C.px] += (x > 0 ? 0.14 : 0.08) * clamp(x / 0.38, -1, 1) * aim;
 
     contactKnob(x, y, tKnob);
     this.contactDir.set(x, y, -Y_PLATE).sub(tKnob).normalize();
@@ -210,7 +237,7 @@ export class BatterPoser {
     // the head keeps to the pitcher as far as the neck allows, then follows the ball down
     const headYaw = p[C.cYaw] + clamp(178 - p[C.cYaw], -78, 78);
     j.headQ.setFromEuler(tE.set((p[C.cPitch] * 0.2 + p[C.look]) * RAD, headYaw * RAD, 0, 'YXZ'));
-    j.head.set(0, 0.115, 0.02).applyQuaternion(j.headQ).add(j.neck);
+    placeHead(j.neck, j.chestQ, j.headQ, j.head);
 
     // legs
     const forward = tFwd.set(0, 0, 1).applyQuaternion(j.pelvisQ);
@@ -220,19 +247,21 @@ export class BatterPoser {
     j.footLQ.setFromEuler(tE.set(p[C.lPitch] * RAD, p[C.lYaw] * RAD, 0, 'YXZ'));
     j.footRQ.setFromEuler(tE.set(p[C.rPitch] * RAD, p[C.rYaw] * RAD, 0, 'YXZ'));
     // knees out over the toes
-    tA.set(ANKLE_X, ANKLE_H + p[C.lLift] + heel(p[C.lPitch]), p[C.lz]);
+    tA.set(FRONT_X, ANKLE_H + p[C.lLift] + heel(p[C.lPitch]), p[C.lz]);
     tPole.set(0, 0, 0.6).applyQuaternion(j.footLQ).add(forward).add(j.hipL);
     solveTwoBone(j.hipL, tA, tPole, BATTER_SEG.thigh, BATTER_SEG.shin, j.kneeL, j.ankleL);
     tA.set(ANKLE_X, ANKLE_H + heel(p[C.rPitch]), p[C.rz]);
     tPole.set(0, 0, 0.6).applyQuaternion(j.footRQ).add(forward).add(j.hipR);
     solveTwoBone(j.hipR, tA, tPole, BATTER_SEG.thigh, BATTER_SEG.shin, j.kneeR, j.ankleR);
 
-    // both hands on the handle: the front elbow out over the plate, the rear one down
+    // both hands on the handle, each elbow the way the moment of the swing folds it
+    const e = this.poles;
+    POLES.sample(v, e);
     tA.copy(j.knob).addScaledVector(bat, BAT.handL);
-    tPole.set(0.3, -0.75, 0.75).applyQuaternion(j.chestQ).add(j.shoulderL);
+    tPole.set(e[0], e[1], e[2]).normalize().applyQuaternion(j.chestQ).add(j.shoulderL);
     solveTwoBone(j.shoulderL, tA, tPole, BATTER_SEG.upper, BATTER_SEG.fore, j.elbowL, j.handL);
     tB.copy(j.knob).addScaledVector(bat, BAT.handR);
-    tPole.set(-0.6, -0.8, -0.2).applyQuaternion(j.chestQ).add(j.shoulderR);
+    tPole.set(e[3], e[4], e[5]).normalize().applyQuaternion(j.chestQ).add(j.shoulderR);
     solveTwoBone(j.shoulderR, tB, tPole, BATTER_SEG.upper, BATTER_SEG.fore, j.elbowR, j.handR);
     return j;
   }

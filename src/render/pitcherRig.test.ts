@@ -126,16 +126,62 @@ describe('PitcherPoser', () => {
     expect(bend(lift.hipR, lift.kneeR, lift.ankleR)).toBeLessThan(25);
   });
 
-  it('hangs the shin of the lifted leg straight down under a knee out in front', () => {
+  it('hangs the shin of the lifted leg under a knee out in front, tucked in toward the rubber', () => {
     const j = poserFor(40, false).pose(DELIVERY.lift, 0, 0);
     const front = new THREE.Vector3(0, 0, 1).applyQuaternion(j.pelvisQ);
-    expect(j.kneeL.clone().sub(j.hipL).dot(front)).toBeGreaterThan(0.35);
-    // never folded back behind the hip
-    expect(j.ankleL.clone().sub(j.hipL).dot(front)).toBeGreaterThan(0.25);
-    expect(j.kneeL.clone().sub(j.ankleL).normalize().y).toBeGreaterThan(0.97);
+    const knee = j.kneeL.clone().sub(j.hipL).dot(front);
+    const foot = j.ankleL.clone().sub(j.hipL).dot(front);
+    expect(knee).toBeGreaterThan(0.35);
+    // never folded back behind the hip, never kicked out past the knee
+    expect(foot).toBeGreaterThan(0.25);
+    expect(foot).toBeLessThan(knee);
+    expect(j.kneeL.clone().sub(j.ankleL).normalize().y).toBeGreaterThan(0.94);
     const b = bend(j.hipL, j.kneeL, j.ankleL);
     expect(b).toBeGreaterThan(80);
-    expect(b).toBeLessThan(110);
+    expect(b).toBeLessThan(115);
+  });
+
+  it('balances over the rubber at the top of the lift: the foot under the knee, not swung far out across the body', () => {
+    for (const alpha of [-20, 40, 75]) {
+      const j = poserFor(alpha, false).pose(DELIVERY.lift, 0, 0);
+      // over the pivot foot, the way the rig faces in the set: neither kicked out ahead nor crossed over toward the plate
+      expect(Math.abs(j.ankleL.x - j.ankleR.x)).toBeLessThan(0.38);
+      expect(Math.abs(j.ankleL.z - j.ankleR.z)).toBeLessThan(0.2);
+      // the head stays over the pivot foot
+      expect(Math.hypot(j.head.x - j.ankleR.x, j.head.z - j.ankleR.z)).toBeLessThan(0.2);
+    }
+  });
+
+  it('tips the trunk forward gradually: upright at the foot strike, a third of the way at the release, never folded in half', () => {
+    const pitchOf = (q: THREE.Quaternion) => THREE.MathUtils.radToDeg(new THREE.Euler().setFromQuaternion(q, 'YXZ').x);
+    for (const alpha of [20, 40, 65]) {
+      const p = poserFor(alpha, false);
+      const strike = pitchOf(p.pose(DELIVERY.strike, 0, 0).chestQ);
+      const release = pitchOf(p.pose(DELIVERY.release, 0, 0).chestQ);
+      expect(strike).toBeGreaterThan(8);
+      expect(strike).toBeLessThan(18);
+      expect(release).toBeGreaterThan(26);
+      expect(release).toBeLessThan(38);
+      let last = pitchOf(p.pose(0, 0, 0).chestQ);
+      let most = last;
+      for (let u = 0.01; u <= DELIVERY.finish; u += 0.01) {
+        const now = pitchOf(p.pose(u, 0, 0).chestQ);
+        // no sudden fold: under 2 degrees a hundredth of the delivery (the old trunk folded 49 degrees in a fifth of it)
+        expect(Math.abs(now - last), `slot ${alpha} at ${u.toFixed(2)}`).toBeLessThan(2);
+        most = Math.max(most, now);
+        last = now;
+      }
+      expect(most).toBeLessThan(45);
+    }
+  });
+
+  it('keeps the hips over the stride: the fit to the release moves them little, and they do not slide sideways after it', () => {
+    for (const alpha of [20, 40, 65]) {
+      const p = poserFor(alpha, false);
+      expect((p as unknown as { delta: THREE.Vector3 }).delta.length(), `slot ${alpha}`).toBeLessThan(0.1);
+      const at = p.pose(DELIVERY.release, 0, 0).pelvis.x;
+      for (let u = DELIVERY.release; u <= 1.4; u += 0.05) expect(Math.abs(p.pose(u, 0, 0).pelvis.x - at)).toBeLessThan(0.08);
+    }
   });
 
   describe.each(SLOTS)('slot %d°', (alpha) => {

@@ -93,6 +93,83 @@ describe('BatterPoser', () => {
     expect(end.tip.z).toBeGreaterThan(end.knob.z);
   });
 
+  const deg = THREE.MathUtils.radToDeg;
+  const euler = (q: THREE.Quaternion) => new THREE.Euler().setFromQuaternion(q, 'YXZ');
+  const bend = (a: THREE.Vector3, joint: THREE.Vector3, b: THREE.Vector3) => deg(joint.clone().sub(a).angleTo(b.clone().sub(joint)));
+
+  it('stands tall and poised: the trunk nearly upright, the hands by the rear shoulder, the bat up and back over it', () => {
+    const j = p.pose(SWING.stance, 0, 0.78, 0, 0);
+    const pitch = deg(euler(j.chestQ).x);
+    expect(pitch).toBeGreaterThan(15);
+    expect(pitch).toBeLessThan(21);
+    expect(j.handR.distanceTo(j.shoulderR)).toBeLessThan(0.34);
+    // not poking out over the plate: both hands stay off it, behind the chalk of the box
+    for (const h of [j.handL, j.handR]) expect(h.x).toBeLessThan(-(STRIKE_ZONE.halfWidth + 0.1));
+    const bat = j.tip.clone().sub(j.knob).normalize();
+    expect(deg(Math.asin(bat.y))).toBeGreaterThan(45);
+    expect(deg(Math.asin(bat.y))).toBeLessThan(65);
+    // tipped back toward the catcher
+    expect(bat.z).toBeGreaterThan(0.2);
+    // knees flexed, an athlete's, not a squat
+    for (const s of ['L', 'R'] as const) {
+      const b = bend(j[`hip${s}`], j[`knee${s}`], j[`ankle${s}`]);
+      expect(b).toBeGreaterThan(25);
+      expect(b).toBeLessThan(60);
+    }
+  });
+
+  it('fires the hips first: 30 to 40 degrees ahead of the shoulders in the slot, still ahead at the contact', () => {
+    for (const v of [1.45, SWING.contact]) {
+      const j = p.pose(v, 0, 0.78, 0, 0);
+      const lead = deg(euler(j.pelvisQ).y - euler(j.chestQ).y);
+      expect(lead, `at ${v}`).toBeGreaterThan(v === SWING.contact ? 20 : 30);
+      expect(lead, `at ${v}`).toBeLessThan(42);
+    }
+  });
+
+  it('meets the ball with the front arm long, the rear elbow in the slot, the front leg a wall and the back foot on its toe', () => {
+    for (const [x, z] of [[0, 0.78], [-0.2, 0.5], [0.2, 1.05]]) {
+      const j = p.pose(SWING.contact, x, z, 0, 0);
+      expect(bend(j.shoulderL, j.elbowL, j.handL), `${x},${z}`).toBeLessThan(50);
+      const rear = bend(j.shoulderR, j.elbowR, j.handR);
+      expect(rear, `${x},${z}`).toBeGreaterThan(55);
+      expect(rear, `${x},${z}`).toBeLessThan(105);
+      expect(bend(j.hipL, j.kneeL, j.ankleL), `${x},${z}`).toBeLessThan(40);
+      // heel up, turned onto the toe
+      expect(deg(euler(j.footRQ).x), `${x},${z}`).toBeGreaterThan(25);
+    }
+  });
+
+  it('keeps the front foot planted from the stride to the finish, wherever the ball is', () => {
+    for (const [x, z] of AIMS) {
+      const down = p.pose(SWING.loaded, x, z, 0, 0).ankleL.clone();
+      expect(down.y).toBeCloseTo(0.08, 3);
+      for (let v = SWING.loaded; v <= SWING.finish; v += 0.05) {
+        expect(p.pose(v, x, z, 0, 0).ankleL.distanceTo(down), `v ${v.toFixed(2)} aim ${x},${z}`).toBeLessThan(0.006);
+      }
+    }
+  });
+
+  it('finishes high: both hands up by the front shoulder, the bat down the back, smoothly out of the extension', () => {
+    const end = p.pose(SWING.finish, 0, 0.78, 0, 0);
+    expect(end.knob.y).toBeGreaterThan(end.shoulderL.y);
+    for (const h of [end.handL, end.handR]) expect(h.y).toBeGreaterThan(end.chest.y + 0.3);
+    expect(end.tip.y).toBeLessThan(end.knob.y);
+    const dir = new THREE.Vector3();
+    const was = new THREE.Vector3();
+    const knob = new THREE.Vector3();
+    for (let v = 2.35; v <= SWING.finish + 1e-9; v += 0.005) {
+      const j = p.pose(v, 0, 0.78, 0, 0);
+      dir.subVectors(j.tip, j.knob).normalize();
+      if (v > 2.35) {
+        expect(deg(dir.angleTo(was)), `at ${v.toFixed(3)}`).toBeLessThan(4);
+        expect(j.knob.distanceTo(knob), `at ${v.toFixed(3)}`).toBeLessThan(0.02);
+      }
+      was.copy(dir);
+      knob.copy(j.knob);
+    }
+  });
+
   it('moves without a jump in the stride and the follow-through', () => {
     const last = new THREE.Vector3();
     for (let i = 0; i <= 300; i++) {

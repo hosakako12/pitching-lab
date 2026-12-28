@@ -10,7 +10,9 @@ import {
  *
  * A body is two meshes, its cloth and its gear, each drawn once for any number of players: the bones of all of them sit
  * in a small float texture, and the vertex shader bends the body with them. Elbows and knees carry a bone of their own,
- * turned half way, so that a deep bend keeps its thickness.
+ * turned half way, so that a deep bend keeps its thickness; so do the neck (between the chest and the head), the
+ * shoulders (between the chest and the upper arms) and the hips (between the pelvis and the thighs), so that the head,
+ * the arms and the legs stay grown into the trunk however far they turn.
  *
  * Standing pose: origin at the pelvis, +y up, +z ahead, +x his left, arms and legs hanging straight down.
  */
@@ -36,7 +38,7 @@ export interface Build {
 
 /** What the solvers give: every one of them has these joints. */
 export interface BodyJoints {
-  pelvis: THREE.Vector3; chest: THREE.Vector3; head: THREE.Vector3;
+  pelvis: THREE.Vector3; chest: THREE.Vector3; neck: THREE.Vector3; head: THREE.Vector3;
   hipL: THREE.Vector3; hipR: THREE.Vector3; kneeL: THREE.Vector3; kneeR: THREE.Vector3; ankleL: THREE.Vector3; ankleR: THREE.Vector3;
   shoulderL: THREE.Vector3; shoulderR: THREE.Vector3; elbowL: THREE.Vector3; elbowR: THREE.Vector3; handL: THREE.Vector3; handR: THREE.Vector3;
   pelvisQ: THREE.Quaternion; chestQ: THREE.Quaternion; headQ: THREE.Quaternion; footLQ: THREE.Quaternion; footRQ: THREE.Quaternion;
@@ -48,10 +50,12 @@ export interface BodyJoints {
 
 const PELVIS = 0;
 const CHEST = 1;
-const HEAD = 2;
+/** turned half way from the chest to the head, at the foot of the neck */
+const NECK = 2;
+const HEAD = 3;
 /** first bone of the left side, and how many a side has */
-const SIDE = 3;
-const PER_SIDE = 8;
+const SIDE = 4;
+const PER_SIDE = 10;
 const UPPER = 0;
 const ELBOW = 1;
 const FORE = 2;
@@ -60,13 +64,47 @@ const THIGH = 4;
 const KNEE = 5;
 const SHIN = 6;
 const FOOT = 7;
+/** turned half way from the chest to the upper arm, at the shoulder: the cap of the deltoid */
+const DELT = 8;
+/** turned half way from the pelvis to the thigh, at the hip: the top of the thigh and the seat */
+const HAUNCH = 9;
 export const BONES = SIDE + 2 * PER_SIDE;
+/** Where each bone is in a player's row, for whoever reads the bones back. */
+export const BONE = {
+  PELVIS, CHEST, NECK, HEAD, SIDE, PER_SIDE, UPPER, ELBOW, FORE, HAND, THIGH, KNEE, SHIN, FOOT, DELT, HAUNCH,
+} as const;
 /** Texels of a bone: the three rows of its matrix. */
 const ROWS = 3;
+
+/**
+ * The head on the neck (m): the centre of the head over the foot of the neck, and how far up the neck the head turns
+ * (the top of the spine, under the skull). Below that the neck turns half way, with a bone of its own.
+ */
+const HEAD_UP = 0.115;
+const HEAD_AHEAD = 0.02;
+export const NECK_PIVOT = 0.072;
+
+const hNeckQ = new THREE.Quaternion();
+const hOff = new THREE.Vector3();
+/** The neck turned half way from the chest to the head. */
+export function neckTurn(chestQ: THREE.Quaternion, headQ: THREE.Quaternion, out: THREE.Quaternion): THREE.Quaternion {
+  return out.copy(chestQ).slerp(headQ, 0.5);
+}
+/**
+ * Where the centre of the head is, for every solver: the neck rises from `neck` half turned, the head turns on its top.
+ * So the skull stays on the neck, whichever way the head turns against the trunk.
+ */
+export function placeHead(neck: THREE.Vector3, chestQ: THREE.Quaternion, headQ: THREE.Quaternion, out: THREE.Vector3): THREE.Vector3 {
+  neckTurn(chestQ, headQ, hNeckQ);
+  hOff.set(0, NECK_PIVOT, 0).applyQuaternion(hNeckQ);
+  return out.set(0, HEAD_UP - NECK_PIVOT, HEAD_AHEAD).applyQuaternion(headQ).add(hOff).add(neck);
+}
 
 /** Where the joints are in the standing pose. */
 interface Bind {
   chest: V3;
+  /** the foot of the neck */
+  neck: V3;
   head: V3;
   /** of the left side; the right one is mirrored */
   shoulder: V3;
@@ -85,7 +123,8 @@ function bindOf(b: Build): Bind {
   const knee: V3 = [hip[0], hip[1] - b.thigh, 0];
   return {
     chest: [0, 0.08, 0],
-    head: [0, 0.08 + b.neck + 0.115, 0.02],
+    neck: [0, 0.08 + b.neck, 0],
+    head: [0, 0.08 + b.neck + HEAD_UP, HEAD_AHEAD],
     shoulder,
     elbow,
     hand: [sx, elbow[1] - b.fore, -0.01],
@@ -103,6 +142,37 @@ const far = new THREE.Vector3();
 const hinge = new THREE.Vector3();
 const across = new THREE.Vector3();
 const along = new THREE.Vector3();
+const restArm = new THREE.Vector3();
+const anat = new THREE.Vector3();
+const hTmp = new THREE.Vector3();
+const swing = new THREE.Quaternion();
+const qa = new THREE.Quaternion();
+const qb = new THREE.Quaternion();
+const hDown = new THREE.Vector3();
+
+/**
+ * The hinge of an elbow, square to the upper arm (`near`, shoulder to elbow) and turned toward the bend of the forearm
+ * (`far`, elbow to hand). A bent elbow tells it by itself; a straight one does not, and there the hinge it would have
+ * takes over: the chest's own across, carried along by the upper arm swung out from where it hangs at the side. The two
+ * are blended by turning one into the other about the upper arm, never through nothing, so that the upper arm and the
+ * forearm keep their roll as the elbow straightens at the release or in the extension of a swing. `side` = +1 left.
+ */
+export function armHinge(near: THREE.Vector3, far: THREE.Vector3, chestQ: THREE.Quaternion, side: number, out: THREE.Vector3): THREE.Vector3 {
+  // hanging a little out and ahead: the upper arm never points the opposite way, where the swing could not be told
+  restArm.set(0.4 * side, -1, 0.25).normalize().applyQuaternion(chestQ);
+  swing.setFromUnitVectors(restArm, near);
+  anat.set(1, 0, 0).applyQuaternion(chestQ).applyQuaternion(swing);
+  anat.addScaledVector(near, -anat.dot(near)).normalize();
+  out.crossVectors(far, near);
+  const s = out.length();
+  // from about 1 to 30 degrees of bend, so that even a hinge turned right round rolls over gently
+  const w = smooth(s, 0.02, 0.5);
+  if (w <= 0) return out.copy(anat);
+  out.multiplyScalar(1 / s);
+  if (w >= 1) return out;
+  const phi = Math.atan2(hTmp.crossVectors(anat, out).dot(near), anat.dot(out));
+  return out.copy(anat).applyAxisAngle(near, phi * w);
+}
 
 /** Writes the bones of one body as rows of matrices. */
 class BoneWriter {
@@ -135,6 +205,18 @@ class BoneWriter {
     bZ.crossVectors(bX, bY);
     this.put(o, at, from, side);
   }
+  /**
+   * A bone turned half way from the frame `q` toward a limb hanging from it along `dir` (unit), its joint at `at`: half
+   * the swing that takes the way the limb hangs in the standing pose (down `q`) onto `dir`, and none of the limb's roll.
+   * The cap of a shoulder or the top of a thigh follows where the limb points, never how it is twisted, so that it cannot
+   * flip however far the forearm lays back or the thigh turns in.
+   */
+  private half(o: number, q: THREE.Quaternion, dir: THREE.Vector3, at: THREE.Vector3, from: V3, side: number) {
+    hDown.set(0, -1, 0).applyQuaternion(q);
+    qb.setFromUnitVectors(hDown, dir);
+    qa.identity().slerp(qb, 0.5).multiply(q);
+    this.turned(o, qa, at, from, side);
+  }
 
   /** `bat` = the way the bat points, for hands that hold one. */
   write(row: number, j: BodyJoints, bat: THREE.Vector3 | null) {
@@ -143,20 +225,21 @@ class BoneWriter {
     const at = (bone: number) => base + bone * ROWS * 4;
     this.turned(at(PELVIS), j.pelvisQ, j.pelvis, [0, 0, 0]);
     this.turned(at(CHEST), j.chestQ, j.chest, bind.chest);
+    this.turned(at(NECK), neckTurn(j.chestQ, j.headQ, qa), j.neck, bind.neck);
     this.turned(at(HEAD), j.headQ, j.head, bind.head);
     for (const side of [1, -1]) {
       const left = side > 0;
       const first = SIDE + (left ? 0 : PER_SIDE);
 
-      // the arm: its hinge is square to the bend of the elbow, whatever way the shoulder has turned it
+      // the arm: its hinge is square to the bend of the elbow, and keeps its roll where the elbow straightens
       const shoulder = left ? j.shoulderL : j.shoulderR;
       const elbow = left ? j.elbowL : j.elbowR;
       const hand = left ? j.handL : j.handR;
       near.subVectors(elbow, shoulder).normalize();
       far.subVectors(hand, elbow).normalize();
-      across.set(1, 0, 0).applyQuaternion(j.chestQ);
-      hinge.crossVectors(far, near).addScaledVector(across, 0.04);
+      armHinge(near, far, j.chestQ, side, hinge);
       this.hung(at(first + UPPER), near, hinge, shoulder, bind.shoulder, side);
+      this.half(at(first + DELT), j.chestQ, near, shoulder, bind.shoulder, side);
       this.hung(at(first + FORE), far, hinge, elbow, bind.elbow, side);
       if (bat) {
         // the fist closes around the handle, the back of the hand toward the forearm
@@ -177,6 +260,7 @@ class BoneWriter {
       across.set(1, 0, 0).applyQuaternion(j.pelvisQ);
       hinge.crossVectors(near, far).multiplyScalar(2.5).add(across);
       this.hung(at(first + THIGH), near, hinge, hip, bind.hip, side);
+      this.half(at(first + HAUNCH), j.pelvisQ, near, hip, bind.hip, side);
       this.hung(at(first + SHIN), far, hinge, knee, bind.knee, side);
       along.addVectors(near, far).normalize();
       this.hung(at(first + KNEE), along, hinge, knee, bind.knee, side);
@@ -544,12 +628,32 @@ interface Look {
 /** How far from the elbow the wrist is: the ball, or the middle of the fist, sits past it (m). */
 const WRIST = { glove: 0.275, bat: 0.283 } as const;
 
+/**
+ * The jersey and what is sewn on it: the pelvis below, the chest above, and round each shoulder joint the cap of the
+ * deltoid, so that the yoke and the armhole rise and turn with the arm instead of letting the sleeve slide out of them.
+ */
+function trunkRig(bind: Bind): (p: V3) => Weights {
+  const chest = bind.chest[1];
+  const [sx, sy, sz] = bind.shoulder;
+  return (p) => {
+    const side = p[0] >= 0 ? 1 : -1;
+    const d = Math.hypot(p[0] - side * sx, p[1] - sy, p[2] - sz);
+    const k = 0.55 * (1 - smooth(d, 0.035, 0.115));
+    if (k > 0) return [CHEST, SIDE + (side > 0 ? 0 : PER_SIDE) + DELT, k];
+    return [PELVIS, CHEST, smooth(p[1], chest - 0.01, chest + 0.2)];
+  };
+}
+
+/** Into the wrist: the end of the forearm goes over to the hand, so that a cocked wrist bends instead of breaking. */
+const wristRig = (first: number, elbow: number, wrist: number) => (p: V3): Weights =>
+  [first + FORE, first + HAND, 0.9 * smooth(elbow - p[1], wrist - 0.05, wrist + 0.03)];
+
 function sculptCloth({ build: b, hands, detail }: Look): Sculpt {
   const s = new Sculpt();
   const bind = bindOf(b);
   const n = (k: number, least = 4) => Math.max(least, Math.round(k * detail));
   const chest = bind.chest[1];
-  const trunk = (p: V3): Weights => [PELVIS, CHEST, smooth(p[1], chest - 0.01, chest + 0.2)];
+  const trunk = trunkRig(bind);
 
   // the jersey in two panels: the shoulder and the flank are seams of the cloth
   for (const from of [-0.5, 0.5]) {
@@ -581,7 +685,12 @@ function sculptCloth({ build: b, hands, detail }: Look): Sculpt {
     const seat = cos < 0 ? 0.007 * bump(Math.abs(sin), 0.5, 0.3) * bump(y, -0.045, 0.05) - 0.006 * bump(sin, 0, 0.14) * smooth(y, 0.05, -0.03) : 0;
     return [box(sin, 2.3) * rx + seat * sin, y, mid + box(cos, 2.3) * (cos > 0 ? front : back) + seat * cos];
   };
-  s.add(n(32, 14), n(16, 8), hips, { region: CLOTH.hips, rig: [PELVIS, PELVIS, 0], uv: byLength(0.1, -0.146) });
+  // the seat and the sides of the hips go a little way with the thighs, never at the fly
+  const seat = (p: V3): Weights => {
+    const k = 0.32 * smooth(-p[1], 0.045, 0.13) * smooth(Math.abs(p[0]), 0.025, 0.09);
+    return [PELVIS, SIDE + (p[0] >= 0 ? 0 : PER_SIDE) + HAUNCH, k];
+  };
+  s.add(n(32, 14), n(16, 8), hips, { region: CLOTH.hips, rig: seat, uv: byLength(0.1, -0.146) });
   s.add(n(36, 16), 4, (u, v) => {
     const a = crownTurn(u);
     const sin = Math.sin(a);
@@ -604,23 +713,31 @@ function sculptCloth({ build: b, hands, detail }: Look): Sculpt {
       [-0.036, 0, 0, 0, 0], [-0.034, 0.018, 0.03, 0.024, 0.024], [-0.025, 0.037, 0.05, 0.043, 0.044], [-0.007, 0.0515, 0.056, 0.054, 0.056],
       [0.02, 0.0595, 0.054, 0.0585, 0.0605], [0.055, 0.0605, 0.052, 0.059, 0.0605], [0.09, 0.059, 0.052, 0.0585, 0.059],
       [0.13, 0.058, 0.0525, 0.059, 0.059], [0.162, 0.059, 0.0535, 0.0605, 0.0605], [0.166, 0.056, 0.0505, 0.057, 0.057], [0.15, 0.046, 0.044, 0.047, 0.047],
-    ], bind.shoulder, side), { region: CLOTH.sleeve, rig: [first + UPPER, first + UPPER, 0], uv: byLength(shoulder + 0.036, shoulder - 0.166) });
+    ], bind.shoulder, side), {
+      region: CLOTH.sleeve, uv: byLength(shoulder + 0.036, shoulder - 0.166),
+      // the cap is the deltoid, half turned between the chest and the arm; under it the arm takes over
+      rig: (p) => [first + DELT, first + UPPER, smooth(shoulder - p[1], -0.012, 0.095)],
+    });
 
     // the undersleeve: the end of the biceps, the elbow, the forearm and the wrist
     const L = b.upper;
     const wrist = WRIST[hands];
+    const arm = bent(elbow, 0.055, UPPER, ELBOW, FORE);
+    const toHand = wristRig(first, elbow, wrist);
     s.add(n(18, 9), n(26, 13), limb([
       [0.13, 0.046, 0.044, 0.05, 0.047], [0.18, 0.045, 0.043, 0.0505, 0.047], [0.225, 0.042, 0.04, 0.047, 0.045], [L - 0.03, 0.0405, 0.039, 0.042, 0.043],
       [L, 0.041, 0.04, 0.04, 0.0425], [L + 0.03, 0.044, 0.041, 0.041, 0.042], [L + 0.07, 0.046, 0.041, 0.0425, 0.042],
       [L + 0.115, 0.043, 0.0385, 0.04, 0.039], [L + 0.165, 0.0365, 0.034, 0.034, 0.033], [L + 0.215, 0.0305, 0.029, 0.0275, 0.027],
       [L + wrist - 0.018, 0.0288, 0.0275, 0.0245, 0.0245], [L + wrist, 0.028, 0.027, 0.0238, 0.0238],
     ], bind.shoulder, side), {
-      region: CLOTH.under, rig: bent(elbow, 0.055, UPPER, ELBOW, FORE), uv: byLength(shoulder - 0.13, shoulder - L - wrist),
+      region: CLOTH.under, uv: byLength(shoulder - 0.13, shoulder - L - wrist),
+      rig: (p) => (elbow - p[1] > wrist - 0.05 ? toHand(p) : arm(p)),
     });
 
     // the pants: a round hip that turns inside the seat, the thigh, the knee, a loose drape gathered under it
     const T = b.thigh;
     const hem = T + 0.215;
+    const leg = bent(knee, 0.085, THIGH, KNEE, SHIN);
     s.add(n(24, 11), n(40, 18), limb([
       [-0.078, 0, 0, 0, 0], [-0.074, 0.028, 0.03, 0.03, 0.032], [-0.055, 0.058, 0.06, 0.06, 0.064], [-0.025, 0.077, 0.074, 0.08, 0.086],
       [0.02, 0.0855, 0.078, 0.09, 0.0965], [0.075, 0.0865, 0.077, 0.0915, 0.096], [0.15, 0.084, 0.0745, 0.0895, 0.088],
@@ -628,7 +745,16 @@ function sculptCloth({ build: b, hands, detail }: Look): Sculpt {
       [T - 0.02, 0.0645, 0.062, 0.0685, 0.0625], [T + 0.02, 0.063, 0.061, 0.0665, 0.0625], [T + 0.065, 0.0615, 0.0605, 0.061, 0.0665],
       [T + 0.115, 0.063, 0.0615, 0.058, 0.0725], [T + 0.16, 0.0635, 0.0615, 0.0575, 0.0735], [T + 0.195, 0.0605, 0.0585, 0.055, 0.0685],
       [hem, 0.0545, 0.053, 0.05, 0.0605], [hem + 0.003, 0.05, 0.049, 0.046, 0.056], [hem - 0.015, 0.042, 0.042, 0.04, 0.046],
-    ], bind.hip, side), { region: CLOTH.leg, rig: bent(knee, 0.085, THIGH, KNEE, SHIN), uv: byLength(hip + 0.078, hip - hem - 0.003) });
+    ], bind.hip, side), {
+      region: CLOTH.leg, uv: byLength(hip + 0.078, hip - hem - 0.003),
+      // the top of the thigh turns inside the seat: from the pelvis through the half-turned hip into the thigh
+      rig: (p) => {
+        const d = hip - p[1];
+        if (d < 0) return [PELVIS, first + HAUNCH, smooth(d, -0.075, 0)];
+        if (d < 0.15) return [first + HAUNCH, first + THIGH, smooth(d, 0, 0.15)];
+        return leg(p);
+      },
+    });
 
     // the sock over the calf
     s.add(n(18, 9), n(14, 7), limb([
@@ -651,6 +777,7 @@ function sculptGear({ build: b, hands, helmet: hard, detail, roster }: Look): Sc
   const bind = bindOf(b);
   const n = (k: number, least = 4) => Math.max(least, Math.round(k * detail));
   const chest = bind.chest[1];
+  const trunk = trunkRig(bind);
   const onHead = (at: Surface): Surface => (u, v) => {
     const p = at(u, v);
     return [p[0], p[1] + bind.head[1], p[2] + bind.head[2]];
@@ -673,16 +800,27 @@ function sculptGear({ build: b, hands, helmet: hard, detail, roster }: Look): Sc
       uv: (u, _, p) => [u, 0.3 + (u < 0.5 ? 0.6 * bump(p[1] - bind.head[1], -0.006, 0.014) * bump(p[2] - bind.head[2], -0.006, 0.0095) : 0)],
     });
   }
+  // the neck, from well up inside the skull down into the collar: [over the foot of the neck, half width, front, back, middle].
+  // Its top leans forward into the base of the skull; it widens to the trapezius at its foot
   const neck = profile([
-    [0.655, 0.052, 0.05, 0.052, -0.014], [0.628, 0.0545, 0.052, 0.056, -0.018], [0.6, 0.0565, 0.053, 0.058, -0.017], [0.575, 0.06, 0.055, 0.06, -0.013], [0.535, 0.07, 0.06, 0.068, -0.01],
+    [0.128, 0.05, 0.048, 0.05, 0.004], [0.105, 0.053, 0.051, 0.054, -0.004], [0.078, 0.0555, 0.0525, 0.057, -0.011], [0.05, 0.0575, 0.054, 0.059, -0.014],
+    [0.025, 0.062, 0.056, 0.062, -0.013], [-0.002, 0.071, 0.06, 0.068, -0.01], [-0.02, 0.08, 0.064, 0.074, -0.008],
   ]);
-  s.add(n(20, 10), n(8, 5), (u, v) => {
+  const neckFoot = bind.neck[1];
+  s.add(n(20, 10), n(10, 6), (u, v) => {
     const a = TAU * u;
     const [y, rx, front, back, mid] = neck(v);
     // the cords of the neck run from behind the ears to the pit of the throat
     const cord = 0.0025 * bump(Math.abs(Math.atan2(Math.sin(a), Math.cos(a))), lerp(1.35, 0.4, v), 0.22);
-    return [Math.sin(a) * (rx + cord), y + b.neck - 0.47, mid + Math.cos(a) * ((Math.cos(a) > 0 ? front : back) + cord)];
-  }, { region: GEAR.skin, rig: (p) => [CHEST, HEAD, smooth(p[1], chest + b.neck + 0.005, chest + b.neck + 0.075)], uv: (u, v) => [u, 0.75 - 0.5 * v] });
+    return [Math.sin(a) * (rx + cord), neckFoot + y, mid + Math.cos(a) * ((Math.cos(a) > 0 ? front : back) + cord)];
+  }, {
+    region: GEAR.skin, uv: (u, v) => [u, 0.75 - 0.5 * v],
+    // the chest, the half-turned neck, the head: never two bones further apart than half the turn of the head
+    rig: (p) => {
+      const d = p[1] - neckFoot;
+      return d < 0.048 ? [CHEST, NECK, smooth(d, 0.012, 0.048)] : [NECK, HEAD, smooth(d, 0.048, NECK_PIVOT + 0.03)];
+    },
+  });
 
   // --- cap or helmet
   if (hard) {
@@ -727,7 +865,7 @@ function sculptGear({ build: b, hands, helmet: hard, detail, roster }: Look): Sc
       return p;
     }, {
       region: cell ? [region[0], region[1], 128, 128] : region,
-      rig: (p) => [PELVIS, CHEST, smooth(p[1], chest - 0.01, chest + 0.2)],
+      rig: trunk,
       inside: [0, chest + 0.25, 0], letters: true, roster: cell,
     });
   };
@@ -800,7 +938,7 @@ function sculptGrip(s: Sculpt, side: number, first: number, bind: Bind, n: Sides
   s.add(n(18, 10), n(8, 5), limb([
     [w - 0.05, 0.03, 0.0285, 0.0255, 0.0255], [w - 0.048, 0.0325, 0.031, 0.028, 0.028], [w - 0.02, 0.0325, 0.031, 0.028, 0.028],
     [w + 0.004, 0.0335, 0.032, 0.029, 0.029], [w + 0.022, 0.03, 0.03, 0.026, 0.026], [w + 0.03, 0, 0, 0, 0],
-  ], [ex, ey, ez], side), { region: GEAR.grip, rig: [first + FORE, first + FORE, 0], uv: (u, v) => [u, 0.77 + 0.21 * v] });
+  ], [ex, ey, ez], side), { region: GEAR.grip, rig: wristRig(first, ey, w), uv: (u, v) => [u, 0.77 + 0.21 * v] });
 }
 
 /** The fielder's glove on the left hand: a dish of leather, its fingers away from the wrist, its pocket ahead. */
