@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { battedAt, evaluateSwing, INFIELD, OUTFIELD, PARK, type HitOutcome, type SwingResult } from './batting';
+import { battedAt, evaluateSwing, INFIELD, infieldNeedS, OUTFIELD, PARK, type HitOutcome, type SwingResult } from './batting';
 import {
   BASES, createFielderState, createPlayBall, FIELDER_HOME, FIELDER_IDS, fielderStateAt, fieldingPlayOf, planFieldingPlay, playBallAt,
-  playDurationS, playRevealS, PLAY_MAX_S, REVEAL_MIN_S, wallCrossS, type FieldingPlay,
+  playDurationS, playRevealS, PLAY_MAX_S, REVEAL_MIN_S, THROW_MS, wallCrossS, type FieldingPlay,
 } from './fielding';
 
 /** Swings all over the reach of the bat, dozens of every outcome. */
@@ -160,10 +160,10 @@ describe('groundout', () => {
       expect(apart(st.pos, play.throwTo)).toBeLessThan(0.8);
       const ball = playBallAt(play, play.throwEndT - 1e-6).pos;
       ball.forEach((n, i) => expect(n).toBeCloseTo(play.throwTo[i], 3));
-      // about 130 km/h, and never a lob
+      // 138 km/h out of the hand, a little less by the time it is there, and never a lob
       const kmh = (3.6 * apart(play.throwFrom, play.throwTo)) / (play.throwEndT - play.throwStartT);
-      expect(kmh).toBeGreaterThan(125);
-      expect(kmh).toBeLessThan(135);
+      expect(kmh).toBeGreaterThan(120);
+      expect(kmh).toBeLessThan(138.5);
       const mid = playBallAt(play, (play.throwStartT + play.throwEndT) / 2);
       expect(mid.inThrow).toBe(true);
       expect(mid.pos[2]).toBeLessThan(4);
@@ -175,8 +175,60 @@ describe('groundout', () => {
   it('leaves second base to somebody', () => {
     for (const play of of('groundout')) {
       const at = FIELDER_IDS.map((id) => fielderStateAt(play, id, playDurationS(play)).pos);
-      expect(Math.min(...at.map((p) => apart(p, BASES.second)))).toBeLessThan(0.6);
+      // (one fielded at the bag itself: the man who threw it is right there)
+      expect(Math.min(...at.map((p) => apart(p, BASES.second)))).toBeLessThan(apart(play.pickup, BASES.second) < 3.6 ? 5 : 0.6);
     }
+  });
+
+  it('is charged: the man who fields it never waits for it, and does not back up for a routine one', () => {
+    const wrong: string[] = [];
+    let slow = 0;
+    for (const play of of('groundout')) {
+      const home = FIELDER_HOME[play.fielder];
+      const what = `${play.fielder} pickup ${play.pickup.map((n) => n.toFixed(1))} at ${play.pickupT.toFixed(2)}`;
+      // moving from the first steps right into the ball: at most a moment on the spot
+      let still = 0;
+      for (let t = 0.3; t < play.pickupT; t += 1 / 60) if (fielderStateAt(play, play.fielder, t).speed < 0.4) still += 1 / 60;
+      // (a bullet that comes down at his feet leaves him nowhere to go)
+      const atHim = apart(home, play.pickup) < 1 && play.pickupT < 1.2;
+      if (still > 0.25 && !atHim) wrong.push(`${what}: stands still for ${still.toFixed(2)} s`);
+      // how far off his line it was hit, and how much nearer to the plate he met it
+      const r = Math.hypot(home[0], home[1]);
+      const across = Math.abs(play.pickup[0] * home[1] - play.pickup[1] * home[0]) / r;
+      const closer = r - Math.hypot(play.pickup[0], play.pickup[1]);
+      if (across < 3 && closer < -0.2) wrong.push(`${what}: backs up ${(-closer).toFixed(1)} m`);
+      if (play.pickupT > 1.5 && across < 3) {
+        slow++;
+        if (closer < 2) wrong.push(`${what}: comes in only ${closer.toFixed(1)} m on a slow one`);
+      }
+    }
+    expect([...new Set(wrong)].slice(0, 8)).toEqual([]);
+    expect(slow).toBeGreaterThan(3);
+  });
+
+  it('is fielded as early as anybody could, and by the man who could', () => {
+    for (const play of of('groundout')) {
+      const need = (id: string) => infieldNeedS(apart(FIELDER_HOME[id as 'SS'], play.pickup));
+      expect(need(play.fielder)).toBeLessThanOrEqual(play.pickupT + 1e-6);
+      for (const id of ['3B', 'SS', '2B', '1B']) expect(need(play.fielder)).toBeLessThanOrEqual(need(id));
+    }
+  });
+
+  it('nobody runs into anybody, and whoever backs up stays well clear', () => {
+    const wrong: string[] = [];
+    for (const play of of('groundout')) {
+      for (let t = 0; t <= play.durationS; t += 1 / 20) {
+        const at = FIELDER_IDS.map((id) => fielderStateAt(play, id, t).pos);
+        for (let i = 0; i < at.length; i++) {
+          for (let k = 0; k < i; k++) {
+            const pair = `${FIELDER_IDS[k]}-${FIELDER_IDS[i]}`;
+            if (apart(at[i], at[k]) < 2.8) wrong.push(`${pair} ${apart(at[i], at[k]).toFixed(1)} m at ${t.toFixed(2)}`);
+          }
+        }
+        if (play.fielder === '3B' && apart(at[0], at[1]) < 4.5) wrong.push(`shortstop on the third baseman's back at ${t.toFixed(2)}`);
+      }
+    }
+    expect([...new Set(wrong)].slice(0, 8)).toEqual([]);
   });
 });
 
@@ -198,6 +250,16 @@ describe('flyout', () => {
     expect(rings).toBeGreaterThan(10);
   });
 
+  it('is not waited for: he is still moving in the last second, all but every time', () => {
+    let waits = 0;
+    for (const play of of('flyout')) {
+      let still = 0;
+      for (let t = play.pickupT - 1; t < play.pickupT; t += 1 / 30) if (fielderStateAt(play, play.fielder, t).speed < 0.3) still += 1 / 30;
+      if (still > 0.3) waits++;
+    }
+    expect(waits / of('flyout').length).toBeLessThan(0.05);
+  });
+
   it('leaps only for a ball over his head', () => {
     for (const play of of('flyout')) {
       const st = fielderStateAt(play, play.fielder, play.pickupT);
@@ -208,6 +270,50 @@ describe('flyout', () => {
 });
 
 describe('single and double', () => {
+  it('gets through the infield before it is a hit: nothing dies on the dirt with an infielder looking on', () => {
+    for (const play of of('single')) {
+      const { path } = play.ball;
+      expect(Math.hypot(path[path.length - 1][0], path[path.length - 1][1])).toBeGreaterThan(47);
+      expect(Math.hypot(play.pickup[0], play.pickup[1])).toBeGreaterThan(47);
+    }
+  });
+
+  it('the infielder it goes by runs flat out at it and goes down for it, then the infield covers', () => {
+    let beaten = 0;
+    for (const play of of('single')) {
+      if (!play.beaten) continue;
+      beaten++;
+      const { id, t, at } = play.beaten;
+      const st = fielderStateAt(play, id, t);
+      expect(apart(st.pos, at)).toBeGreaterThan(0.8);
+      expect(apart(st.pos, at)).toBeLessThan(2.5);
+      expect(st.phase).toBe('field');
+      expect(st.glove).toBeGreaterThan(0.95);
+      // the ball itself is there, going by him
+      expect(apart(playBallAt(play, t).pos, at)).toBeLessThan(1e-6);
+      if (apart(FIELDER_HOME[id], at) > 6) {
+        let fastest = 0;
+        for (let s = 0; s < t; s += 0.02) fastest = Math.max(fastest, fielderStateAt(play, id, s).speed);
+        expect(fastest).toBeGreaterThan(5.5);
+      }
+      // and then he has a job to do
+      expect(['cover', 'watch', 'run']).toContain(fielderStateAt(play, id, play.throwEndT).phase);
+    }
+    expect(beaten).toBeGreaterThan(5);
+    for (const play of [...of('single'), ...of('double')]) {
+      const at = FIELDER_IDS.map((id) => fielderStateAt(play, id, play.throwEndT).pos);
+      for (const bag of [BASES.first, BASES.second, BASES.third]) expect(Math.min(...at.map((p) => apart(p, bag)))).toBeLessThan(0.6);
+    }
+  });
+
+  it('the outfielder comes on to it: he never stands and waits for it to roll up', () => {
+    for (const play of of('single')) {
+      let still = 0;
+      for (let t = 0.3; t < play.pickupT; t += 1 / 30) if (fielderStateAt(play, play.fielder, t).speed < 0.4) still += 1 / 30;
+      expect(still).toBeLessThan(0.25);
+    }
+  });
+
   it('an outfielder picks it up after its first bounce and throws it in to a middle infielder', () => {
     for (const play of [...of('single'), ...of('double')]) {
       expect(OUTFIELDERS).toContain(play.fielder);
@@ -222,6 +328,43 @@ describe('single and double', () => {
 
   it('chases a double deep into the outfield', () => {
     for (const play of of('double')) expect(Math.hypot(play.pickup[0], play.pickup[1])).toBeGreaterThan(95);
+  });
+});
+
+describe('a throw', () => {
+  const thrown = all.filter((p) => p.throwStartT !== Infinity);
+  it('is a thrown ball: out of the hand flat and hard, slower as it goes, and bending down into the glove', () => {
+    expect(thrown.length).toBeGreaterThan(20);
+    const h = 1e-3;
+    for (const play of thrown) {
+      const [t0, t1] = [play.throwStartT, play.throwEndT];
+      const at = (t: number) => playBallAt(play, t).pos;
+      const pace = (t: number) => apart(at(t + h), at(t)) / h;
+      const top = play.outcome === 'groundout' ? THROW_MS.infield : THROW_MS.outfield;
+      expect(pace(t0)).toBeCloseTo(top, 0);
+      expect(pace(t1 - 2 * h)).toBeLessThan(pace(t0));
+      expect(pace(t1 - 2 * h)).toBeGreaterThan(0.75 * top);
+      const climb = (t: number) => (at(t + h)[2] - at(t)[2]) / h;
+      // it falls away steadily: gravity, held up a little by the backspin
+      const g = (climb(t0) - climb(t1 - 2 * h)) / (t1 - t0 - 2 * h);
+      expect(g).toBeGreaterThan(5.5);
+      expect(g).toBeLessThan(9.81);
+      // above the straight line between the hands, but never a lob
+      const mid = (t0 + t1) / 2;
+      const over = at(mid)[2] - (play.throwFrom[2] + play.throwTo[2]) / 2;
+      expect(over).toBeGreaterThan(0);
+      expect(over).toBeLessThan(1.6);
+    }
+  });
+
+  it('is one path from the glove to the hand to the next glove, without a jump at either end', () => {
+    for (const play of thrown) {
+      for (const t of [play.pickupT, play.throwStartT, play.throwEndT]) {
+        const a = [...playBallAt(play, t - 1e-5).pos];
+        const b = playBallAt(play, t + 1e-5).pos;
+        expect(Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])).toBeLessThan(0.01);
+      }
+    }
   });
 });
 

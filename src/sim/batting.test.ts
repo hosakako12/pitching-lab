@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   addToStats, approachCue, averageJa, battedAt, battingBreakW, battingFlight, contactQuality, CORE_RADIUS_M, evaluateSwing,
-  evaluateTake, MEET_RADIUS_M, NO_STATS, PARK, pickRandomBattingPitch, PITCH_MIX, REACH_M, readShare, simulateBattedBall,
+  evaluateTake, INFIELD, infieldNeedS, MEET_RADIUS_M, NO_STATS, PARK, pickRandomBattingPitch, PITCH_MIX, REACH_M, readShare, simulateBattedBall,
   SWING_LEAD_MS, TIMING, timingOf, type HitOutcome, type SwingStyle,
 } from './batting';
 import { sampleZoneBreak, TARGET_BOUNDS, throwBullpenPitch, zoneBreakPath } from './bullpen';
@@ -157,6 +157,39 @@ describe('evaluateSwing', () => {
       expect(r.contact!.launchDeg).toBeGreaterThanOrEqual(-18);
     }
     expect(swing(0, -0.07, 20).outcome).toBe('groundout');
+  });
+
+  it('lets a grounder through the infield only when nobody can get to it', () => {
+    let through = 0;
+    let fielded = 0;
+    for (let dz = -0.14; dz <= -0.02; dz += 0.01) {
+      for (let ms = -66; ms <= 66; ms += 6) {
+        const r = swing(0, dz, ms);
+        const c = r.contact;
+        if (!c || r.outcome === 'foul' || c.ball.carryM >= 38 || c.launchDeg >= 20) continue;
+        const [x, y] = c.ball.path.at(-1)!;
+        if (r.outcome === 'single') {
+          through++;
+          // out on the grass behind them, not dying at their feet
+          expect(Math.hypot(x, y)).toBeGreaterThan(47);
+          continue;
+        }
+        expect(['groundout', 'flyout']).toContain(r.outcome);
+        fielded++;
+        expect(Math.hypot(x, y)).toBeLessThanOrEqual(47);
+        expect(c.ball.durationS).toBeCloseTo((c.ball.path.length - 1) / 60, 9);
+        // the first moment an infielder could be there, give or take a hop
+        const need = Math.min(...INFIELD.map(([deg, r0]) => {
+          const a = (deg * Math.PI) / 180;
+          return infieldNeedS(Math.hypot(x - r0 * Math.sin(a), y - r0 * Math.cos(a)));
+        }));
+        expect(need).toBeLessThanOrEqual(c.ball.durationS + 1e-6);
+        // (one still in the air at him has to come down first)
+        if (c.ball.hangS < 0.4) expect(need).toBeGreaterThan(c.ball.durationS - 0.35);
+      }
+    }
+    expect(through).toBeGreaterThan(5);
+    expect(fielded).toBeGreaterThan(through);
   });
 
   it('lifts the ball when the cursor is under it, and pops it up from too far under', () => {

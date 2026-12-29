@@ -111,13 +111,37 @@ export function battingBreakW(w: number, readW: number): number {
 /** The outfield wall (radius from the plate, height), and the stands that rise behind it (m). */
 export const PARK = { wallR: 120, wallH: 3.6, standsR: 121, standsDepth: 13, standsH: 9 } as const;
 
-/** Where the fielders stand: spray angle (deg, + right field) and distance from the plate (m). */
-export const INFIELD: ReadonlyArray<readonly [number, number]> = [[-34, 33], [-12, 41], [12, 41], [34, 33]];
+/** Where the fielders stand: spray angle (deg, + right field) and distance from the plate (m). 3B, SS, 2B, 1B; LF, CF, RF. */
+export const INFIELD: ReadonlyArray<readonly [number, number]> = [[-35, 32.5], [-13, 39.5], [13, 39.5], [35, 32.5]];
 export const OUTFIELD: ReadonlyArray<readonly [number, number]> = [[-27, 88], [0, 96], [27, 88]];
-/** Depth at which an infielder cuts a ground ball off. */
-const INFIELD_R = 38;
+/** A ball is the infielders' as far out as this, and down to this height off the ground (m). */
+const INFIELD_OUT_R = 47;
+const GROUND_Z = 1.2;
+/** A line drive is caught between these heights (m). */
+const LINER_Z = [0.3, 2.15] as const;
+/** A grounder is one that comes down this near (m), hit no higher than this (deg). */
+const GROUNDER = { carryM: 38, launchDeg: 20 } as const;
+/** An infielder who can choose waits this long (s) for the hop to come down rather than take it at his belt. */
+const HOP = { waitS: 0.17, high: 0.45, low: 0.3 } as const;
+
+/**
+ * How an infielder gets to a ball: a moment to read it, up to speed (`rampS` is what that costs him against a flying
+ * start), flat out, and a gather over the last step or two, through which he still moves. The glove goes ahead of him.
+ */
+export const INFIELD_RUN = { reactS: 0.2, rampS: 0.62, topMs: 7.8, gatherS: 0.24, gatherM: 0.4, gloveM: 0.45 } as const;
 
 const RAD = Math.PI / 180;
+
+/** Seconds off the bat an infielder needs to have a ball `d` metres from his place in his glove. */
+export function infieldNeedS(d: number): number {
+  const { reactS, rampS, topMs, gatherS, gatherM, gloveM } = INFIELD_RUN;
+  const run = Math.max(0, d - gloveM - gatherM);
+  return reactS + gatherS + (run > 0 ? Math.max(0.5 * Math.sqrt(run), run / topMs + rampS) : 0);
+}
+const INFIELD_SPOTS = INFIELD.map(([deg, r]) => [r * Math.sin(deg * RAD), r * Math.cos(deg * RAD)] as const);
+/** The soonest any of the four infielders has a ball at a spot in his glove (s off the bat). */
+const soonestS = (x: number, y: number) =>
+  Math.min(...INFIELD_SPOTS.map(([fx, fy]) => infieldNeedS(Math.hypot(x - fx, y - fy))));
 
 /** Linear interpolation through [x, y] knots, flat outside them. */
 function through(knots: ReadonlyArray<readonly [number, number]>, x: number): number {
@@ -271,8 +295,50 @@ export function battedAt(ball: BattedBall, t: number): V3 {
 
 /** The same ball, fielded `t` seconds off the bat. */
 function fieldedAt(ball: BattedBall, t: number): BattedBall {
-  const n = clamp(Math.ceil(t / STEP) + 1, 2, ball.path.length);
-  return { ...ball, path: ball.path.slice(0, n), durationS: (n - 1) * STEP };
+  return fieldedAtPoint(ball, Math.ceil(t / STEP - 1e-6));
+}
+/** The same ball, fielded at the `i`-th point of its path; past the end of it, it lies there until then. */
+function fieldedAtPoint(ball: BattedBall, i: number): BattedBall {
+  const last = Math.max(1, i);
+  const path = ball.path.slice(0, last + 1);
+  while (path.length <= last) path.push([...ball.path[ball.path.length - 1]]);
+  return { ...ball, path, durationS: last * STEP };
+}
+
+/**
+ * The first point of its path at which an infielder has a ground ball: he does not wait for it, he meets it as early as
+ * he can get to it. -1 when it is out of the infield before any of them is there.
+ */
+function groundIntercept(ball: BattedBall): number {
+  const { path, hangS } = ball;
+  const reached = (i: number) => {
+    const [x, y, z] = path[Math.min(i, path.length - 1)];
+    return z <= GROUND_Z && soonestS(x, y) <= i * STEP;
+  };
+  for (let i = Math.ceil(hangS / STEP); i <= MAX_S / STEP; i++) {
+    const [x, y, z] = path[Math.min(i, path.length - 1)];
+    if (Math.hypot(x, y) > INFIELD_OUT_R) return -1;
+    if (!reached(i)) continue;
+    // at the top of a hop he lets it come down, if that is only a moment and he is there for it
+    if (z > HOP.high) {
+      for (let j = i + 1; j <= i + HOP.waitS / STEP && j < path.length; j++) {
+        if (path[j][2] <= HOP.low && Math.hypot(path[j][0], path[j][1]) <= INFIELD_OUT_R && reached(j)) return j;
+      }
+    }
+    return i;
+  }
+  return -1;
+}
+
+/** The first point at which an infielder gets his glove on a line drive before it comes down; -1 when none does. */
+function linerIntercept(ball: BattedBall): number {
+  const { path, hangS } = ball;
+  for (let i = 1; i < path.length && i * STEP < hangS; i++) {
+    const [x, y, z] = path[i];
+    if (Math.hypot(x, y) > INFIELD_OUT_R) break;
+    if (z >= LINER_Z[0] && z <= LINER_Z[1] && soonestS(x, y) <= i * STEP) return i;
+  }
+  return -1;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -337,7 +403,7 @@ export function contactQuality(dist: number, deltaMs: number, style: SwingStyle 
 }
 
 /** What the fielders make of a ball in play. Decided by where it goes, never by chance. */
-function fieldBall(ball: BattedBall, exitKmh: number, launchDeg: number, sprayDeg: number): { outcome: HitOutcome; ball: BattedBall } {
+function fieldBall(ball: BattedBall, launchDeg: number, sprayDeg: number): { outcome: HitOutcome; ball: BattedBall } {
   if (ball.overWall) return { outcome: 'hr', ball };
   const at = (deg: number, r: number) => [r * Math.sin(deg * RAD), r * Math.cos(deg * RAD)];
   const [lx, ly] = at(sprayDeg, ball.carryM);
@@ -346,13 +412,15 @@ function fieldBall(ball: BattedBall, exitKmh: number, launchDeg: number, sprayDe
     return Math.hypot(lx - fx, ly - fy);
   }));
 
-  // on the ground before the infield: through a hole, or into a glove
-  if (ball.carryM < INFIELD_R - 6 && launchDeg < 20) {
-    const gap = Math.min(...INFIELD.map(([deg]) => Math.abs(deg - sprayDeg)));
-    // a harder ball leaves an infielder less ground to cover
-    if (gap > clamp(16 - exitKmh * 0.06, 5.5, 11)) return { outcome: 'single', ball };
-    const i = ball.path.findIndex(([x, y]) => Math.hypot(x, y) >= INFIELD_R);
-    return { outcome: 'groundout', ball: i < 0 ? ball : fieldedAt(ball, i * STEP) };
+  if (launchDeg < GROUNDER.launchDeg) {
+    // on a line at an infielder: caught where he meets it, before it is down
+    const caught = linerIntercept(ball);
+    if (caught > 0) return { outcome: 'flyout', ball: { ...fieldedAtPoint(ball, caught), hangS: caught * STEP } };
+    // on the ground: into the glove of the first infielder who can get to it, or past all of them and out of the infield
+    if (ball.carryM < GROUNDER.carryM) {
+      const met = groundIntercept(ball);
+      return met < 0 ? { outcome: 'single', ball } : { outcome: 'groundout', ball: fieldedAtPoint(ball, met) };
+    }
   }
   // in the air: a fielder needs a moment to read it, then runs
   const inReach = (list: typeof OUTFIELD, speed: number) => from(list) < speed * Math.max(0, ball.hangS - 0.9) + 1.5;
@@ -397,7 +465,7 @@ export function evaluateSwing(params: {
   const flown = simulateBattedBall({ from: [ballAtSwing[0], Y_PLATE, ballAtSwing[1]], exitKmh, launchDeg, sprayDeg });
   const { outcome, ball } = foul
     ? { outcome: 'foul' as const, ball: flown }
-    : fieldBall(flown, exitKmh, launchDeg, sprayDeg);
+    : fieldBall(flown, launchDeg, sprayDeg);
   return {
     ...base,
     outcome,

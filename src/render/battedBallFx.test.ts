@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { evaluateSwing } from '../sim/batting';
 import { createPlayBall, fieldingPlayOf, playBallAt } from '../sim/fielding';
 import {
-  BattedBallFx, battedSpin, battedStyleOf, detectBounces, fenceHitTime, hrWallCrossTime, impactPulse,
+  BattedBallFx, battedSpin, battedStyleOf, detectBounces, fenceHitTime, hrWallCrossTime, impactPulse, throwSpin, THROW_SPIN,
 } from './battedBallFx';
 
 describe('ProSpi A batted-ball VFX system', () => {
@@ -77,6 +77,62 @@ describe('ProSpi A batted-ball VFX system', () => {
     expect(axHr.x * axG.x).toBeLessThan(0);
     expect(axHr.length()).toBeCloseTo(1, 5);
     expect(axG.length()).toBeCloseTo(1, 5);
+  });
+
+  it('shows a throw as a ball and its shadow on the ground, with no trail left behind it', () => {
+    const fx = new BattedBallFx();
+    const r = swing(12, 0.085);
+    const play = fieldingPlayOf(r)!;
+    expect(play.receiver).not.toBeNull();
+    const pb = createPlayBall();
+    const cam = new THREE.PerspectiveCamera(20, 390 / 844, 0.3, 400);
+    cam.position.set(0, 4.5, 4);
+    cam.updateMatrixWorld();
+    fx.start(play, r, (t, out) => {
+      const { pos } = playBallAt(play, t, pb);
+      out.set(pos[0], pos[2], -pos[1]);
+    });
+    const ballPos = new THREE.Vector3();
+    const drawn = (t: number) => {
+      const { pos, caught, inThrow } = playBallAt(play, t, pb);
+      ballPos.set(pos[0], pos[2], -pos[1]);
+      fx.update({ play, t, since: t, ballPos, caught, inThrow, camera: cam, px: 0.001, calm: true });
+      const out: THREE.Object3D[] = [];
+      fx.group.traverseVisible((o) => {
+        if (o instanceof THREE.Mesh || o instanceof THREE.Points || o instanceof THREE.Line) out.push(o);
+      });
+      return out;
+    };
+    // off the bat: the trail, the halo and the shadow
+    expect(drawn(play.pickupT * 0.6).length).toBeGreaterThan(2);
+    // gone a quarter of a second after the pickup, long before the throw
+    expect(drawn(play.pickupT + 0.25)).toHaveLength(0);
+    const T = play.throwEndT - play.throwStartT;
+    for (const k of [0.02, 0.3, 0.6, 0.95]) {
+      const seen = drawn(play.throwStartT + k * T);
+      // one thing only: the shadow, on the ground right under the ball
+      expect(seen).toHaveLength(1);
+      expect(seen[0].position.x).toBeCloseTo(ballPos.x, 6);
+      expect(seen[0].position.z).toBeCloseTo(ballPos.z, 6);
+      expect(seen[0].position.y).toBeLessThan(0.05);
+      expect(ballPos.y).toBeGreaterThan(0.8);
+    }
+    expect(drawn(play.throwEndT + 0.1)).toHaveLength(0);
+    fx.dispose();
+  });
+
+  it('turns a thrown ball over backwards, about a level axis square to its flight', () => {
+    const play = fieldingPlayOf(swing(12, 0.085))!;
+    const axis = new THREE.Vector3();
+    expect(throwSpin(play, axis)).toBe(THROW_SPIN);
+    expect((THROW_SPIN * 60) / (2 * Math.PI)).toBeCloseTo(1800, 6);
+    expect(axis.length()).toBeCloseTo(1, 9);
+    expect(axis.y).toBe(0);
+    const fwd = new THREE.Vector3(play.throwTo[0] - play.throwFrom[0], 0, -(play.throwTo[1] - play.throwFrom[1])).normalize();
+    expect(axis.dot(fwd)).toBeCloseTo(0, 9);
+    // the top of the ball goes back toward the thrower
+    expect(axis.clone().cross(new THREE.Vector3(0, 1, 0)).dot(fwd)).toBeCloseTo(-1, 9);
+    expect(throwSpin(fieldingPlayOf(swing(0, 0))!, axis)).toBe(0);
   });
 
   it('runs BattedBallFx start, update, hide, and dispose cleanly across frames', () => {

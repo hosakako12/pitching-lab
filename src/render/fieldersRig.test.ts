@@ -20,6 +20,8 @@ for (let dz = -0.147; dz <= 0.147; dz += 0.021) {
 const OUTCOMES = ['groundout', 'flyout', 'single', 'double', 'hr', 'foul'] as const;
 const all = OUTCOMES.flatMap((o) => PLAYS[o] ?? []);
 const PLATE = new THREE.Vector3(0, 0.8, 0);
+/** Farthest the ball may be from the throwing hand as it leaves it (m). */
+const HAND_GAP = 0.1;
 const ballOf = (play: FieldingPlay, t: number) => {
   const { pos } = playBallAt(play, t);
   return new THREE.Vector3(pos[0], pos[2], -pos[1]);
@@ -69,7 +71,7 @@ describe('FielderPoser', () => {
       if (play.pickupT < Infinity) expect(gap(play.fielder, play.pickupT - 1e-4, 'handL'), `${play.outcome} pickup`).toBeLessThan(0.3);
       if (play.receiver) {
         expect(gap(play.receiver, play.throwEndT, 'handL'), `${play.outcome} throw taken`).toBeLessThan(0.25);
-        expect(gap(play.fielder, play.throwStartT - 1e-4, 'handR'), `${play.outcome} throw`).toBeLessThan(0.3);
+        expect(gap(play.fielder, play.throwStartT - 1e-4, 'handR'), `${play.outcome} throw`).toBeLessThan(HAND_GAP);
       }
     }
   });
@@ -390,7 +392,7 @@ describe('FieldersRig', () => {
     rig.dispose();
   });
 
-  it('shows the ring under a fly until it is caught, and the line of the throw while it flies', () => {
+  it('shows the ring under a fly until it is caught', () => {
     const rig = new FieldersRig();
     const fly = PLAYS.flyout!.find((p) => p.landingSpot)!;
     rig.update(frame(fly, fly.landingT * 0.5));
@@ -402,18 +404,20 @@ describe('FieldersRig', () => {
     expect(rig.ring.scale.x).toBeLessThan(wide);
     rig.update(frame(fly, fly.landingT + 0.6));
     expect(rig.ring.visible).toBe(false);
-    expect(rig.streak.mesh.visible).toBe(false);
+    rig.dispose();
+  });
 
-    const out = PLAYS.groundout!.find((p) => p.receiver)!;
-    rig.update(frame(out, out.pickupT));
-    expect(rig.ring.visible || rig.streak.mesh.visible).toBe(false);
-    rig.update(frame(out, (out.throwStartT + out.throwEndT) / 2));
-    expect(rig.streak.mesh.visible).toBe(true);
-    const line = rig.streak.mesh.geometry.attributes.position;
-    const end = new THREE.Vector3().fromBufferAttribute(line, line.count - 1);
-    expect(end.distanceTo(new THREE.Vector3(BASES.first[0], 1.35, -BASES.first[1]))).toBeLessThan(1.2);
-    rig.update(frame(out, out.throwEndT + 1));
-    expect(rig.streak.mesh.visible).toBe(false);
+  it('draws no line of any kind for a throw: only the men and their shadows, before, during and after it', () => {
+    const rig = new FieldersRig();
+    for (const play of [PLAYS.groundout!.find((p) => p.receiver)!, PLAYS.single![0]]) {
+      const T = play.throwEndT - play.throwStartT;
+      for (const t of [play.throwStartT, play.throwStartT + 0.25 * T, play.throwStartT + 0.75 * T, play.throwEndT, play.throwEndT + 0.3]) {
+        rig.update(frame(play, t));
+        const drawn = meshes(rig);
+        expect(drawn).toHaveLength(3);
+        for (const m of drawn) expect(m).toBeInstanceOf(THREE.InstancedMesh);
+      }
+    }
     rig.dispose();
   });
 

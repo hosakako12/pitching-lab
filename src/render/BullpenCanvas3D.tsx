@@ -18,7 +18,7 @@ import {
 } from '../store/usePitchStore';
 import { createBaseball } from './baseballMesh';
 import {
-  BattedBallFx, battedSpin, battedStyleOf, detectBounces, fenceHitTime, impactPulse, type BounceEvent,
+  BattedBallFx, battedSpin, battedStyleOf, detectBounces, fenceHitTime, impactPulse, throwSpin, type BounceEvent,
 } from './battedBallFx';
 import {
   BatterRig, FOLLOW_MS, loadMoment, PRACTICE_LOAD_MS, PRACTICE_SWING_MS, practiceSwingMoment, SWING, swingMoment,
@@ -50,9 +50,14 @@ const HOLD = 1.5;
  * there on), numbered marker radius, gap from ring to number, font of the number.
  */
 const BALL_PX = 2.3;
-/** The same for a ball hit out over the field. */
+/** The same for a ball hit out over the field, for one thrown across it (big enough for its seams), and in a glove. */
 const BATTED_PX = 3.6;
+const THROWN_PX = 3.2;
 const HELD_PX = 1.6;
+/** Share of its spin a ball in play is drawn with: all of it would only flicker at 60 frames a second. */
+const SPIN_SHOWN = 0.35;
+/** The axis of the ball round which all four seams come by: the one a thrown ball turns about. */
+const SEAM_AXIS = new THREE.Vector3(0, 1, 0);
 /** How fast the lens goes after a ball in play, and back to the plate (1/s); without motion it moves once, slowly. */
 const CHASE_RATE = 5;
 const BACK_RATE = 6;
@@ -1093,6 +1098,12 @@ export const BullpenCanvas3D: React.FC = () => {
     /** what is heard of the play: the hops of the ball, and the moment it reaches the wall */
     let playBounces: BounceEvent[] = [];
     let playFenceT = Infinity;
+    /** backspin of the throw of the play: across the way it flies */
+    const throwAxis = new THREE.Vector3(1, 0, 0);
+    let throwOmega = 0;
+    /** least size of the ball in play (CSS px), eased from the air to a glove, to a throw */
+    let playPx = BATTED_PX;
+    const throwQ = new THREE.Quaternion();
     /** the pitch at bat the booth and the stands have already reacted to */
     let heardLast: BattingOutcome | null = usePitchStore.getState().battingLast;
     const playBall = createPlayBall();
@@ -1328,6 +1339,8 @@ export const BullpenCanvas3D: React.FC = () => {
           battedOmega = contact ? battedSpin(contact, battedAxis) : 0;
           playBounces = detectBounces(play);
           playFenceT = fenceHitTime(play);
+          throwOmega = throwSpin(play, throwAxis);
+          playPx = BATTED_PX;
         } else {
           battedFx.hide();
           battedKick = 0;
@@ -1433,7 +1446,7 @@ export const BullpenCanvas3D: React.FC = () => {
         const { pos } = fielderStateAt(play, play.fielder, at, manState);
         man.set(pos[0], 1, -pos[1]);
         if (play.receiver) {
-          const over = s(at, play.pickupT + 0.1, play.throwStartT + 0.18);
+          const over = s(at, play.pickupT + 0.3, play.throwStartT + 0.3);
           if (over > 0) {
             const { pos: to } = fielderStateAt(play, play.receiver, at, receiverState);
             man.lerp(receiverAt.set(to[0], 1, -to[1]), over);
@@ -1639,18 +1652,24 @@ export const BullpenCanvas3D: React.FC = () => {
           ball.group.quaternion.setFromAxisAngle(axis, turn).multiply(q0);
         } else if (batted) {
           ball.group.position.copy(batted);
-          if (!playBall.caught && battedOmega > 0) {
-            ball.group.quaternion.setFromAxisAngle(battedAxis, battedOmega * t * 0.35).multiply(q0);
-          } else {
-            ball.group.quaternion.setFromAxisAngle(axis, turn).multiply(q0);
+          const thrown = !!play && playBall.inThrow;
+          if (thrown && throwOmega > 0) {
+            // out of the hand with four seams turning over: backspin across the line of the throw
+            throwQ.setFromAxisAngle(throwAxis, throwOmega * (t - play.throwStartT) * SPIN_SHOWN);
+            ball.group.quaternion.setFromUnitVectors(SEAM_AXIS, throwAxis).premultiply(throwQ);
+          } else if (!playBall.caught && battedOmega > 0) {
+            ball.group.quaternion.setFromAxisAngle(battedAxis, battedOmega * t * SPIN_SHOWN).multiply(q0);
           }
+          // (in a glove or a hand it stays as it came)
+          const wantPx = playBall.caught ? HELD_PX : thrown ? THROWN_PX : BATTED_PX;
+          playPx += (wantPx - playPx) * (1 - Math.exp(-dt * 22));
         } else {
           ball.group.position.copy(stand.position);
           ball.group.quaternion.setFromAxisAngle(axis, turn).multiply(q0);
         }
       }
       // in a glove it needs no help to be seen
-      const leastPx = batted ? (playBall.caught ? HELD_PX : BATTED_PX) : BALL_PX;
+      const leastPx = batted ? playPx : BALL_PX;
       const least = (leastPx * px * cam.pos.distanceTo(ball.group.position)) / BALL_RADIUS_M;
       ball.group.scale.setScalar(Math.max(1, least));
 

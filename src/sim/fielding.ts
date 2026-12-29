@@ -1,5 +1,7 @@
-import { battedAt, INFIELD, OUTFIELD, PARK, type BattedBall, type Contact, type HitOutcome, type SwingResult } from './batting';
-import { BALL_RADIUS_M, GRAVITY_MS2 } from './physics';
+import {
+  battedAt, INFIELD, INFIELD_RUN, infieldNeedS, OUTFIELD, PARK, type BattedBall, type Contact, type HitOutcome, type SwingResult,
+} from './batting';
+import { BALL_RADIUS_M, DRAG_K, GRAVITY_MS2 } from './physics';
 import { clamp } from './rng';
 import type { V3 } from './types';
 
@@ -30,24 +32,31 @@ export const FIELDER_HOME: Readonly<Record<FielderId, Spot>> = {
 export type FieldingPhase = 'ready' | 'run' | 'field' | 'throw' | 'cover' | 'watch';
 
 /** Seconds before a fielder moves: on the ground, and in the air. */
-const REACT = 0.14;
-const REACT_AIR = 0.16;
-/** Average pace of a sprint, of a run into cover and of a jog (m/s); a sprint peaks a sixth above its average. */
-const SPRINT = 7.4;
-const COVER = 5.6;
+const REACT = INFIELD_RUN.reactS;
+const REACT_AIR = 0.14;
+/** Average pace of a sprint, of a run into cover and of a jog (m/s). */
+const SPRINT = 7.6;
+const COVER = 6.2;
 const JOG = 4;
-/** From the glove to the throw (s), and the pace of the throw (m/s): about 130 and 140 km/h. */
-const TRANSFER = { infield: 0.28, outfield: 0.4 } as const;
-const THROW_MS = { infield: 36, outfield: 39 } as const;
+/** From the glove to the release (s): up out of the crouch, a crow hop, the arm. And how far the hop takes him (m). */
+const TRANSFER = { infield: 0.52, outfield: 0.62 } as const;
+const HOP_M = { infield: 0.8, outfield: 1.2 } as const;
+/** Pace of the ball out of the hand (m/s): 138 km/h across the infield, 147 from the outfield. */
+export const THROW_MS = { infield: 38.4, outfield: 40.8 } as const;
+/** Drag on a thrown ball (1/m), and the lift of its backspin (1/m): it carries, but it does not float. */
+const THROW_DRAG = DRAG_K * 0.3;
+const THROW_LIFT = DRAG_K * 0.12;
 /** Share of the 'throw' phase at which the ball leaves the hand. */
 export const THROW_RELEASE = 0.45;
 /** Beyond this an outfielder throws to a cutoff man instead of the base (m). */
 const RELAY_M = 42;
 /** Nobody runs into the wall. */
 const MAX_R = PARK.wallR - 0.7;
+/** How far out in front of him a man on a bag takes a throw (m). */
+const STRETCH_M = 0.7;
 /** Heights of the glove (m): under a fly, for a throw, at the chest; the highest it gets without a jump. */
 const FLY_Z = 1.95;
-const TAKE_Z = 1.35;
+const TAKE_Z = 1.25;
 const CHEST_Z = 1.15;
 const REACH_Z = 2.05;
 const RELEASE_Z = 1.85;
@@ -60,11 +69,30 @@ const turnS = (from: number, to: number) => {
   return TURN_S.min + (2 * TURN_S.half * d) / Math.PI;
 };
 /** Fastest a man may run anywhere in a play (m/s), and how long he wants to reach speed and to pull up (s). */
-const TOP_MS = 9.2;
-const SPEED_UP_S = 0.5;
-const PULL_UP_S = 0.4;
+const TOP_MS = 8.7;
+const SPEED_UP_S = 0.75;
+const PULL_UP_S = 0.5;
 /** A few steps take a moment: the least seconds for a run of `d` metres, from a standstill to a standstill. */
-const burstS = (d: number) => 0.5 * Math.sqrt(d);
+const burstS = (d: number) => 0.55 * Math.sqrt(d);
+/**
+ * The last of a run at a ball: he gathers himself over `s` seconds, still moving, from `inMs` down to a crawl. A man with
+ * no time to lose runs through the ball instead: never a shorter gather than `leastS`, never faster into it than `mostMs`.
+ */
+const GATHER = {
+  ground: { s: INFIELD_RUN.gatherS, inMs: 2.8 },
+  fly: { s: 0.62, inMs: 2.4 },
+  leastS: 0.16, mostMs: 5.5,
+} as const;
+/** How far ahead of his feet he fields a ball on the ground (m), and how much of the way it is run at he stays turned. */
+const FIELD_AHEAD_M = 0.44;
+const TURNED = 0.4;
+/** Slowest a man goes after a fly, however long it hangs (m/s): rather than wait under it he reads it a little longer. */
+const DRIFT_MS = 2;
+/** He gets this far behind a high fly (m), so many seconds before it comes down (and a little more for the farther). */
+const BEHIND = { least: 2, most: 7.2, s: 1.2 } as const;
+/** An infielder who is beaten by a ball comes up this short of its line (m), and nobody else comes nearer to him. */
+const BEATEN_M = 1;
+const APART_M = 4.5;
 /** Longest a play is followed (s off the bat). */
 export const PLAY_MAX_S = 8.5;
 /** The throw back in is over by then: the later the pickup, the farther the cutoff man comes out for it. */
@@ -91,6 +119,9 @@ interface Leg {
   /** of a run: shares of it spent getting up to speed and pulling up */
   up: number;
   down: number;
+  /** pace at the end, over the peak of a run; of a gather, paces at the start and the end over its average */
+  a: number;
+  b: number;
 }
 
 export interface FieldingPlay {
@@ -104,6 +135,8 @@ export interface FieldingPlay {
   /** when and where the ball goes into the glove (s off the bat); Infinity when nobody gets it */
   pickupT: number;
   pickup: V3;
+  /** an infielder the ball just gets by: who, when, and where he goes down for it */
+  beaten: { id: FielderId; t: number; at: V3 } | null;
   /** the throw; Infinity without one */
   throwStartT: number;
   throwEndT: number;
@@ -139,9 +172,13 @@ export interface FielderPoseState {
    * by it, `legM * stepShare(progress)` being how far it has taken him so far (0 for a run, which has its stride)
    */
   legM: number;
+  /** metres he still has to go in a gather: his feet are down where he will have the ball */
+  leftM: number;
+  /** height at which he had the ball he throws (m): how deep a crouch he comes up out of */
+  tookZ: number;
 }
 export const createFielderState = (): FielderPoseState => ({
-  pos: [0, 0], yawRad: 0, speed: 0, phase: 'ready', progress: 0, runM: 0, glove: 0, hand: 0, target: [0, 0, 0], lift: 0, legM: 0,
+  pos: [0, 0], yawRad: 0, speed: 0, phase: 'ready', progress: 0, runM: 0, glove: 0, hand: 0, target: [0, 0, 0], lift: 0, legM: 0, leftM: 0, tookZ: CHEST_Z,
 });
 
 export interface PlayBall {
@@ -179,29 +216,52 @@ const nearest = (ids: readonly FielderId[], to: Spot | V3): FielderId =>
   ids.reduce((a, b) => (dist(FIELDER_HOME[b], to) < dist(FIELDER_HOME[a], to) ? b : a));
 
 /**
- * A run gets up to speed over the share `up` of it, holds, and pulls up over the share `down`: the share of the way
- * covered by `p` of its time, and its pace there over the average pace. The peak is 1 / (1 - (up + down) / 2).
+ * A run gets up to speed over the share `up` of it, holds, and pulls up over the share `down` to `out` times its peak: the
+ * share of the way covered by `p` of its time, and its pace there over the average pace.
  */
-const runShare = (p: number, up: number, down: number) => {
-  const peak = 1 / (1 - (up + down) / 2);
-  return p < up ? (peak * p * p) / (2 * up) : p <= 1 - down ? peak * (p - up / 2) : 1 - (peak * (1 - p) ** 2) / (2 * down);
+const runPeak = (up: number, down: number, out: number) => 1 / (1 - (up + down * (1 - out)) / 2);
+const runShare = (p: number, up: number, down: number, out: number) => {
+  const peak = runPeak(up, down, out);
+  const q = 1 - p;
+  return p < up ? (peak * p * p) / (2 * up) : q >= down ? peak * (p - up / 2) : 1 - peak * (out * q + ((1 - out) * q * q) / (2 * down));
 };
-const runPace = (p: number, up: number, down: number) => Math.min(1, p / up, (1 - p) / down) / (1 - (up + down) / 2);
-/** How the way of a leg that is not a run goes by its time: the share covered by `p` (0..1). */
-export const stepShare = (p: number) => p * p * (3 - 2 * p);
+const runPace = (p: number, up: number, down: number, out: number) =>
+  runPeak(up, down, out) * Math.min(1, p / up, 1 - p < down ? out + ((1 - out) * (1 - p)) / down : 1);
 /**
- * Shares of a run of `d` metres in `s` seconds spent speeding up and pulling up: as long as he likes, as long as his
- * peak stays under the fastest a man runs. Too fast to ease at all, he still takes a step or two to get going.
+ * How the way of a throw goes by its time: the share covered by `p` (0..1). He comes into it off the run, at `STEP_IN` of
+ * its average pace, and is at rest at the end of it.
  */
-function rampsOf(d: number, s: number): [number, number] {
-  const sum = Math.max(0.06, Math.min(1, (SPEED_UP_S + PULL_UP_S) / s, 2 * (1 - d / s / TOP_MS)));
-  const up = (sum * SPEED_UP_S) / (SPEED_UP_S + PULL_UP_S);
-  return [up, sum - up];
+const STEP_IN = 0.8;
+export const stepShare = (p: number) => p * p * (3 - 2 * p) + STEP_IN * p * (1 - p) ** 2;
+const stepPace = (p: number) => 6 * p * (1 - p) + STEP_IN * (1 - p) * (1 - 3 * p);
+/**
+ * Shares of a run of `d` metres in `s` seconds, down to `outMs` at the end of it, spent speeding up and pulling up: as
+ * long as he likes, as long as his peak stays under the fastest a man runs. Too fast to ease at all, he still takes a
+ * step or two to get going. And the pace at the end over that peak.
+ */
+function rampsOf(d: number, s: number, outMs: number): [number, number, number] {
+  const mean = d / s;
+  const k = Math.min(1, (0.98 * s) / (SPEED_UP_S + PULL_UP_S));
+  const peakAt = (f: number) => {
+    const up = (f * SPEED_UP_S) / s;
+    const down = (f * PULL_UP_S) / s;
+    return (mean - (down * outMs) / 2) / (1 - (up + down) / 2);
+  };
+  let f = k;
+  while (f > 0.12 && peakAt(f) > TOP_MS) f -= 0.02;
+  return [(f * SPEED_UP_S) / s, (f * PULL_UP_S) / s, clamp(outMs / Math.max(1e-6, peakAt(f)), 0, 1)];
 }
 
 const shareOf = (leg: Leg, t: number) => (leg.t1 === Infinity ? 1 : clamp((t - leg.t0) / Math.max(1e-6, leg.t1 - leg.t0), 0, 1));
-const movedOf = (leg: Leg, p: number) => (leg.phase === 'run' ? runShare(p, leg.up, leg.down) : stepShare(p));
+const movedOf = (leg: Leg, p: number) =>
+  leg.phase === 'run' ? runShare(p, leg.up, leg.down, leg.b)
+    : leg.phase === 'field' ? leg.a * p + ((leg.b - leg.a) * p * p) / 2
+      : stepShare(p);
+const paceOf = (leg: Leg, p: number) =>
+  leg.phase === 'run' ? runPace(p, leg.up, leg.down, leg.b) : leg.phase === 'field' ? leg.a + (leg.b - leg.a) * p : stepPace(p);
 const yawOf = (leg: Leg, t: number) => turned(leg.yaw0, leg.yaw1, smooth(t - leg.t0, 0, leg.turnS));
+
+const NEVER: V3 = [0, 0, 0];
 
 /** Writes what one fielder does, leg after leg. */
 class Track {
@@ -210,22 +270,27 @@ class Track {
   t = 0;
   private yaw: number;
   private run = 0;
+  /** the way he last moved */
+  private dir: Spot = [0, 0];
 
   constructor(id: FielderId, react: number) {
     this.at = FIELDER_HOME[id];
     this.yaw = yawTo(this.at, BASES.home);
     this.add('ready', react, this.at, this.yaw);
   }
-  private add(phase: FieldingPhase, until: number, to: Spot, yaw: number) {
+  private add(phase: FieldingPhase, until: number, to: Spot, yaw: number, outMs = 0, inMs = outMs) {
     const length = dist(this.at, to);
-    const [up, down] = phase === 'run' ? rampsOf(length, until - this.t) : [0.5, 0.5];
+    const mean = length / Math.max(1e-6, until - this.t);
+    const [up, down, b] = phase === 'run' ? rampsOf(length, until - this.t, outMs) : [0.5, 0.5, mean > 1e-9 ? outMs / mean : 1];
+    const a = phase === 'field' && mean > 1e-9 ? inMs / mean : 1;
     const leg: Leg = {
       t0: this.t, t1: until, phase, from: this.at, to, yaw0: this.yaw, yaw1: yaw, d0: this.run, length,
-      turnS: turnS(this.yaw, yaw), up, down,
+      turnS: turnS(this.yaw, yaw), up, down, a, b,
     };
     this.legs.push(leg);
     if (until !== Infinity) this.yaw = yawOf(leg, until);
     this.run += length;
+    if (length > 1e-6) this.dir = [(to[0] - this.at[0]) / length, (to[1] - this.at[1]) / length];
     this.at = to;
     this.t = until;
     return this;
@@ -247,6 +312,43 @@ class Track {
   stay(phase: FieldingPhase, facing: Spot | V3, until = Infinity) {
     return until <= this.t ? this : this.add(phase, until, this.at, yawTo(this.at, facing));
   }
+  /**
+   * Goes to a spot to have a ball there at a moment, still moving as he gets it: a run, then a gather over the last step
+   * or two, out of which he comes at `outMs`. Early for it he takes his time, from the start and not at the end; late, he
+   * runs right through it.
+   */
+  meet(spot: Spot, yaw: number, at: number, how: { s: number; inMs: number }, outMs: number, facing: Spot | V3, slowest = 0) {
+    const d = dist(this.at, spot);
+    const time = at - this.t;
+    let s = Math.min(how.s, 0.6 * time);
+    let inMs: number = Math.max(how.inMs, outMs);
+    const run = () => d - ((inMs + outMs) / 2) * s;
+    // no time: a shorter gather, and faster into it
+    for (let i = 0; i < 20 && run() / (time - s) > TOP_MS - 1.6; i++) {
+      s = Math.max(Math.min(GATHER.leastS, s), s - 0.015);
+      inMs = Math.min(GATHER.mostMs, inMs + 0.3);
+    }
+    // hit right at him: small steps in on it, rather than none
+    if (run() < 0.4 && slowest === 0) inMs = Math.max(outMs, 0.9);
+    if (run() < (slowest === 0 ? 0.25 : 0.4)) {
+      const idle = slowest > 0 ? 'watch' : 'ready';
+      // a step or two is all it takes: no run, he walks into it
+      const slide = Math.min(time, Math.max(how.s, d / 1.2));
+      if (time - slide > 0.05) this.stay(idle, facing, at - slide);
+      return this.add('field', at, spot, yaw, Math.min(outMs, d / slide), Math.max(0, (2 * d) / slide - Math.min(outMs, d / slide)));
+    }
+    const spare = slowest > 0 ? time - s - Math.max(run() / slowest, burstS(run())) : 0;
+    if (spare > 0.05) this.stay('watch', facing, this.t + spare);
+    // never faster into the gather than he ran
+    inMs = Math.max(outMs, Math.min(inMs, (1.15 * run()) / (at - s - this.t)));
+    const from = toward(spot, this.at, ((inMs + outMs) / 2) * s);
+    this.add('run', at - s, from, yawTo(this.at, from), inMs);
+    return this.add('field', at, spot, yaw, outMs, inMs);
+  }
+  /** Comes to rest out of a gather, over `s` seconds. */
+  ease(ms: number, s: number) {
+    return this.add('field', this.t + s, [this.at[0] + this.dir[0] * ms * s * 0.5, this.at[1] + this.dir[1] * ms * s * 0.5], this.yaw, 0, ms);
+  }
   /** Moves while he does something else than run. */
   step(phase: FieldingPhase, to: Spot, facing: Spot | V3, until: number) {
     return this.add(phase, until, to, yawTo(this.at, facing));
@@ -259,12 +361,19 @@ class Track {
 
 /** Moment a fly comes down to the glove: overhead, or in front of the body for a line drive. */
 function catchMoment(ball: BattedBall): number {
+  // met on the line, before it is down
+  if (battedAt(ball, ball.hangS)[2] > 0.25) return ball.hangS;
   const z = ball.apexM > 4 ? FLY_Z : Math.min(0.9, ball.apexM * 0.8);
   let t = ball.hangS;
   while (t > 0 && battedAt(ball, t)[2] < z) t -= 1 / 120;
   return Math.max(0, t);
 }
 
+/** Seconds off the bat an outfielder needs to have a ball `d` metres from his place in his glove. */
+const outfieldNeedS = (d: number) => {
+  const run = Math.max(0, d - FIELD_AHEAD_M - 0.6);
+  return REACT_AIR + GATHER.ground.s + Math.max(burstS(run), run / SPRINT + 0.35);
+};
 /** The outfielder who gets to a hit first, and when: after its first bounce, once it is low enough to pick up. */
 function cutOff(ball: BattedBall, double: boolean): { id: FielderId; t: number } {
   const n = ball.path.length - 1;
@@ -275,14 +384,49 @@ function cutOff(ball: BattedBall, double: boolean): { id: FielderId; t: number }
     const p = ball.path[i];
     if (p[2] > 1.1) continue;
     const id = nearest(OUTFIELDERS, p);
-    if (dist(FIELDER_HOME[id], p) <= SPRINT * (i * step - REACT_AIR)) return { id, t: i * step };
+    if (outfieldNeedS(dist(FIELDER_HOME[id], p)) <= i * step) return { id, t: i * step };
   }
   // it dies on the grass before anybody is there: it waits for the nearest one
   const id = nearest(OUTFIELDERS, ball.path[n]);
-  return { id, t: Math.max(ball.durationS, REACT_AIR + dist(FIELDER_HOME[id], ball.path[n]) / SPRINT) };
+  return { id, t: Math.max(ball.durationS, outfieldNeedS(dist(FIELDER_HOME[id], ball.path[n]))) };
 }
 
-const NEVER: V3 = [0, 0, 0];
+/** How he faces to field a ball he runs at from `home`: square to the plate, but still turned the way he came. */
+function facingFor(home: Spot, p: V3, turnedBy = TURNED): number {
+  const square = yawTo(p, BASES.home);
+  const came = yawTo(home, p);
+  return square + turnedBy * clamp(Math.atan2(Math.sin(came - square), Math.cos(came - square)), -1.5, 1.5);
+}
+/** Where he stands to have a ball on the ground out in front of him, a touch to his glove side. */
+const behind = (p: V3, yaw: number, ahead = FIELD_AHEAD_M): Spot => [
+  p[0] - ahead * Math.sin(yaw) + 0.05 * Math.cos(yaw), p[1] - ahead * Math.cos(yaw) - 0.05 * Math.sin(yaw),
+];
+
+/** Metres an infielder has covered `t` seconds off the bat, going flat out from the start and gathering himself by then. */
+function infieldReachM(t: number): number {
+  const { reactS, rampS, topMs, gatherS } = INFIELD_RUN;
+  const s = t - reactS - gatherS;
+  return s <= 0 ? 0 : Math.min(4 * s * s, Math.max(0, s - rampS) * topMs) + 0.4;
+}
+/** Where each infielder comes nearest to getting to a ball that goes by all of them, and when: the nearest one first. */
+function pursuit(ball: BattedBall): { id: FielderId; t: number; at: V3; late: number }[] {
+  const step = ball.durationS / (ball.path.length - 1);
+  return INFIELDERS.map((id) => {
+    let best = { id, t: 0, at: NEVER, late: Infinity };
+    for (let i = Math.ceil(0.7 / step); i < ball.path.length; i++) {
+      const at = ball.path[i];
+      if (Math.hypot(at[0], at[1]) > 45) break;
+      if (at[2] > 2.6) continue;
+      const late = infieldNeedS(dist(FIELDER_HOME[id], at)) - i * step;
+      if (late < best.late) best = { id, t: i * step, at, late };
+    }
+    return best;
+  }).filter((p) => p.late < 2.5).sort((a, b) => a.late - b.late);
+}
+
+/** Seconds a thrown ball is in the air over `d` metres, out of the hand at `v0`. */
+const throwS = (d: number, v0: number) => Math.expm1(THROW_DRAG * d) / (THROW_DRAG * v0);
+
 
 export function planFieldingPlay(contact: Contact, outcome: HitOutcome): FieldingPlay {
   const { ball } = contact;
@@ -295,7 +439,7 @@ export function planFieldingPlay(contact: Contact, outcome: HitOutcome): Fieldin
   const play = {
     outcome, ball, receiver: null as FielderId | null,
     pickupT: Infinity, pickup: NEVER, throwStartT: Infinity, throwEndT: Infinity, throwFrom: NEVER, throwTo: NEVER,
-    landingSpot: null as [number, number] | null, landingT: 0, catches: [] as number[],
+    beaten: null as FieldingPlay['beaten'], landingSpot: null as [number, number] | null, landingT: 0, catches: [] as number[],
   };
   const finish = (fielder: FielderId, durationS: number): FieldingPlay => {
     const legs = {} as Record<FielderId, readonly Leg[]>;
@@ -305,16 +449,23 @@ export function planFieldingPlay(contact: Contact, outcome: HitOutcome): Fieldin
     }
     return { ...play, fielder, legs, durationS: Math.min(PLAY_MAX_S, durationS) };
   };
-  const cover = (id: FielderId, base: Spot, facing: Spot | V3, by = Infinity) => {
+  const cover = (id: FielderId, base: Spot, facing: Spot | V3, by = Infinity, pace: number = COVER) => {
     if (done.has(id)) return;
     done.add(id);
     // on the side of the bag the ball comes from
-    tracks[id].go(toward(base, facing, 0.35), COVER, by).stay('cover', facing);
+    tracks[id].go(toward(base, facing, 0.35), pace, by).stay('cover', facing);
   };
-  const help = (id: FielderId, to: Spot, pace: number, until: number, facing: Spot | V3) => {
+  const help = (id: FielderId, to: Spot, pace: number, until: number, facing: Spot | V3, then: FieldingPhase = 'watch') => {
     if (done.has(id)) return;
     done.add(id);
-    tracks[id].goToward(inPark(to, MAX_R - 2), pace, until).stay('watch', facing);
+    tracks[id].goToward(inPark(to, MAX_R - 2), pace, until).stay(then, facing);
+  };
+  /** The pace a man comes out of a pickup at, into his throw: they are one movement. */
+  const crawl = (zone: 'infield' | 'outfield') => (STEP_IN * HOP_M[zone] * THROW_RELEASE) / TRANSFER[zone];
+  /** A spot `m` metres farther out than a ball, and `right` metres to the right of it as seen from the plate. */
+  const outOf = (p: Spot | V3, m: number, right: number): Spot => {
+    const r = dist(p, BASES.home);
+    return [p[0] + (p[0] * m + p[1] * right) / r, p[1] + (p[1] * m - p[0] * right) / r];
   };
   /** The outfielders without the ball: the nearer one backs up from his own side, the other one drifts over. */
   const backUp = (spot: Spot | V3, until: number) => {
@@ -330,7 +481,7 @@ export function planFieldingPlay(contact: Contact, outcome: HitOutcome): Fieldin
     const tr = tracks[id];
     const start = play.pickupT + TRANSFER[zone];
     // a crow hop toward the target while the ball changes hands, the follow-through after it
-    const hop = toward(tr.at, spot, zone === 'infield' ? 0.5 : 1);
+    const hop = toward(tr.at, spot, HOP_M[zone]);
     tr.step('throw', hop, spot, play.pickupT + TRANSFER[zone] / THROW_RELEASE).stay('watch', spot);
     const leg = tr.legs[tr.legs.length - 2];
     const k = movedOf(leg, THROW_RELEASE);
@@ -338,13 +489,14 @@ export function planFieldingPlay(contact: Contact, outcome: HitOutcome): Fieldin
     const from: V3 = [0, 0, 0];
     beside(at, yawOf(leg, start), 0.25, 0.3, RELEASE_Z, from);
     const stand = toward(spot, from, 0.35);
-    const mitt = toward(stand, from, 0.6);
+    const mitt = toward(stand, from, STRETCH_M);
     play.receiver = receiver;
     play.throwStartT = start;
     play.throwFrom = from;
     play.throwTo = [mitt[0], mitt[1], TAKE_Z];
-    play.throwEndT = start + dist(from, mitt) / THROW_MS[zone];
-    cover(receiver, spot, from, play.throwEndT - 0.1);
+    play.throwEndT = start + throwS(dist(from, mitt), THROW_MS[zone]);
+    // set, and facing the throw, before it is on its way if he can be
+    cover(receiver, spot, from, play.throwEndT - 0.1, SPRINT);
     play.catches.push(play.throwEndT);
   };
 
@@ -352,26 +504,32 @@ export function planFieldingPlay(contact: Contact, outcome: HitOutcome): Fieldin
     const p = battedAt(ball, ball.durationS);
     play.pickupT = ball.durationS;
     play.pickup = [p[0], p[1], Math.max(BALL_RADIUS_M, p[2])];
+    // the one who got to it, of the four
     const id = nearest(INFIELDERS, p);
     done.add(id);
     const tr = tracks[id];
-    // behind the ball, square to it
-    tr.go(toward(p, BASES.home, -0.42), COVER, play.pickupT - 0.1).stay('field', BASES.home, play.pickupT);
+    const face = facingFor(FIELDER_HOME[id], play.pickup);
+    const out = id === '1B' ? 0.6 : crawl('infield');
+    tr.meet(behind(play.pickup, face), face, play.pickupT, GATHER.ground, out, BASES.home);
     cover('3B', BASES.third, p);
     let end: number;
     if (id === '1B') {
       // his own bag is the shortest way
-      tr.stay('field', BASES.first, play.pickupT + 0.22).go(toward(BASES.first, p, 0.2), SPRINT);
+      tr.ease(out, 0.24).go(toward(BASES.first, p, 0.2), SPRINT);
       end = tr.t + 0.45;
       tr.stay('cover', BASES.second);
       play.catches.push(play.pickupT);
       cover('SS', BASES.second, p);
-      help('2B', toward(BASES.first, BASES.second, 7), COVER, end, BASES.first);
+      help('2B', outOf(p, 6, -3), COVER, end, p);
     } else {
       throwTo(id, '1B', BASES.first, 'infield');
       end = play.throwEndT + 0.5;
-      if (id === '3B') help('SS', toward(p, BASES.home, -6), COVER, play.pickupT + 0.4, p);
-      cover(id === '2B' ? 'SS' : '2B', BASES.second, p);
+      // the shortstop comes round behind the third baseman, never into him
+      if (id === '3B') help('SS', outOf(p, 7, 4), SPRINT, play.throwStartT, p);
+      const mate: FielderId = id === '2B' ? 'SS' : '2B';
+      // the ball is fielded at the bag itself: his partner comes round behind it, not into him
+      if (dist(p, BASES.second) < 3.6) help(mate, outOf(p, 4, mate === 'SS' ? -2 : 2), SPRINT, play.throwEndT, p);
+      cover(mate, BASES.second, p);
     }
     // the nearest outfielder comes in behind the ball
     const deep = nearest(OUTFIELDERS, p);
@@ -386,7 +544,22 @@ export function planFieldingPlay(contact: Contact, outcome: HitOutcome): Fieldin
     const spot = inPark(toward(play.pickup, BASES.home, -0.22));
     const id = nearest(FIELDER_IDS, spot);
     done.add(id);
-    tracks[id].go(spot, SPRINT, play.pickupT - 0.06).stay('field', BASES.home, play.pickupT + 1.2);
+    const drift = airborne ? 0.8 : 0.5;
+    // under a high one there is time to get behind it, as far as fills the time best, and to come in through the catch
+    if (airborne) {
+      let best: { back: Spot; leave: number; by: number } | null = null;
+      for (let deep: number = BEHIND.most; deep >= BEHIND.least; deep -= 0.4) {
+        const back = inPark(toward(spot, BASES.home, -deep));
+        const way = dist(FIELDER_HOME[id], back);
+        const by = play.pickupT - BEHIND.s - 0.38 * (deep - BEHIND.least);
+        if (way < 0.4 || Math.max(burstS(way), way / 5.5) + REACT_AIR > by) continue;
+        const leave = Math.max(REACT_AIR, by - Math.max(burstS(way), way / DRIFT_MS));
+        if (!best || leave < best.leave - 0.1) best = { back, leave, by };
+      }
+      if (best) tracks[id].stay('watch', land, best.leave).go(best.back, 0.1, best.by);
+    }
+    tracks[id].meet(spot, yawTo(spot, BASES.home), play.pickupT, airborne ? GATHER.fly : GATHER.ground, drift, BASES.home, DRIFT_MS)
+      .ease(drift, 0.5).stay('field', BASES.home, play.pickupT + 1.2);
     play.catches.push(play.pickupT);
     if (airborne) {
       // where he meets it: a flat one would only come down some steps behind him
@@ -413,33 +586,42 @@ export function planFieldingPlay(contact: Contact, outcome: HitOutcome): Fieldin
       play.landingT = ball.hangS;
     }
     done.add(id);
-    const home = FIELDER_HOME[id];
-    const spot = inPark(toward(play.pickup, home, Math.min(0.4, dist(home, play.pickup))));
-    tracks[id].go(spot, SPRINT, t - 0.04).stay('field', play.pickup, t);
+    const face = facingFor(FIELDER_HOME[id], play.pickup);
+    tracks[id].meet(inPark(behind(play.pickup, face)), face, t, GATHER.ground, crawl('outfield'), land);
 
-    // an infielder goes after a ball that passes him low, and does not get there
-    const hole = nearest(INFIELDERS, battedAt(ball, ball.path.findIndex(([x, y]) => Math.hypot(x, y) >= 38) / 60));
-    const depth = Math.hypot(...FIELDER_HOME[hole]);
-    const i = ball.path.findIndex(([x, y]) => Math.hypot(x, y) >= depth);
-    if (i > 0 && ball.path[i][2] < 2.8) {
-      const passT = i / 60;
-      const past = ball.path[i];
-      const lunge = Math.min(dist(FIELDER_HOME[hole], past) - 1.5, 5 * (passT - react));
-      if (lunge > 0.4) tracks[hole].go(toward(FIELDER_HOME[hole], past, lunge), 5).stay('watch', play.pickup, Math.max(passT, tracks[hole].t) + 0.25);
+    // the infielders go after a ball that gets by them: flat out at its line, down for it as it passes, and beaten by it
+    const [first, second] = pursuit(ball);
+    if (first) {
+      const from = FIELDER_HOME[first.id];
+      const way = Math.min(dist(from, first.at) - BEATEN_M, infieldReachM(first.t));
+      if (way > 0.4) {
+        const to = toward(from, first.at, way);
+        tracks[first.id].meet(to, facingFor(from, first.at, 0.7), first.t, GATHER.ground, 1.6, first.at).ease(1.6, 0.36);
+        // up at the belt or lower he goes down for it; over that it is by him
+        if (dist(to, first.at) < 2.4 && first.at[2] < 1.6) play.beaten = { id: first.id, t: first.t, at: [...first.at] };
+        if (second && second.late < 1.6) {
+          const room = Math.min(dist(FIELDER_HOME[second.id], to) - APART_M, infieldReachM(second.t));
+          if (room > 1) tracks[second.id].goToward(toward(FIELDER_HOME[second.id], second.at, room), SPRINT, second.t);
+        }
+      }
     }
 
     const left = play.pickup[0] < 0;
     const near: FielderId = left ? 'SS' : '2B';
     const far: FielderId = left ? '2B' : 'SS';
     const d = dist(play.pickup, BASES.second);
-    const reach = Math.min(RELAY_M, Math.max(20, THROW_MS.outfield * (THROWN_BY_S - t - TRANSFER.outfield)));
+    const reach = Math.min(RELAY_M, Math.max(20, 36 * (THROWN_BY_S - t - TRANSFER.outfield - 0.1)));
     if (d > reach) {
       throwTo(id, near, toward(play.pickup, BASES.second, Math.min(reach, d * 0.7)), 'outfield');
       cover(far, BASES.second, play.pickup);
     } else {
       throwTo(id, far, BASES.second, 'outfield');
-      // out of the line of the throw, on his own side
-      help(near, toward(FIELDER_HOME[near], play.pickup, 6), COVER, play.throwEndT, play.pickup);
+      // the cutoff man: out into the lane, a step off the line of the throw on his own side, hands up for it
+      const lane = d > 22 ? 0.5 * d : Math.max(5, d - 11);
+      const [bx, by] = toward(play.pickup, BASES.second, lane);
+      const [ux, uy] = [(BASES.second[0] - play.pickup[0]) / d, (BASES.second[1] - play.pickup[1]) / d];
+      const side = Math.sign(uy * (FIELDER_HOME[near][0] - bx) - ux * (FIELDER_HOME[near][1] - by)) || 1;
+      help(near, [bx + side * uy * 2.4, by - side * ux * 2.4], SPRINT, play.throwStartT, play.pickup, 'cover');
     }
     cover('1B', BASES.first, play.pickup);
     cover('3B', BASES.third, play.pickup);
@@ -565,8 +747,8 @@ function place(legs: readonly Leg[], t: number, out: FielderPoseState) {
   out.phase = leg.phase;
   out.runM = leg.d0 + leg.length * moved;
   out.legM = leg.phase === 'run' ? 0 : leg.length;
-  const pace = leg.phase === 'run' ? runPace(p, leg.up, leg.down) : 6 * p * (1 - p);
-  out.speed = leg.t1 === Infinity || leg.length === 0 ? 0 : (leg.length / (leg.t1 - leg.t0)) * pace;
+  out.leftM = leg.phase === 'field' ? leg.length * (1 - moved) : 0;
+  out.speed = leg.t1 === Infinity || leg.length === 0 ? 0 : (leg.length / (leg.t1 - leg.t0)) * paceOf(leg, p);
   // the last leg has no end: its pose settles in half a second
   out.progress = leg.t1 === Infinity ? clamp((t - leg.t0) / 0.5, 0, 1) : p;
 }
@@ -610,6 +792,22 @@ function swing(v: V3, w: V3, k: number) {
 /** When the throwing hand has the ball out of the glove: shares of the same time. */
 const HAND_TAKES = [0.3, 0.46] as const;
 
+/**
+ * A thrown ball between the two hands: drag takes the pace off it over the ground, and gravity less the lift of its
+ * backspin bends it down, so that it leaves the hand a little uphill and drops into the glove.
+ */
+function throwPosAt(play: FieldingPlay, t: number, pos: V3): V3 {
+  const { throwFrom: a, throwTo: b } = play;
+  const T = play.throwEndT - play.throwStartT;
+  const s = t - play.throwStartT;
+  const d = dist(a, b);
+  const gone = d > 1e-6 ? Math.log1p((Math.expm1(THROW_DRAG * d) * s) / T) / (THROW_DRAG * d) : s / T;
+  pos[0] = a[0] + (b[0] - a[0]) * gone;
+  pos[1] = a[1] + (b[1] - a[1]) * gone;
+  pos[2] = a[2] + ((b[2] - a[2]) * s) / T + 0.5 * (GRAVITY_MS2 - THROW_LIFT * (d / T) ** 2) * s * (T - s);
+  return pos;
+}
+
 /** Where the ball is `t` seconds off the bat: in the air, in the glove, in the throw, in the next glove. */
 export function playBallAt(play: FieldingPlay, t: number, out: PlayBall = createPlayBall()): PlayBall {
   const { pos } = out;
@@ -624,11 +822,7 @@ export function playBallAt(play: FieldingPlay, t: number, out: PlayBall = create
     return out;
   }
   if (t >= play.throwStartT && t < play.throwEndT) {
-    // straight over the ground, under gravity between the two hands
-    const T = play.throwEndT - play.throwStartT;
-    const a = t - play.throwStartT;
-    mix(pos, play.throwFrom, play.throwTo, a / T);
-    pos[2] += 0.5 * GRAVITY_MS2 * a * (T - a);
+    throwPosAt(play, t, pos);
     out.inThrow = true;
     return out;
   }
@@ -636,7 +830,7 @@ export function playBallAt(play: FieldingPlay, t: number, out: PlayBall = create
   const received = t >= play.throwEndT && play.receiver !== null;
   place(play.legs[received ? play.receiver! : play.fielder], t, holder);
   beside(holder.pos, holder.yawRad, 0.34, -0.1, CHEST_Z, chest);
-  if (received) return mix(pos, play.throwTo, chest, smooth(t - play.throwEndT, 0.1, 0.55)), out;
+  if (received) return mix(pos, play.throwTo, chest, smooth(t - play.throwEndT, 0.14, 0.8)), out;
   const a = t - play.pickupT;
   if (play.throwStartT === Infinity) return mix(pos, play.pickup, chest, smooth(a, 0.08, 0.5)), out;
   // from the glove to the chest, back past the hip, up behind the ear and out to the release
@@ -666,8 +860,14 @@ export function fielderStateAt(
 ): FielderPoseState {
   place(play.legs[id], t, out);
   out.glove = out.hand = out.lift = 0;
+  out.tookZ = id === play.fielder && play.pickupT < Infinity ? play.pickup[2] : CHEST_Z;
   const first = id === play.fielder && t < play.throwStartT;
   const second = id === play.receiver;
+  if (play.beaten?.id === id && t < play.beaten.t + 0.4) {
+    mix(out.target, play.beaten.at, NEVER, 0);
+    out.glove = smooth(t, play.beaten.t - 0.3, play.beaten.t - 0.02) * (1 - smooth(t, play.beaten.t + 0.08, play.beaten.t + 0.36));
+    return out;
+  }
   if (!first && !second) return out;
   const catchT = first ? play.pickupT : play.throwEndT;
   if (catchT === Infinity) return out;

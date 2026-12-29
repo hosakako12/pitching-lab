@@ -3,13 +3,11 @@ import {
   createFielderState, FIELDER_HOME, FIELDER_IDS, fielderStateAt, stepShare, THROW_RELEASE,
   type FielderPoseState, type FieldingPhase, type FieldingPlay,
 } from '../sim/fielding';
-import { GRAVITY_MS2 } from '../sim/physics';
 import {
   blendJoints, copyJoints, createJoints, FIELD_BUILD, SEG, settleLimbs, solveTwoBone, type PitcherJoints,
 } from './pitcherRig';
 import { ROAD } from './playerTextures';
 import { placeHead, PlayerBody } from './playerVisuals';
-import { Ribbon } from './shaders';
 
 /**
  * The seven fielders behind the pitcher, at their real size in their real places, in the road greys of the pitcher.
@@ -48,6 +46,9 @@ const BACK_STRIDE_MS = 7.5;
 // The pose of one fielder
 // ---------------------------------------------------------------------------------------------------------------------
 
+/** Where the feet are under a man down on a ground ball (m, his own frame): a throw starts from there. */
+const STANCE = { lx: 0.23, lz: 0.33, rx: -0.21, rz: -0.33 } as const;
+
 /** The phases, in the order of their weights. */
 const PHASES: readonly FieldingPhase[] = ['ready', 'run', 'field', 'throw', 'cover', 'watch'];
 /** What a body eases: the weight of every phase, then the rest. Angles in degrees. */
@@ -55,7 +56,7 @@ const C = { amp: 6, speed: 7, accel: 8, bank: 9, look: 10, headYaw: 11, headPitc
 const NC = 14;
 const THROWING = PHASES.indexOf('throw');
 /** Seconds each of them takes to come round (1 - 1/e of the way). */
-const TAU = [0.12, 0.09, 0.1, 0.06, 0.12, 0.2, 0.1, 0.18, 0.2, 0.18, 0.3, 0.09, 0.09, 0.04];
+const TAU = [0.12, 0.09, 0.055, 0.07, 0.12, 0.2, 0.1, 0.18, 0.2, 0.18, 0.3, 0.09, 0.09, 0.04];
 
 /**
  * The layout of a body, all of it numbers so that the poses of two phases blend: the pelvis, the lean, twists and roll
@@ -206,7 +207,7 @@ export class FielderPoser {
       L.fill(0);
       switch (PHASES[i]) {
         case 'ready': this.ready(L, alert); break;
-        case 'run': this.run(L); break;
+        case 'run': this.run(L, low); break;
         case 'field': this.field(L, low, high, st); break;
         case 'throw': this.throw(L, st); break;
         case 'cover': this.cover(L, st); break;
@@ -276,7 +277,8 @@ export class FielderPoser {
 
     // --- whatever changed all at once, the body takes a moment to follow
     if (snap) this.fade = 0;
-    else if (phase !== this.lastPhase || Math.abs(hand - this.lastHand) > 0.25 || Math.abs(glove - this.lastGlove) > 0.25) this.fade = 1;
+    // (not into a pickup and out of it: there the weights of the phases do it, and the glove stays with the ball)
+    else if ((phase !== this.lastPhase && !(glove > 0.3 && (phase === 'field' || phase === 'throw'))) || Math.abs(hand - this.lastHand) > 0.25 || Math.abs(glove - this.lastGlove) > 0.25) this.fade = 1;
     if (this.fade > 0.01) {
       blendJoints(this.prev, j, lerp(1, 1 - Math.exp(-dt / FADE_TAU), this.fade));
       copyJoints(this.prev, j);
@@ -372,7 +374,7 @@ export class FielderPoser {
    * against them, the arms pumping from the shoulder, elbows bent at a right angle and close to the ribs, the opposite
    * arm to the leg. The faster, the longer the stride, the higher the knees and heels and the more he leans into it.
    */
-  private run(o: Float64Array) {
+  private run(o: Float64Array, low: number) {
     const { c } = this;
     const amp = c[C.amp];
     const v = c[C.speed];
@@ -386,8 +388,10 @@ export class FielderPoser {
     const legs = clamp((a.z - b.z) / sd, -1, 1);
     const u = this.stride;
     o[K.py] = 0.94 - 0.03 * amp * sprint - 0.022 * amp * Math.cos(4 * Math.PI * (u - D / 2));
-    o[K.pz] = 0;
-    o[K.lean] = 3 + amp * lerp(6, 18, smooth(v, 2, 7.4));
+    // coming up on a ball on the ground he is already on his way down to it
+    o[K.py] -= 0.2 * low;
+    o[K.pz] = -0.04 * low;
+    o[K.lean] = 3 + amp * lerp(6, 18, smooth(v, 2, 7.4)) + 24 * low;
     o[K.pYaw] = -9 * amp * legs;
     o[K.cYaw] = 7 * amp * legs;
     o[K.roll] = 2.5 * amp * legs;
@@ -417,37 +421,48 @@ export class FielderPoser {
   }
 
   /**
-   * Fielding the ball. A grounder (`low`): down into a wide, staggered squat, the glove foot ahead, the hips dropped and
-   * the knees out, the back flat at no more than about 47 degrees; the glove out in front on the ground and the bare hand
-   * over it to trap the ball, then both funnel it up to the chest. A fly (`high`): square to it, soft in the knees,
-   * the glove up at the eyes and the bare hand beside it for the transfer, and a give as it comes down into the glove.
+   * Fielding the ball. A grounder (`low`): over a staggered base, the glove foot well ahead and its knee bent over the
+   * toes, the back foot up on its toe with the knee dropped behind it, the hips low and the back flat; the glove out in
+   * front of the glove foot, on the ground, and the bare hand over it to trap the ball. His feet are down where he will
+   * have the ball: he rides over them as he gathers himself (`leftM`), and up through it into the throw. A fly (`high`):
+   * square to it, soft in the knees, the glove up at the eyes and the bare hand beside it for the transfer, and a give as
+   * it comes down into the glove.
    */
   private field(o: Float64Array, low: number, high: number, st: FielderPoseState) {
     const absorb = st.glove * bump(reach.y, 1.2, 1.9) * (1 - low);
     const set = 1 - high;
-    o[K.py] = lerp(lerp(0.85, 0.42, low), 0.92, high) - 0.04 * absorb;
-    o[K.pz] = lerp(-0.07, 0.03, low) * set;
-    o[K.px] = clamp(0.3 * reach.x, -0.12, 0.12) * low;
-    o[K.lean] = lerp(lerp(20, 44, low), -4, high) + 5 * absorb;
+    o[K.py] = lerp(lerp(0.85, 0.47, low), 0.92, high) - 0.04 * absorb;
+    o[K.pz] = lerp(-0.07, -0.02, low) * set;
+    o[K.px] = clamp(0.3 * reach.x, -0.14, 0.14) * low;
+    o[K.lean] = lerp(lerp(20, 47, low), -4, high) + 5 * absorb;
     // a ball off to a side: the trunk turns down to it, across for a backhand
-    const side = Math.atan2(reach.x, Math.max(0.05, reach.z)) / RAD;
-    o[K.cYaw] = low * (-10 + 0.55 * clamp(side, -75, 60));
-    o[K.pYaw] = low * 0.25 * clamp(side, -75, 60);
-    o[K.roll] = -14 * low;
+    const side = clamp(Math.atan2(reach.x, Math.max(0.05, reach.z)) / RAD, -75, 60);
+    o[K.cYaw] = low * (-14 + 0.55 * side);
+    o[K.pYaw] = low * (-10 + 0.25 * side);
+    o[K.roll] = -12 * low;
+    // the glove foot steps in over the first of it, the back foot stays under him
+    const left = Math.min(st.leftM, 0.5) * (st.phase === 'field' ? 1 : 0);
+    const down = smooth(st.progress, 0.1, 0.65);
     FielderPoser.feet(o,
-      lerp(lerp(0.27, 0.37, low), 0.19, high), lerp(lerp(0.08, 0.2, low), 0.03, high),
-      lerp(lerp(-0.27, -0.35, low), -0.19, high), lerp(lerp(-0.03, -0.17, low), -0.04, high), 4 * set, lerp(14, 22, low) * set + 6 * high);
+      lerp(lerp(0.24, STANCE.lx, low), 0.17, high), lerp(lerp(0.08, STANCE.lz, low), 0.1, high) + left * down,
+      lerp(lerp(-0.24, STANCE.rx, low), -0.17, high), lerp(lerp(-0.03, STANCE.rz, low), -0.1, high) + left * 0.6, 0, 8);
+    if (left > 0) o[K.ly] += 0.07 * Math.sin(Math.PI * down) * smooth(left, 0, 0.12);
+    // up on the toe of the back foot
+    o[K.rp] = 34 * low;
+    o[K.ry] = ANKLE_H + BALL_OF_FOOT * Math.sin(o[K.rp] * RAD);
+    o[K.lw] = 10;
+    o[K.rw] = lerp(-10, -34, low);
     o[K.hlx] = 0.2;
     o[K.hly] = o[K.py] + 0.02;
     o[K.hlz] = 0.45;
     // the bare hand: by the glove at the chest, over it on the ground, beside it overhead
-    reach2.set(-0.12, 0.02, -0.04).lerp(tmp.set(-0.05, 0.1, -0.04), low).lerp(tmp.set(-0.15, -0.04, -0.02), high).add(reach);
+    reach2.set(-0.12, 0.02, -0.04).lerp(tmp.set(-0.05, 0.13, -0.03), low).lerp(tmp.set(-0.15, -0.04, -0.02), high).add(reach);
     off.set(-0.08, o[K.py] + 0.02, 0.4).lerp(reach2, 0.9 * st.glove);
     o[K.hrx] = off.x;
     o[K.hry] = off.y;
     o[K.hrz] = off.z;
-    FielderPoser.poles(o, 0.6, lerp(-0.5, -0.2, low), -0.35, lerp(-0.6, -0.8, high), lerp(lerp(-0.5, -0.2, low), 0.25, high), lerp(-0.3, 0.3, high));
-    o[K.knee] = lerp(0.35, 1.05, low);
+    FielderPoser.poles(o, 0.6, lerp(-0.5, -0.1, low), -0.35, lerp(-0.6, -0.8, high), lerp(lerp(-0.5, 0, low), 0.25, high), lerp(-0.3, 0.3, high));
+    o[K.knee] = lerp(0.3, 0.34, low);
   }
 
   /**
@@ -465,32 +480,35 @@ export class FielderPoser {
     const by = (q: number) => H * stepShare(q);
     const went = by(p);
     const hop = bump(p, 0.1, 0.3);
-    o[K.py] = 0.9 + 0.035 * hop - 0.07 * smooth(p, 0.26, 0.38) + 0.04 * smooth(p, 0.62, 1);
+    // he comes up out of his crouch through the gather, not at once: as deep as he had to go for the ball
+    const crouch = 1 - smooth(st.tookZ, 0.35, 1.05);
+    const rise = 1 - smooth(p, 0.01, 0.25);
+    o[K.py] = 0.9 - 0.38 * rise * crouch + 0.035 * hop - 0.07 * smooth(p, 0.26, 0.38) + 0.04 * smooth(p, 0.62, 1);
     o[K.pz] = 0.06 * smooth(p, 0.3, 0.5);
-    o[K.lean] = 8 - 6 * smooth(p, 0.1, 0.3) + 18 * smooth(p, 0.33, 0.47) + 16 * smooth(p, 0.45, 0.7) - 12 * smooth(p, 0.82, 1);
+    o[K.lean] = 8 + 34 * rise * crouch - 6 * smooth(p, 0.1, 0.3) + 18 * smooth(p, 0.33, 0.47) + 16 * smooth(p, 0.45, 0.7) - 12 * smooth(p, 0.82, 1);
     o[K.cYaw] = -62 * smooth(p, 0.04, 0.28) + 97 * smooth(p, 0.33, 0.53) - 12 * smooth(p, 0.72, 1);
     o[K.pYaw] = -36 * smooth(p, 0.04, 0.25) + 56 * smooth(p, 0.27, 0.42) - 6 * smooth(p, 0.72, 1);
     o[K.roll] = 8 * smooth(p, 0.1, 0.3) - 20 * smooth(p, 0.33, 0.5) + 12 * smooth(p, 0.6, 1);
 
     // the front foot: planted, then up and out at the target, planted again
     const stride = smooth(p, 0.12, 0.3);
-    o[K.lx] = lerp(0.12, 0.05, stride);
-    o[K.lz] = p < 0.12 ? 0.08 - went : p < 0.3 ? lerp(0.08 - by(0.12), 0.55, stride) : 0.55 - (went - by(0.3));
+    o[K.lx] = lerp(STANCE.lx, 0.05, stride);
+    o[K.lz] = p < 0.12 ? STANCE.lz - went : p < 0.3 ? lerp(STANCE.lz - by(0.12), 0.55, stride) : 0.55 - (went - by(0.3));
     o[K.ly] = ANKLE_H + 0.1 * Math.sin(Math.PI * stride);
     o[K.lp] = 10 * Math.sin(Math.PI * stride);
     o[K.lw] = lerp(14, 8, stride);
     // the back foot: hops in behind, turned across the line, pivots on its toe as the hips open, comes off it and round
-    const hopIn = smooth(p, 0.14, 0.26);
+    const hopIn = smooth(p, 0.1, 0.24);
     const after = smooth(p, 0.47, 0.92);
     const landAt = 0.55 - (by(0.92) - by(0.3)) - 0.05;
     const pivot = 25 * smooth(p, 0.36, 0.47);
-    o[K.rx] = lerp(-0.14, -0.2, after);
+    o[K.rx] = lerp(lerp(STANCE.rx, -0.14, hopIn), -0.2, after);
     if (p < 0.47) {
-      o[K.rz] = p < 0.14 ? -0.06 - went : p < 0.26 ? lerp(-0.06 - by(0.14), -0.18, hopIn) : -0.18 - (went - by(0.26));
+      o[K.rz] = p < 0.1 ? STANCE.rz - went : p < 0.24 ? lerp(STANCE.rz - by(0.1), -0.18, hopIn) : -0.18 - (went - by(0.24));
       o[K.ry] = ANKLE_H + 0.07 * Math.sin(Math.PI * hopIn) + BALL_OF_FOOT * Math.sin(pivot * RAD);
       o[K.rp] = pivot;
     } else {
-      const from = -0.18 - (by(0.47) - by(0.26));
+      const from = -0.18 - (by(0.47) - by(0.24));
       o[K.rz] = p < 0.92 ? lerp(from, landAt, after) : landAt - (went - by(0.92));
       const trail = lerp(pivot, 0, smooth(p, 0.75, 0.95)) + 25 * bump(p, 0.47, 0.8);
       o[K.ry] = ANKLE_H + 0.2 * bump(p, 0.5, 0.92) + BALL_OF_FOOT * Math.sin(Math.max(0, trail) * RAD) * (1 - smooth(p, 0.85, 0.95));
@@ -502,7 +520,7 @@ export class FielderPoser {
     // then down across the body
     if (p < THROW_RELEASE) {
       // the same swing as the ball's, for as long as the hand is not on it yet
-      off.set(-0.04, 1.14, 0.32).lerp(tmp.set(-0.3, 0.88, 0.04), smooth(p, 0.18, 0.25)).lerp(tmp.set(-0.42, 1.1, -0.42), smooth(p, 0.23, 0.31))
+      off.set(-0.04, 1.14, 0.32).lerp(tmp.set(-0.05, 0.1, -0.03).add(reach), 0.95 * st.glove).lerp(tmp.set(-0.3, 0.88, 0.04), smooth(p, 0.18, 0.25)).lerp(tmp.set(-0.42, 1.1, -0.42), smooth(p, 0.23, 0.31))
         .lerp(tmp.set(-0.34, 1.72, -0.4), smooth(p, 0.29, 0.39)).lerp(tmp.set(-0.3, 1.85, 0.25), smooth(p, 0.38, THROW_RELEASE));
     } else {
       // out long ahead of the shoulder, then down across to the outside of the left thigh, from where the ball left: the
@@ -562,13 +580,13 @@ export class FielderPoser {
     o[K.rp] = 18 * s;
     o[K.ry] = ANKLE_H + BALL_OF_FOOT * Math.sin(o[K.rp] * RAD);
     o[K.hlx] = 0.12;
-    o[K.hly] = 1.28;
-    o[K.hlz] = 0.42;
-    o[K.hrx] = lerp(-0.13, -0.32, s);
-    o[K.hry] = lerp(1.18, 0.98, s);
+    o[K.hly] = 1.13;
+    o[K.hlz] = 0.43;
+    o[K.hrx] = lerp(-0.08, -0.32, s);
+    o[K.hry] = lerp(1.05, 0.98, s);
     o[K.hrz] = lerp(0.38, -0.12, s);
-    FielderPoser.poles(o, 0.7, -0.4, -0.2, -0.6, -0.45, -0.3);
-    o[K.knee] = lerp(0.35, 0.5, s);
+    FielderPoser.poles(o, 0.4, -0.8, -0.2, -0.4, -0.8, -0.3);
+    o[K.knee] = lerp(0.3, 0.4, s);
   }
 
   /** Nothing to do but watch: up, easy in the knees, the hands loose, the shoulders turning after the eyes. */
@@ -614,9 +632,6 @@ const FIELDER_SHEET = 512;
 const Y= new THREE.Vector3(0, 1, 0);
 const SHADOW_Y = 0.02;
 
-/** Points along the streak of a throw, and how long it stays once the ball has arrived (s of the play). */
-const STREAK_N = 24;
-const STREAK_S = 0.6;
 /** The ring where a fly comes down: its radius when the ball is hit, and when it lands (m); its rim (m). */
 const RING = { from: 5, to: 1.5, rim: 1 } as const;
 
@@ -642,7 +657,6 @@ export class FieldersRig {
   readonly states: readonly FielderPoseState[] = FIELDER_IDS.map(() => createFielderState());
   readonly posers: readonly FielderPoser[] = FIELDER_IDS.map(() => new FielderPoser());
   readonly ring = new THREE.Group();
-  readonly streak = new Ribbon(STREAK_N, '#ffffff', 0.03);
   private readonly body = new PlayerBody({
     team: ROAD, build: FIELD_BUILD, hands: 'glove', count: FIELDER_IDS.length, detail: FIELDER_DETAIL, sheet: FIELDER_SHEET, roster: true,
   });
@@ -706,9 +720,7 @@ export class FieldersRig {
     this.ring.children.forEach((m) => (m.renderOrder = -4));
     this.ring.visible = false;
 
-    this.streak.mesh.visible = false;
-    this.streak.mesh.material.uniforms.uFlat.value = 0.55;
-    this.root.add(this.ring, this.streak.mesh);
+    this.root.add(this.ring);
 
     FIELDER_IDS.forEach((id, i) => {
       const st = this.states[i];
@@ -722,8 +734,9 @@ export class FieldersRig {
   update(f: FieldersFrame) {
     const { play, t } = f;
     if (play !== this.last) {
-      if (play) this.lay(play);
-      else {
+      if (play) {
+        if (play.landingSpot) this.ring.position.set(play.landingSpot[0], 0.04, -play.landingSpot[1]);
+      } else {
         // he is back in time for the next pitch, however far he ran
         FIELDER_IDS.forEach((id, i) => {
           const { pos } = this.states[i];
@@ -756,25 +769,6 @@ export class FieldersRig {
       this.ringMat.uniforms.uA.value = 0.9 * ring;
       this.ringMat.uniforms.uK.value = smooth(k, 0.35, 0.95);
     }
-
-    const thrown = !!play && t >= play.throwStartT && t < play.throwEndT + STREAK_S;
-    this.streak.mesh.visible = thrown;
-    if (play && thrown) {
-      const u = this.streak.mesh.material.uniforms;
-      u.uHead.value = Math.min(1, (t - play.throwStartT) / (play.throwEndT - play.throwStartT));
-      u.uA.value = 2.1 * (1 - smooth(t, play.throwEndT, play.throwEndT + STREAK_S));
-      u.uPx.value = 1.7 * f.px;
-    }
-  }
-
-  /** What stays put for the whole play: the ring's place and the line of the throw. */
-  private lay(play: FieldingPlay) {
-    if (play.landingSpot) this.ring.position.set(play.landingSpot[0], 0.04, -play.landingSpot[1]);
-    if (play.throwStartT === Infinity) return;
-    const { throwFrom: a, throwTo: b } = play;
-    const T = play.throwEndT - play.throwStartT;
-    this.streak.update((_, k, out) =>
-      out.set(lerp(a[0], b[0], k), lerp(a[2], b[2], k) + 0.5 * GRAVITY_MS2 * T * T * k * (1 - k), -lerp(a[1], b[1], k)));
   }
 
   /**
@@ -803,7 +797,7 @@ export class FieldersRig {
     // the feet do not have to keep up when he is far away
     st.runM += Math.min(Math.hypot(st.pos[0] - was0, st.pos[1] - was1), BACK_STRIDE_MS * dt);
     st.progress = 1;
-    st.glove = st.hand = st.lift = st.legM = 0;
+    st.glove = st.hand = st.lift = st.legM = st.leftM = 0;
     const plate = Math.atan2(-home[0], -home[1]);
     const travel = Math.atan2(home[0] - fx, home[1] - fy);
     const yaw = D > 2.5 ? travel + wrap(plate - travel) * smooth(u, 0.72, 1) : plate;
@@ -826,7 +820,6 @@ export class FieldersRig {
     this.shadows.dispose();
     for (const g of this.geometries) g.dispose();
     for (const m of this.materials) m.dispose();
-    this.streak.dispose();
   }
 }
 

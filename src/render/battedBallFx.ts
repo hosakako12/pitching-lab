@@ -7,7 +7,7 @@ import { BALL_RADIUS_M, Y_PLATE } from '../sim/physics';
  * ProSpi A-level batted-ball visual effects:
  *  - Tiered dual-layer HDR comet trail (incandescent inner core + aerodynamic outer aura)
  *  - Contact impact flash, expanding shockwave ring, and directional spark streaks
- *  - Height-reactive ground shadow projected directly beneath the batted ball
+ *  - Height-reactive ground shadow projected directly beneath the ball, batted or thrown
  *  - Ground bounce dust / turf puffs (plus wall-crossing celebration glint on home runs)
  *  - Screen-adaptive ball visibility halo and physically consistent batted-ball spin
  *
@@ -206,11 +206,32 @@ export function battedSpin(contact: Contact, outAxis: THREE.Vector3): number {
   return (rpm * 2 * Math.PI) / 60;
 }
 
+/** Backspin of a thrown ball (rad/s): 1800 rpm. */
+export const THROW_SPIN = (1800 * 2 * Math.PI) / 60;
+/**
+ * Spin axis of a throw (scene frame): level, square across the way it flies, turning the top of the ball back at the
+ * man who threw it. Returns its spin (rad/s), 0 without a throw.
+ */
+export function throwSpin(play: Pick<FieldingPlay, 'throwFrom' | 'throwTo' | 'throwStartT'>, outAxis: THREE.Vector3): number {
+  const { throwFrom: a, throwTo: b, throwStartT } = play;
+  const dx = b[0] - a[0];
+  const dy = b[1] - a[1];
+  const d = Math.hypot(dx, dy);
+  if (throwStartT === Infinity || d < 1e-6) return 0;
+  // forward x up, forward being (dx, 0, -dy) in the scene
+  outAxis.set(dy / d, 0, dx / d);
+  return THROW_SPIN;
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // GPU primitives
 // ---------------------------------------------------------------------------------------------------------------------
 
 const TRAIL_N = 120;
+/** Seconds of the play for the trail to go once the ball is in a glove. */
+const TRAIL_GONE_S = 0.2;
+/** Least radius of the shadow under a thrown ball (CSS px). */
+const THROW_SHADOW_PX = 7;
 
 /**
  * Camera-facing HDR comet ribbon: keeps a crisp faint Statcast arc along the full path while glowing brightly
@@ -652,7 +673,8 @@ export class BattedBallFx {
 
     // --- 1. Dual-layer HDR comet ribbon
     const head = Math.min(1, t / this.spanS);
-    const afterPickup = play.pickupT < Infinity ? 1 - 0.78 * THREE.MathUtils.smoothstep(t, play.pickupT, play.pickupT + 0.65) : 1;
+    // the ball is in a glove: its path has nothing more to tell, least of all under the throw
+    const afterPickup = play.pickupT < Infinity ? 1 - THREE.MathUtils.smoothstep(t, play.pickupT, play.pickupT + TRAIL_GONE_S) : 1;
     const fadeOut = play.outcome === 'foul' ? 1 - 0.55 * THREE.MathUtils.smoothstep(t, 2.2, 4.2) : 1;
     const trailGain = afterPickup * fadeOut;
 
@@ -687,17 +709,19 @@ export class BattedBallFx {
       this.haloMat.uniforms.uA.value = st.haloIntensity * late;
     }
 
-    // --- 3. Ground shadow directly underneath the batted ball
+    // --- 3. Ground shadow directly underneath the ball, off the bat and in a throw
     const rField = Math.hypot(ballPos.x, ballPos.z);
-    const showShadow = !caught && !inThrow && (!play.ball.overWall || rField < PARK.wallR) && ballPos.y >= 0;
+    const showShadow = !caught && (!play.ball.overWall || rField < PARK.wallR) && ballPos.y >= 0;
     this.shadow.visible = showShadow;
     if (showShadow) {
       const h = Math.max(0, ballPos.y);
       this.shadow.position.set(ballPos.x, 0.025, ballPos.z);
       // tight dark shadow near grass, wider & softer high up
-      const rad = 0.3 + Math.min(2.3, h * 0.075);
+      // (under a throw, which skims the infield, dark and never so small as to be lost from behind the plate)
+      const far = inThrow ? THROW_SHADOW_PX * px * camera.position.distanceTo(this.shadow.position) : 0;
+      const rad = Math.max(0.3 + Math.min(2.3, h * 0.075), far);
       this.shadow.scale.setScalar(rad);
-      const alpha = THREE.MathUtils.lerp(0.68, 0.24, THREE.MathUtils.clamp(h / 24, 0, 1));
+      const alpha = inThrow ? 0.9 : THREE.MathUtils.lerp(0.68, 0.24, THREE.MathUtils.clamp(h / 24, 0, 1));
       this.shadow.material.uniforms.uA.value = alpha;
     }
 
