@@ -1,16 +1,36 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Menu, ScatterChart, SlidersHorizontal, X } from 'lucide-react';
+import { Home, Menu, ScatterChart, SlidersHorizontal, X } from 'lucide-react';
 import { uiTick } from '../audio/uiTick';
 import { SWING_STYLES } from '../sim/batting';
 import type { CompareMode } from '../sim/pitchModel';
 import { selectAtBatLive, usePitchStore, type BattingPitchMode } from '../store/usePitchStore';
-import { useAppMode, type AppMode } from './appMode';
+import { goToMode, useAppMode, type AppMode } from './appMode';
 import { stopDisabled } from './disabledGuard';
 import { PitchStrip, TunePanel } from './PitchDeck';
 
 const MODES: Array<[AppMode, string]> = [['release', '手元'], ['flight', '弾道'], ['pitch', '投げる'], ['bat', '打つ']];
 const PITCH_MODES: Array<[BattingPitchMode, string]> = [['fixed', '球種固定'], ['random', 'ランダム']];
 const AIM_MODES: Array<[CompareMode, string]> = [['aim_zone', 'コース狙い'], ['same_launch', '同じ投げ出し']];
+
+/**
+ * ⌂ ホーム over the ballpark: one tap returns straight to the lab home (手元). Like ☰, a thumb steering the meet cursor
+ * during live pitch flight goes through it.
+ */
+export const HomeButton: React.FC = () => {
+  const steering = usePitchStore(selectAtBatLive);
+  return (
+    <button
+      type="button" className="home-btn" aria-label="ホーム" aria-disabled={steering}
+      onClick={() => {
+        uiTick('menu');
+        goToMode('release');
+      }}
+    >
+      <Home size={16} strokeWidth={1.8} aria-hidden="true" />
+      <span>ホーム</span>
+    </button>
+  );
+};
 
 /**
  * ☰ メニュー over the ballpark. A thumb steering the meet cursor goes through it: it never opens the menu, nor calls a
@@ -215,6 +235,14 @@ const Drawer: React.FC = () => {
         <section className="menu-group" aria-label="その他">
           <h3>その他</h3>
           <div className="menu-links">
+            <button
+              type="button" className="menu-link" onClick={() => {
+                close();
+                go('release');
+              }}
+            >
+              <Home size={17} strokeWidth={1.6} aria-hidden="true" />ホーム画面に戻る
+            </button>
             <button type="button" className="menu-link" onClick={() => openSheet('map')}>
               <ScatterChart size={17} strokeWidth={1.6} aria-hidden="true" />変化量マップ
             </button>

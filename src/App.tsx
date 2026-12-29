@@ -6,7 +6,7 @@ import { RandomPitchTitle } from './components/BattingPanels';
 import { BullpenLog, RecipeDeltaStrip } from './components/BullpenPanels';
 import { OWN_SPACE_AT_BAT, stopDisabled } from './components/disabledGuard';
 import { signed } from './components/format';
-import { GameMenu, MenuButton } from './components/GameMenu';
+import { GameMenu, HomeButton, MenuButton } from './components/GameMenu';
 import { MovementPlotModal } from './components/MovementPlotModal';
 import { BatDock, PitchDock } from './components/PenDock';
 import { PitchStrip, TunePanel } from './components/PitchDeck';
@@ -113,7 +113,12 @@ export default function App() {
           <header className="top">
             <div className="title">{title}</div>
             <nav>
-              {bullpen ? <MenuButton /> : (
+              {bullpen ? (
+                <>
+                  <HomeButton />
+                  <MenuButton />
+                </>
+              ) : (
                 <>
                   <button type="button" className="icon" onClick={() => s.setShowMovementMap(true)} aria-label="変化量">
                     <ScatterChart size={19} strokeWidth={1.5} />

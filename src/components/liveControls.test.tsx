@@ -51,11 +51,13 @@ describe('four modes, one tap away', () => {
     expect(page(patch)).toContain('class="deck"');
   });
 
-  it.each([[PITCH, '投げる'], [BAT, '打つ']] as const)('the ballpark has them in ☰ メニュー: %j -> %s', (patch, active) => {
+  it.each([[PITCH, '投げる'], [BAT, '打つ']] as const)('the ballpark shows ⌂ ホーム and ☰ メニュー, with all four modes in ☰: %j -> %s', (patch, active) => {
     const closed = buttons(patch);
+    expect(closed.has('ホーム')).toBe(true);
     expect(closed.has('メニュー')).toBe(true);
     for (const label of MODE_LABELS) expect(closed.has(label)).toBe(false);
     const open = buttons({ ...patch, menuOpen: true });
+    expect(open.has('ホーム画面に戻る')).toBe(true);
     const pressed = MODE_LABELS.filter((label) => {
       expect(open.has(label)).toBe(true);
       return open.get(label)!.pressed;
@@ -94,13 +96,13 @@ describe('fullscreen ballpark', () => {
     expect(seen.has(`${recipe.nameJa}（変更あり）`)).toBe(true);
   });
 
-  it('打つ: nothing but the ballpark, ☰ and the swing badge: no pitch strip, no tabs', () => {
+  it('打つ: nothing but the ballpark, ⌂ ホーム, ☰ and the swing badge: no pitch strip, no tabs', () => {
     const html = page({ ...BAT, bullpenPhase: 'aim' });
     const seen = buttons({ ...BAT, bullpenPhase: 'aim' });
     expect(seen.has(FIRST_PITCH)).toBe(false);
     expect(seen.has('投球')).toBe(false);
     expect(tabs(html)).toEqual([]);
-    expect([...seen.keys()].sort()).toEqual(['メニュー', '打ち方: 強振']);
+    expect([...seen.keys()].sort()).toEqual(['ホーム', 'メニュー', '打ち方: 強振']);
   });
 
   it('打つ: 次の球 only shows when 自動投球 is off', () => {
@@ -190,7 +192,7 @@ describe('☰ メニュー', () => {
 });
 
 describe('a thumb steering the meet cursor', () => {
-  const OVER_THE_VIEW = ['メニュー', '打ち方: 強振'];
+  const OVER_THE_VIEW = ['ホーム', 'メニュー', '打ち方: 強振'];
 
   it.each(['delivery', 'flight'] as const)('goes through everything over the ballpark while a pitch is live: %s', (bullpenPhase) => {
     const seen = buttons({ ...BAT, bullpenPhase });
@@ -198,13 +200,14 @@ describe('a thumb steering the meet cursor', () => {
     expect(page({ ...BAT, bullpenPhase })).toContain('class="view steering"');
   });
 
-  it.each(['aim', 'result'] as const)('finds them working again between two pitches: %s', (bullpenPhase) => {
+  it.each(['aim', 'play', 'result'] as const)('finds them working again between two pitches and after contact: %s', (bullpenPhase) => {
     const seen = buttons({ ...BAT, bullpenPhase });
     for (const label of OVER_THE_VIEW) expect([label, seen.get(label)?.disabled]).toEqual([label, false]);
   });
 
   it('is no concern on the mound, where nothing is steered', () => {
     const seen = buttons({ ...PITCH, bullpenPhase: 'flight' });
+    expect(seen.get('ホーム')?.disabled).toBe(false);
     expect(seen.get('メニュー')?.disabled).toBe(false);
     // only the throw waits for the ball
     expect(seen.get('投球')?.disabled).toBe(true);
@@ -264,8 +267,8 @@ describe('打つ: nothing told at the crack of the bat', () => {
     // ランダム keeps the pitch to itself
     expect(inPlay.html).toContain('球種は打ったあとに表示');
     expect(inPlay.html).not.toContain(live().battingPitch!.result.pitchLabelJa);
-    // and nothing to tap meanwhile but ☰ and the swing badge
-    expect([...buttons(now()).keys()].sort()).toEqual(['メニュー', '打ち方: 強振']);
+    // and nothing to tap meanwhile but ⌂ ホーム, ☰ and the swing badge
+    expect([...buttons(now()).keys()].sort()).toEqual(['ホーム', 'メニュー', '打ち方: 強振']);
 
     // over the fence: now it is told
     vi.advanceTimersByTime(battedRevealMs(swing.result));

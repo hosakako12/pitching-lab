@@ -756,26 +756,26 @@ input[type='range']::-moz-range-thumb { width: 20px; height: 20px; border: 0; bo
 .device.full.at-bat .view::after { height: 170px; }
 
 /* dark glass: white text stays legible over the grass and the dirt */
-.full .top .title, .menu-btn, .pill, .dock .seg, .dock-strip, .tune, .dock .readout {
+.full .top .title, .home-btn, .menu-btn, .pill, .dock .seg, .dock-strip, .tune, .dock .readout {
   background: rgba(10, 12, 14, 0.52);
   -webkit-backdrop-filter: blur(12px) saturate(1.25);
   backdrop-filter: blur(12px) saturate(1.25);
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12), 0 4px 18px rgba(0, 0, 0, 0.22);
 }
 
-/* top HUD: the pitch (or the session) in a compact pill on the left, ☰ メニュー on the right */
+/* top HUD: the pitch (or the session) in a compact pill on the left, ⌂ ホーム and ☰ メニュー on the right */
 .full .top { padding: max(10px, calc(var(--safe-t) + 6px)) max(10px, var(--safe-r)) 0 max(10px, var(--safe-l)); align-items: flex-start; gap: 10px; }
-.full .top .title { min-width: 0; max-width: calc(100% - 118px); padding: 6px 12px 7px; border-radius: 14px; }
+.full .top .title { min-width: 0; max-width: calc(100% - 192px); padding: 6px 12px 7px; border-radius: 14px; }
 .full .top h1 { font-size: 19px; line-height: 1.25; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .full .top p { margin-top: 2px; font-size: 13px; overflow: hidden; text-overflow: ellipsis; }
 .full .top p small { margin-right: 8px; }
-.full .top nav { margin-top: 0; }
-.menu-btn {
+.full .top nav { margin-top: 0; gap: 6px; align-items: center; }
+.home-btn, .menu-btn {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   height: 40px;
-  padding: 0 14px 0 11px;
+  padding: 0 13px 0 10px;
   border-radius: 20px;
   font-size: 13px;
   font-weight: 600;
@@ -943,7 +943,7 @@ input[type='range']::-moz-range-thumb { width: 20px; height: 20px; border: 0; bo
 @keyframes fade-in { from { opacity: 0; } }
 
 @media (hover: hover) {
-  .menu-btn:hover, .pill:hover { background: rgba(30, 33, 36, 0.66); }
+  .home-btn:hover, .menu-btn:hover, .pill:hover { background: rgba(30, 33, 36, 0.66); }
   .pill.on:hover { background: rgba(255, 255, 255, 0.94); }
   .menu-link:hover, .dock-strip button:hover { color: var(--t1); }
 }
@@ -960,9 +960,15 @@ input[type='range']::-moz-range-thumb { width: 20px; height: 20px; border: 0; bo
   .dock .readout dd { font-size: 15px; }
   .dock .course span { font-size: 16px; }
   .dock-strip button { padding-block: 8px; }
-  .pill, .menu-btn { height: 36px; }
+  .pill, .home-btn, .menu-btn { height: 36px; }
   .dock .throw { padding: 10px 22px; }
   .tune { max-height: min(40dvh, 280px); }
+}
+/* compact phones: keep ⌂ ホーム labelled at all times and collapse ☰ to its icon so the pitch title stays wide */
+@media (max-width: 440px) {
+  .menu-btn span { display: none; }
+  .menu-btn { width: 40px; padding: 0; justify-content: center; }
+  .full .top .title { max-width: calc(100% - 134px); }
 }
 @media (max-width: 400px) {
   .tune-toggle span { display: none; }
@@ -973,9 +979,9 @@ input[type='range']::-moz-range-thumb { width: 20px; height: 20px; border: 0; bo
 @media (max-width: 343px) {
   .dock .seg button { padding-inline: 6px; font-size: 11px; }
   .dock .throw { padding-inline: 14px; font-size: 14px; }
-  .menu-btn span { display: none; }
-  .menu-btn { width: 40px; padding: 0; justify-content: center; }
-  .full .top .title { max-width: calc(100% - 54px); }
+  .home-btn { padding: 0 10px 0 8px; font-size: 12px; }
+  .menu-btn { width: 36px; }
+  .full .top .title { max-width: calc(100% - 118px); }
 }
 /* upright phones: the delta strip in the title wraps under the speed instead of widening the pill */
 @media (max-width: 479px) and (orientation: portrait) {
