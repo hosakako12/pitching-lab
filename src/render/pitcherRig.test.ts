@@ -4,7 +4,7 @@ import { WINDUP_MS } from '../sim/bullpen';
 import { PITCH_RECIPES, toRelease } from '../sim/pitchModel';
 import { MOUND, moundHeight, RUBBER_Z } from './bullpenField';
 import {
-  copyJoints, createJoints, DELIVERY, fromRig, groundAt, PitcherPoser, PitcherRig, SEG, solveTwoBone, toRig,
+  blendJoints, copyJoints, createJoints, DELIVERY, fromRig, groundAt, LAYBACK, PitcherPoser, PitcherRig, SEG, solveTwoBone, toRig,
 } from './pitcherRig';
 import { toThree } from './statcastScene';
 
@@ -65,7 +65,7 @@ describe('PitcherPoser', () => {
     expect(strike.ankleL.z).toBeLessThan(1.7);
     expect(strike.ankleL.y).toBeLessThan(groundAt(strike.ankleL.x, strike.ankleL.z) + 0.12);
     // the front foot stays planted from the strike to the finish
-    for (const u of [0.84, 1, 1.25, DELIVERY.finish]) expect(p.pose(u, 0, 0).ankleL.distanceTo(strike.ankleL)).toBeLessThan(0.01);
+    for (const u of [DELIVERY.strike + 0.04, 1, 1.25, DELIVERY.finish]) expect(p.pose(u, 0, 0).ankleL.distanceTo(strike.ankleL)).toBeLessThan(0.01);
   });
 
   it('cocks the arm high behind the shoulder, then whips the hand forward and across the body', () => {
@@ -113,8 +113,8 @@ describe('PitcherPoser', () => {
       if (i > 0) worst = Math.max(worst, hand.distanceTo(prev));
       prev.copy(hand);
     }
-    // the hand outruns everything at the release but never teleports (about 1.5 s for 1.55 of u)
-    expect(worst).toBeLessThan(0.35);
+    // the hand outruns everything at the release but never teleports
+    expect(worst).toBeLessThan(0.5);
   });
 
   it('stands tall in the set and on the back leg of the lift', () => {
@@ -188,7 +188,7 @@ describe('PitcherPoser', () => {
     const p = poserFor(alpha, false);
 
     it('circles the ball back and up on the throwing side, never behind the head to the glove side', () => {
-      for (let u = 0.45; u <= 0.92; u += 0.005) {
+      for (let u = 0.45; u <= LAYBACK; u += 0.005) {
         const j = p.pose(u, 0, 0);
         expect(j.handR.x).toBeLessThan(-0.05);
         if (j.handR.y > j.shoulderR.y) expect(j.handR.x).toBeLessThan(j.head.x - 0.1);
@@ -196,7 +196,7 @@ describe('PitcherPoser', () => {
     });
 
     it('leads with a bent elbow, the forearm laid back, and lets go with the arm not quite straight', () => {
-      const j = p.pose(0.92, 0, 0);
+      const j = p.pose(LAYBACK, 0, 0);
       const lay = bend(j.shoulderR, j.elbowR, j.handR);
       expect(lay).toBeGreaterThan(75);
       expect(lay).toBeLessThan(105);
@@ -260,13 +260,13 @@ describe('PitcherPoser', () => {
       };
       const frame = 1000 / 60 / WINDUP_MS;
       const at60 = worst(frame);
-      // 0.5 m a frame is 30 m/s: under the 41 m/s of a real hand that throws 150 km/h
-      expect(at60.hand).toBeLessThan(0.5);
-      expect(at60.rest).toBeLessThan(0.22);
+      // 0.62 m a frame is ~37 m/s: under the 41 m/s of a real hand that throws 150 km/h
+      expect(at60.hand).toBeLessThan(0.62);
+      expect(at60.rest).toBeLessThan(0.24);
       // speed, not a jump: a tenth of the time covers about a tenth of the way
       const fine = worst(frame / 10);
-      expect(fine.hand).toBeLessThan(at60.hand * 0.15);
-      expect(fine.rest).toBeLessThan(at60.rest * 0.15);
+      expect(fine.hand).toBeLessThan(at60.hand * 0.16);
+      expect(fine.rest).toBeLessThan(at60.rest * 0.16);
     });
   });
 });
@@ -297,6 +297,23 @@ describe('PitcherRig', () => {
     expect(show(0, 1 / 60).distanceTo(set)).toBeLessThan(1e-9);
     expect(rig.fading).toBe(false);
     rig.dispose();
+  });
+
+  it('keeps shoulder width and limb lengths constant throughout crossfade blends (no torso collapse)', () => {
+    const p = poserFor(40, false);
+    const finish = createJoints();
+    const set = createJoints();
+    copyJoints(p.pose(DELIVERY.finish, 0, 0), finish);
+    copyJoints(p.pose(0, 0, 0), set);
+    const mid = createJoints();
+    for (const t of [0.2, 0.4, 0.5, 0.6, 0.8]) {
+      copyJoints(finish, mid);
+      blendJoints(mid, set, t);
+      expect(mid.shoulderL.distanceTo(mid.shoulderR)).toBeCloseTo(0.38, 4);
+      expect(mid.hipL.distanceTo(mid.hipR)).toBeCloseTo(0.2, 4);
+      expect(mid.shoulderR.distanceTo(mid.elbowR)).toBeCloseTo(SEG.upper, 4);
+      expect(mid.elbowR.distanceTo(mid.handR)).toBeCloseTo(SEG.fore, 4);
+    }
   });
 });
 

@@ -44,6 +44,12 @@ export interface BodyJoints {
   pelvisQ: THREE.Quaternion; chestQ: THREE.Quaternion; headQ: THREE.Quaternion; footLQ: THREE.Quaternion; footRQ: THREE.Quaternion;
 }
 
+/** Optional throwing-hand wrist snap (deg, -extension / +flexion) and forearm pronation (deg). */
+export interface WristSnap {
+  flex: number;
+  pronate: number;
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Bones
 // ---------------------------------------------------------------------------------------------------------------------
@@ -149,6 +155,16 @@ const swing = new THREE.Quaternion();
 const qa = new THREE.Quaternion();
 const qb = new THREE.Quaternion();
 const hDown = new THREE.Vector3();
+const wristPos = new THREE.Vector3();
+const wRot = new THREE.Quaternion();
+const wEuler = new THREE.Euler();
+const wFx = new THREE.Vector3();
+const wFy = new THREE.Vector3();
+const wFz = new THREE.Vector3();
+const wLx = new THREE.Vector3();
+const wLy = new THREE.Vector3();
+const wLz = new THREE.Vector3();
+const RAD = Math.PI / 180;
 
 /**
  * The hinge of an elbow, square to the upper arm (`near`, shoulder to elbow) and turned toward the bend of the forearm
@@ -218,8 +234,8 @@ class BoneWriter {
     this.turned(o, qa, at, from, side);
   }
 
-  /** `bat` = the way the bat points, for hands that hold one. */
-  write(row: number, j: BodyJoints, bat: THREE.Vector3 | null) {
+  /** `bat` = the way the bat points, for hands that hold one; `wrist` = optional throwing wrist snap. */
+  write(row: number, j: BodyJoints, bat: THREE.Vector3 | null, wrist: WristSnap | null = null) {
     const base = row * BONES * ROWS * 4;
     const { bind } = this;
     const at = (bone: number) => base + bone * ROWS * 4;
@@ -247,7 +263,23 @@ class BoneWriter {
         bZ.copy(far).addScaledVector(bY, -far.dot(bY)).normalize();
         bX.crossVectors(bY, bZ);
         this.put(at(first + HAND), hand, bind.hand, side);
-      } else this.hung(at(first + HAND), far, hinge, hand, bind.hand, side);
+      } else if (!left && wrist && (wrist.flex || wrist.pronate)) {
+        wFx.copy(bX);
+        wFy.copy(bY);
+        wFz.copy(bZ);
+        wRot.setFromEuler(wEuler.set(wrist.flex * RAD, -wrist.pronate * RAD, 0, 'YXZ'));
+        wLx.set(1, 0, 0).applyQuaternion(wRot);
+        wLy.set(0, 1, 0).applyQuaternion(wRot);
+        wLz.set(0, 0, 1).applyQuaternion(wRot);
+        bX.set(0, 0, 0).addScaledVector(wFx, wLx.x).addScaledVector(wFy, wLx.y).addScaledVector(wFz, wLx.z);
+        bY.set(0, 0, 0).addScaledVector(wFx, wLy.x).addScaledVector(wFy, wLy.y).addScaledVector(wFz, wLy.z);
+        bZ.set(0, 0, 0).addScaledVector(wFx, wLz.x).addScaledVector(wFy, wLz.y).addScaledVector(wFz, wLz.z);
+        wristPos.copy(elbow).addScaledVector(far, WRIST.glove);
+        this.put(at(first + HAND), wristPos, [bind.elbow[0], bind.elbow[1] - WRIST.glove, bind.elbow[2]], side);
+      } else {
+        wristPos.copy(elbow).addScaledVector(far, WRIST.glove);
+        this.put(at(first + HAND), wristPos, [bind.elbow[0], bind.elbow[1] - WRIST.glove, bind.elbow[2]], side);
+      }
       along.addVectors(near, far).normalize();
       this.hung(at(first + ELBOW), along, hinge, elbow, bind.elbow, side);
 
@@ -983,11 +1015,15 @@ function sculptGlove(s: Sculpt, first: number, bind: Bind, n: Sides) {
 /** The bare hand: two fingers over the back of a ball, the thumb in front of it, the others curled beside. */
 function sculptHand(s: Sculpt, side: number, first: number, bind: Bind, n: Sides) {
   const [ex, ey, ez] = bind.elbow;
+  const wristY = ey - WRIST.glove;
   const at = (surface: Surface): Surface => (u, v) => {
     const p = surface(u, v);
     return [side * (ex + p[0]), ey - p[1], ez + p[2]];
   };
-  const skin: Omit<Skin, 'region'> = { rig: [first + FORE, first + FORE, 0], uv: (u, v) => [u, 0.12 + 0.4 * v] };
+  const skin: Omit<Skin, 'region'> = {
+    rig: (p) => [first + FORE, first + HAND, smooth(wristY - p[1], -0.025, 0.025)],
+    uv: (u, v) => [u, 0.12 + 0.4 * v],
+  };
   s.add(n(16, 9), n(12, 7), at(egg([0, 0.302, -0.011], [0.0375, 0.045, 0.0165], 2.4)), { region: GEAR.skin, ...skin });
   s.add(n(12, 8), 3, at((u, v) => [0.027 * Math.sin(TAU * u), 0.255 + 0.035 * v, -0.004 + 0.022 * Math.cos(TAU * u)]), { region: GEAR.skin, ...skin });
   const fingers: ReadonlyArray<readonly [number, readonly V3[]]> = [
@@ -1105,9 +1141,9 @@ export class PlayerBody {
     this.gear = mesh(gear.build(), kit);
   }
 
-  /** Bends player `i` to his joints; `bat` = the way the bat in his hands points (unit). */
-  pose(i: number, j: BodyJoints, bat: THREE.Vector3 | null = null) {
-    this.writer.write(i, j, bat);
+  /** Bends player `i` to his joints; `bat` = the way the bat in his hands points (unit); `wrist` = optional throwing wrist snap. */
+  pose(i: number, j: BodyJoints, bat: THREE.Vector3 | null = null, wrist: WristSnap | null = null) {
+    this.writer.write(i, j, bat, wrist);
     this.boneMap.needsUpdate = true;
   }
 

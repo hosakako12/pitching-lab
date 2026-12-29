@@ -23,19 +23,20 @@ export const PITCHER_HEIGHT = 1.82;
 export const HEAD_TOP = 0.135;
 
 /** Moments of the delivery (u, share of the time from the first move to the release). */
-export const DELIVERY = { lift: 0.34, strike: 0.8, release: 1, finish: 1.55 } as const;
+export const DELIVERY = { lift: 0.36, strike: 0.84, release: 1, finish: 1.7 } as const;
 /** The forearm laid back the farthest, the elbow leading it to the plate (maximum external rotation). */
-const LAYBACK = 0.92;
+export const LAYBACK = 0.94;
 
 const RAD = Math.PI / 180;
 const smooth = THREE.MathUtils.smoothstep;
 const clamp = THREE.MathUtils.clamp;
+const lerp = THREE.MathUtils.lerp;
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Keyframes
 // ---------------------------------------------------------------------------------------------------------------------
 
-const KT = [0, DELIVERY.lift, 0.46, 0.57, 0.68, DELIVERY.strike, LAYBACK, DELIVERY.release, 1.12, 1.25, 1.4, DELIVERY.finish];
+const KT = [0, DELIVERY.lift, 0.49, 0.61, 0.73, DELIVERY.strike, LAYBACK, DELIVERY.release, 1.1, 1.24, 1.46, DELIVERY.finish];
 
 /** Channels of a pose. Angles in degrees; positions in the rig's frame. */
 const C = {
@@ -60,24 +61,37 @@ const KEYS: number[][] = [
   /* pz     */ [0.2, 0.12, 0.24, 0.45, 0.72, 0.98, 1.1, 1.19, 1.3, 1.36, 1.41, 1.44],
   /* pYaw   */ [-90, -102, -98, -90, -70, -38, -8, 8, 18, 22, 14, 4],
   /* pPitch */ [2, -1, 0, 2, 4, 6, 10, 14, 18, 19, 14, 9],
-  /* pRoll  */ [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-  /* cYaw   */ [-88, -102, -100, -95, -88, -72, -24, 14, 32, 40, 24, 5],
-  /* cPitch */ [4, 2, 3, 4, 5, 12, 24, 34, 40, 40, 30, 17],
-  /* cRoll  */ [0, 0, 1, 2, 3, 2, 0, 0, 0, 0, 0, 0],
+  /* pRoll  */ [0, -2, 4, 8, 7, 2, 0, 0, 0, 0, 0, 0],
+  /* cYaw   */ [-88, -104, -100, -95, -88, -74, -24, 14, 34, 44, 30, 18],
+  /* cPitch */ [4, 2, 3, 4, 5, 12, 24, 34, 41, 42, 32, 20],
+  /* cRoll  */ [0, -2, 5, 9, 8, 3, 0, 0, 0, 0, 0, 0],
   /* lx     */ [0.01, -0.35, -0.31, -0.21, -0.13, -0.1, -0.1, -0.1, -0.1, -0.1, -0.1, -0.1],
   /* lLift  */ [0, 0.4, 0.3, 0.15, 0.08, 0, 0, 0, 0, 0, 0, 0],
   /* lz     */ [0.36, 0.2, 0.42, 0.82, 1.22, 1.58, 1.58, 1.58, 1.58, 1.58, 1.58, 1.58],
   /* lYaw   */ [-86, -84, -74, -58, -36, -12, -8, -8, -8, -8, -8, -8],
   /* lPitch */ [0, 25, 16, 4, -6, 0, 0, 0, 0, 0, 0, 0],
   /* rx     */ [0, 0, 0, 0, -0.02, -0.06, -0.14, -0.24, -0.3, -0.36, -0.43, -0.46],
-  /* rLift  */ [0, 0, 0, 0, 0, 0, 0.02, 0.08, 0.26, 0.42, 0.22, 0],
-  /* rz     */ [0.05, 0.05, 0.05, 0.05, 0.09, 0.24, 0.54, 0.74, 0.86, 0.98, 1.3, 1.55],
+  /* rLift  */ [0, 0, 0, 0, 0, 0, 0.02, 0.06, 0.22, 0.38, 0.2, 0],
+  /* rz     */ [0.05, 0.05, 0.05, 0.05, 0.08, 0.2, 0.46, 0.62, 0.8, 0.96, 1.28, 1.5],
   /* rYaw   */ [-90, -90, -90, -90, -84, -62, -32, -12, 0, 6, 0, -4],
-  /* rPitch */ [0, 0, 0, 0, 14, 42, 58, 66, 74, 70, 30, 0],
+  /* rPitch */ [0, 0, 0, 0, 14, 42, 58, 64, 70, 66, 28, 0],
 ];
 
 /** No overshoot: a lifted knee never kicks past its key. */
 const TRACK = new KeyTrack(KT, KEYS);
+/** Phase-shifted pelvic drive so the hips begin drifting down the mound slightly ahead of the knee apex (no robotic freeze). */
+const PZ_TRACK = new KeyTrack(
+  [0, 0.32, 0.46, 0.59, 0.72, DELIVERY.strike, LAYBACK, DELIVERY.release, 1.1, 1.24, 1.46, DELIVERY.finish],
+  [[0.2, 0.13, 0.24, 0.45, 0.72, 0.98, 1.1, 1.19, 1.3, 1.36, 1.41, 1.44]],
+);
+/** Throwing wrist snap & forearm pronation (deg): cocked back in layback, neutral at release, snapped down & pronated after. */
+const WRIST_TRACK = new KeyTrack(
+  [0, DELIVERY.strike, LAYBACK, DELIVERY.release, 1.08, 1.25, 1.5, DELIVERY.finish],
+  [
+    /* flex (deg, -ext / +flex) */ [0, -14, -30, 0, 38, 30, 10, 0],
+    /* pronate (deg)            */ [0, -10, -18, 8, 46, 40, 14, 0],
+  ],
+);
 
 /** Lean of the trunk toward the throwing side at the release (deg): over the top leans away, a submarine into it. */
 export const slotRoll = (alpha: number) => -0.4 * (alpha - 15) + 10 * lowSlot(alpha);
@@ -132,17 +146,17 @@ class ArmTrack {
 
 const GLOVE_ARM = new ArmTrack([
   { u: 0, upper: [0.32, -0.9, 0.28], fore: [-0.62, 0.2, 0.76] },
-  { u: DELIVERY.lift, upper: [0.36, -0.82, 0.42], fore: [-0.66, 0.42, 0.62] },
-  { u: 0.46, upper: [0.45, -0.75, 0.48], fore: [-0.35, 0.2, 0.9] },
-  // out toward the plate, elbow up
-  { u: 0.57, upper: [0.8, -0.45, 0.4], fore: [0.45, 0.05, 0.85] },
-  { u: 0.68, upper: [0.94, -0.12, 0.3], fore: [0.85, 0.12, 0.5] },
-  { u: DELIVERY.strike, upper: [0.93, -0.15, 0.3], fore: [0.72, 0.2, 0.66] },
+  { u: DELIVERY.lift + 0.03, upper: [0.36, -0.82, 0.42], fore: [-0.66, 0.42, 0.62] },
+  { u: 0.52, upper: [0.46, -0.74, 0.48], fore: [-0.32, 0.2, 0.91] },
+  // out toward the plate, elbow up with a slight athletic bend
+  { u: 0.63, upper: [0.82, -0.42, 0.4], fore: [0.48, 0.1, 0.85] },
+  { u: 0.74, upper: [0.94, -0.12, 0.3], fore: [0.84, 0.14, 0.52] },
+  { u: DELIVERY.strike, upper: [0.93, -0.14, 0.3], fore: [0.74, 0.2, 0.64] },
   // pulled in: the elbow drives down and back, the glove ends on the left ribs
-  { u: LAYBACK, upper: [0.75, -0.65, 0.05], fore: [0.1, 0.45, 0.88] },
-  { u: DELIVERY.release, upper: [0.42, -0.88, -0.2], fore: [-0.48, -0.02, 0.86] },
-  { u: 1.25, upper: [0.46, -0.85, -0.25], fore: [-0.42, 0, 0.9] },
-  { u: DELIVERY.finish, upper: [0.35, -0.9, 0.15], fore: [-0.45, 0.25, 0.85] },
+  { u: LAYBACK, upper: [0.74, -0.66, 0.05], fore: [0.08, 0.46, 0.88] },
+  { u: DELIVERY.release, upper: [0.42, -0.88, -0.2], fore: [-0.48, 0, 0.86] },
+  { u: 1.25, upper: [0.46, -0.85, -0.24], fore: [-0.42, 0.04, 0.9] },
+  { u: DELIVERY.finish, upper: [0.4, -0.86, 0.32], fore: [-0.34, 0.2, 0.92] },
 ]);
 
 /** The throwing arm for an arm slot, with the directions solved for its release. */
@@ -154,22 +168,22 @@ function throwingArm(alpha: number, upper: Dir, fore: Dir): ArmTrack {
   const mix = (a: Dir, b: Dir, t: number): Dir => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
   return new ArmTrack([
     { u: 0, upper: [-0.32, -0.9, 0.28], fore: [0.62, 0.2, 0.76] },
-    { u: DELIVERY.lift, upper: [-0.36, -0.82, 0.42], fore: [0.66, 0.42, 0.62] },
-    // the hands break: down past the thigh, then back and up in one circle on the throwing side
-    { u: 0.46, upper: [-0.4, -0.88, 0.22], fore: [0.2, -0.45, 0.87] },
-    { u: 0.57, upper: [-0.55, -0.8, 0.05], fore: [-0.3, -0.9, 0.32] },
-    { u: 0.68, upper: [-0.93, -0.3, 0.05], fore: [-0.75, -0.35, 0.55] },
+    { u: DELIVERY.lift + 0.03, upper: [-0.36, -0.82, 0.42], fore: [0.66, 0.42, 0.62] },
+    // the hands break slightly after leg apex: down past the thigh, then back and up in one circle on the throwing side
+    { u: 0.52, upper: [-0.4, -0.88, 0.22], fore: [0.2, -0.45, 0.87] },
+    { u: 0.63, upper: [-0.55, -0.8, 0.05], fore: [-0.3, -0.9, 0.32] },
+    { u: 0.74, upper: [-0.95, -0.1, -0.04], fore: [-0.46, 0.62 - 0.25 * low, 0.4] },
     // the ball up over the elbow at the foot strike
-    { u: DELIVERY.strike, upper: [-0.98, 0.02, -0.12], fore: [-0.2 - 0.1 * low, 0.95 - 0.35 * low, 0.2 + 0.3 * low] },
+    { u: DELIVERY.strike, upper: [-0.98, 0.02, -0.12], fore: [-0.24 - 0.1 * low, 0.94 - 0.35 * low, 0.2 + 0.3 * low] },
     // the elbow leads to the plate, the forearm lies back behind it, then snaps through last
     { u: LAYBACK, upper: layUpper, fore: layFore },
-    { u: 0.965, upper: mix(layUpper, upper, 1.1), fore: mix(layFore, fore, 0.2), bend: 58 },
+    { u: 0.972, upper: mix(layUpper, upper, 0.65), fore: mix(layFore, fore, 0.18), bend: 54 },
     { u: DELIVERY.release, upper, fore },
     // out after the ball, then down and across the body, past the front hip and knee
-    { u: 1.06, upper: mix(upper, [-0.72, -0.1, 0.7], 0.6), fore: [-0.38, 0, 0.92] },
-    { u: 1.14, upper: [-0.3, -0.42, 0.86], fore: [0.2, -0.75, 0.62] },
-    { u: 1.25, upper: [0.3, -0.66, 0.68], fore: [0.68, -0.75, 0.2] },
-    { u: DELIVERY.finish, upper: [-0.35, -0.9, 0.15], fore: [0.45, 0.2, 0.87] },
+    { u: 1.06, upper: mix(upper, [-0.52, -0.22, 0.82], 0.68), fore: [-0.22, -0.34, 0.91] },
+    { u: 1.15, upper: [-0.28, -0.44, 0.85], fore: [0.2, -0.74, 0.64] },
+    { u: 1.28, upper: [0.28, -0.66, 0.68], fore: [0.66, -0.74, 0.2] },
+    { u: DELIVERY.finish, upper: [-0.4, -0.86, 0.32], fore: [0.34, 0.16, 0.92] },
   ]);
 }
 
@@ -229,10 +243,34 @@ export function copyJoints(from: PitcherJoints, to: PitcherJoints) {
   for (const k of TURNS) to[k].copy(from[k]);
 }
 
-/** `a` moved toward `b` by `t` (0..1), in place. */
+/** Recomputes chest, shoulders, neck, head and hips strictly from pelvis + rotations so torso width never collapses in blends. */
+function derivePitcherTrunk(j: PitcherJoints) {
+  j.chest.set(0, 0.08, 0).applyQuaternion(j.pelvisQ).add(j.pelvis);
+  j.shoulderL.set(0.19, 0.42, -0.01).applyQuaternion(j.chestQ).add(j.chest);
+  j.shoulderR.set(-0.19, 0.42, -0.01).applyQuaternion(j.chestQ).add(j.chest);
+  j.neck.set(0, 0.47, 0).applyQuaternion(j.chestQ).add(j.chest);
+  placeHead(j.neck, j.chestQ, j.headQ, j.head);
+  j.hipL.set(0.1, -0.04, 0).applyQuaternion(j.pelvisQ).add(j.pelvis);
+  j.hipR.set(-0.1, -0.04, 0).applyQuaternion(j.pelvisQ).add(j.pelvis);
+}
+
+/**
+ * `a` moved toward `b` by `t` (0..1), in place: interpolates pelvis, rotations, ankles and hands, reconstructs torso
+ * joints from rotations so shoulders never shrink during yaw turns, then re-solves limbs with IK.
+ */
 export function blendJoints(a: PitcherJoints, b: PitcherJoints, t: number) {
-  for (const k of POINTS) a[k].lerp(b[k], t);
+  a.pelvis.lerp(b.pelvis, t);
   for (const k of TURNS) a[k].slerp(b[k], t);
+  a.ankleL.lerp(b.ankleL, t);
+  a.ankleR.lerp(b.ankleR, t);
+  a.handL.lerp(b.handL, t);
+  a.handR.lerp(b.handR, t);
+  a.kneeL.lerp(b.kneeL, t);
+  a.kneeR.lerp(b.kneeR, t);
+  a.elbowL.lerp(b.elbowL, t);
+  a.elbowR.lerp(b.elbowR, t);
+  derivePitcherTrunk(a);
+  settleLimbs(a);
 }
 
 /** Ground under a point of the rig's frame, relative to the top of the mound. */
@@ -293,7 +331,10 @@ export function settleLimbs(j: PitcherJoints) {
 /** Solves the pitcher's joints for a moment of the delivery. Allocates nothing between changes of the release. */
 export class PitcherPoser {
   readonly joints = createJoints();
+  readonly wrist = { flex: 0, pronate: 0 };
   private readonly p = new Float64Array(NCH);
+  private readonly pzBuf = new Float64Array(1);
+  private readonly wristBuf = new Float64Array(2);
   private readonly release = new THREE.Vector3();
   private readonly delta = new THREE.Vector3();
   private alpha = 40;
@@ -311,9 +352,8 @@ export class PitcherPoser {
     tC.set(-Math.cos(a), Math.sin(a), RELEASE_AHEAD).setLength(RELEASE_REACH);
     this.delta.copy(local).sub(tC).sub(j.shoulderR);
     this.pose(DELIVERY.release, 0, 0);
-    // the forearm rolls one way about the upper arm: laid back, up, over the front and down. At the release it is on its
-    // way over the top, in whatever plane the trunk leans to
-    const pole = tPole.set(0, -1, -0.25).applyQuaternion(j.chestQ).add(j.shoulderR);
+    // elbow leads slightly ahead at release so the upper arm stays in plane
+    const pole = tPole.set(0, -1, 0.1).applyQuaternion(j.chestQ).add(j.shoulderR);
     solveTwoBone(j.shoulderR, local, pole, SEG.upper, SEG.fore, j.elbowR, j.handR);
     const inv = tQ.copy(j.chestQ).invert();
     const turned = (from: THREE.Vector3, to: THREE.Vector3): Dir => tD.subVectors(to, from).applyQuaternion(inv).toArray();
@@ -325,15 +365,20 @@ export class PitcherPoser {
     return u <= 1 ? smooth(u, 0.62, 1) : 1 - 0.7 * smooth(u, 1, 1.45);
   }
 
-  /** `u` = moment of the delivery (0 = set .. 1 = release .. 1.55 = finish); `time` (s) drives the breathing at rest. */
+  /** `u` = moment of the delivery (0 = set .. 1 = release .. 1.7 = finish); `time` (s) drives the breathing at rest and finish. */
   pose(u: number, time = 0, breath = 1): PitcherJoints {
     const p = this.p;
     const j = this.joints;
     const alpha = this.alpha;
     TRACK.sample(u, p);
+    PZ_TRACK.sample(u, this.pzBuf);
+    p[C.pz] = this.pzBuf[0];
+    WRIST_TRACK.sample(u, this.wristBuf);
+    this.wrist.flex = this.wristBuf[0];
+    this.wrist.pronate = this.wristBuf[1];
 
     // the arm slot comes from the trunk: it leans with the slot, and hinges at the hips for a low one
-    const bump = smooth(u, 0.6, 0.94) * (1 - smooth(u, 1.06, 1.42));
+    const bump = smooth(u, 0.65, 0.95) * (1 - smooth(u, 1.08, 1.48));
     const low = lowSlot(alpha);
     p[C.cRoll] += slotRoll(alpha) * bump;
     p[C.pRoll] += slotRoll(alpha) * 0.35 * bump;
@@ -344,33 +389,25 @@ export class PitcherPoser {
     p[C.py] += this.delta.y * w;
     p[C.pz] += this.delta.z * w;
     // the feet go along sideways, so that the hips stay over them: the front one lands there and stays
-    p[C.lx] += this.delta.x * 0.6 * smooth(u, DELIVERY.lift, DELIVERY.strike);
-    p[C.rx] += this.delta.x * 0.7 * w;
-    // breathing in the set
-    const rest = 1 - smooth(u, 0, 0.08);
+    p[C.lx] += this.delta.x * 0.85 * smooth(u, DELIVERY.lift, DELIVERY.strike);
+    p[C.rx] += this.delta.x * 0.75 * w;
+    // natural breathing in the set and after landing in the fielding finish
+    const rest = (1 - smooth(u, 0, 0.08)) + 0.7 * smooth(u, DELIVERY.finish - 0.18, DELIVERY.finish);
     p[C.py] += 0.006 * Math.sin(time * 1.7) * rest * breath;
     p[C.cPitch] += 0.9 * Math.sin(time * 1.7 + 0.6) * rest * breath;
 
     // trunk
     j.pelvis.set(p[C.px], p[C.py], p[C.pz]);
     j.pelvisQ.setFromEuler(tmpE.set(p[C.pPitch] * RAD, p[C.pYaw] * RAD, p[C.pRoll] * RAD, 'YXZ'));
-    j.chest.set(0, 0.08, 0).applyQuaternion(j.pelvisQ).add(j.pelvis);
     j.chestQ.setFromEuler(tmpE.set(p[C.cPitch] * RAD, p[C.cYaw] * RAD, p[C.cRoll] * RAD, 'YXZ'));
-    const atChest = (x: number, y: number, z: number, out: THREE.Vector3) =>
-      out.set(x, y, z).applyQuaternion(j.chestQ).add(j.chest);
-    atChest(0.19, 0.42, -0.01, j.shoulderL);
-    atChest(-0.19, 0.42, -0.01, j.shoulderR);
-    atChest(0, 0.47, 0, j.neck);
     // the head turns to the plate as far as the neck allows, and stays a little more upright than the trunk
     const cy = p[C.cYaw];
     const headYaw = cy + clamp(-cy, -80, 80);
     j.headQ.setFromEuler(tmpE.set(p[C.cPitch] * 0.35 * RAD, headYaw * RAD, p[C.cRoll] * 0.4 * RAD, 'YXZ'));
-    placeHead(j.neck, j.chestQ, j.headQ, j.head);
+    derivePitcherTrunk(j);
 
     // legs: feet on the ground of the mound (or lifted), knees out in front of the hips
     const forward = tFwd.set(0, 0, 1).applyQuaternion(j.pelvisQ);
-    j.hipL.set(0.1, -0.04, 0).applyQuaternion(j.pelvisQ).add(j.pelvis);
-    j.hipR.set(-0.1, -0.04, 0).applyQuaternion(j.pelvisQ).add(j.pelvis);
     const foot = (x: number, lift: number, z: number, pitch: number, out: THREE.Vector3) =>
       out.set(x, groundAt(x, z) + ANKLE_H + lift + Math.max(0, Math.sin(pitch * RAD)) * TOE * 0.9, z);
     foot(p[C.lx], p[C.lLift], p[C.lz], p[C.lPitch], tC);
@@ -407,6 +444,8 @@ export class PitcherRig {
   readonly poser = new PitcherPoser();
   private readonly shown = createJoints();
   private readonly from = createJoints();
+  private readonly shownWrist = { flex: 0, pronate: 0 };
+  private readonly fromWrist = { flex: 0, pronate: 0 };
   private fade = 1;
   private fadeFor = 1;
   private readonly releaseLocal = new THREE.Vector3();
@@ -441,6 +480,8 @@ export class PitcherRig {
   /** Blends from the pose on screen into whatever comes next over `seconds` (a new delivery, the reset to the set). */
   crossfade(seconds: number) {
     copyJoints(this.shown, this.from);
+    this.fromWrist.flex = this.shownWrist.flex;
+    this.fromWrist.pronate = this.shownWrist.pronate;
     this.fadeFor = Math.max(1e-3, seconds);
     this.fade = seconds > 0 ? 0 : 1;
   }
@@ -457,12 +498,18 @@ export class PitcherRig {
     const j = this.poser.pose(u, time, breath);
     this.fade = Math.min(1, this.fade + dt / this.fadeFor);
     if (this.fade < 1) {
+      const k = smooth(this.fade, 0, 1);
       copyJoints(this.from, this.shown);
-      blendJoints(this.shown, j, smooth(this.fade, 0, 1));
-      settleLimbs(this.shown);
-    } else copyJoints(j, this.shown);
+      blendJoints(this.shown, j, k);
+      this.shownWrist.flex = lerp(this.fromWrist.flex, this.poser.wrist.flex, k);
+      this.shownWrist.pronate = lerp(this.fromWrist.pronate, this.poser.wrist.pronate, k);
+    } else {
+      copyJoints(j, this.shown);
+      this.shownWrist.flex = this.poser.wrist.flex;
+      this.shownWrist.pronate = this.poser.wrist.pronate;
+    }
     const s = this.shown;
-    this.body.pose(0, s);
+    this.body.pose(0, s, null, this.shownWrist);
     this.shadow.position.set(s.pelvis.x, groundAt(s.pelvis.x, s.pelvis.z) + 0.004, s.pelvis.z + 0.1);
     this.shadow.scale.setScalar(0.62);
     this.root.updateMatrixWorld();

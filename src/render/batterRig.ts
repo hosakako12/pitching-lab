@@ -29,12 +29,13 @@ export const SWING = { stance: 0, loaded: 1, contact: 2, finish: 3 } as const;
 const RAD = Math.PI / 180;
 const smooth = THREE.MathUtils.smoothstep;
 const clamp = THREE.MathUtils.clamp;
+const lerp = THREE.MathUtils.lerp;
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Keyframes
 // ---------------------------------------------------------------------------------------------------------------------
 
-const KT = [0, 0.5, 1, 1.45, 2, 2.35, 2.7, 3];
+const KT = [0, 0.5, 1, 1.45, 2, 2.24, 2.65, 3];
 
 const C = {
   px: 0, py: 1, pz: 2, pYaw: 3, pPitch: 4, cYaw: 5, cPitch: 6, cRoll: 7,
@@ -60,7 +61,7 @@ const TRACK = new KeyTrack(KT, [
   /* pz     */ [-0.21, -0.17, -0.15, -0.15, -0.18, -0.22, -0.24, -0.26],
   /* pYaw   */ [90, 80, 84, 128, 166, 188, 198, 202],
   /* pPitch */ [16, 16, 15, 11, 6, 3, 1, 0],
-  /* cYaw   */ [84, 72, 68, 92, 128, 182, 210, 216],
+  /* cYaw   */ [84, 72, 68, 92, 128, 178, 198, 202],
   /* cPitch */ [20, 20, 20, 19, 14, 10, 6, 3],
   /* cRoll  */ [1, 0, 2, 7, 10, 8, 5, 3],
   /* lLift  */ [0, 0.09, 0, 0, 0, 0, 0, 0],
@@ -70,9 +71,9 @@ const TRACK = new KeyTrack(KT, [
   /* rz     */ [0.23, 0.23, 0.24, 0.24, 0.22, 0.2, 0.19, 0.19],
   /* rYaw   */ [88, 88, 88, 110, 146, 160, 166, 168],
   /* rPitch */ [0, 0, 0, 14, 38, 50, 54, 54],
-  /* ox     */ [-0.41, -0.43, -0.46, -0.55, -0.62, -0.6, -0.9, -0.95],
-  /* oy     */ [1.14, 1.16, 1.19, 1.04, 0.88, 1.02, 1.32, 1.5],
-  /* oz     */ [0.03, 0.08, 0.18, 0.12, -0.15, -0.52, -0.38, -0.22],
+  /* ox     */ [-0.41, -0.43, -0.46, -0.55, -0.62, -0.6, -0.84, -0.88],
+  /* oy     */ [1.14, 1.16, 1.19, 1.04, 0.88, 1.04, 1.36, 1.52],
+  /* oz     */ [0.03, 0.08, 0.18, 0.12, -0.15, -0.5, -0.34, -0.18],
   /* look   */ [8, 8, 8, 12, 22, 16, 6, 2],
 ]);
 
@@ -97,7 +98,7 @@ const FRONT_X = -0.79;
 
 const dir = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z).normalize();
 /** The way the bat points, knob to tip: over the shoulder, laid back, [contact], out at the pitcher, round behind the back. */
-const BAT_AT = [0, 1, 1.45, 2, 2.35, 2.7, 3];
+const BAT_AT = [0, 1, 1.45, 2, 2.24, 2.65, 3];
 /** up and back over the rear shoulder, cocked upright, flat behind the hands, [contact], out at the pitcher, up round the front side, high over the front shoulder and down the back */
 const BAT_DIR = [
   dir(-0.35, 0.8, 0.48), dir(-0.12, 0.96, 0.12), dir(-0.3, 0.1, 0.95), dir(1, 0, 0),
@@ -151,11 +152,6 @@ function copyJoints(from: BatterJoints, to: BatterJoints) {
   for (const k of POINTS) to[k].copy(from[k]);
   for (const k of TURNS) to[k].copy(from[k]);
 }
-function blendJoints(a: BatterJoints, b: BatterJoints, t: number) {
-  for (const k of POINTS) a[k].lerp(b[k], t);
-  for (const k of TURNS) a[k].slerp(b[k], t);
-}
-
 const tE = new THREE.Euler();
 const tA = new THREE.Vector3();
 const tB = new THREE.Vector3();
@@ -163,9 +159,93 @@ const tPole = new THREE.Vector3();
 const tFwd = new THREE.Vector3();
 const tKnob = new THREE.Vector3();
 const tShift = new THREE.Vector3();
+const bFrom = new THREE.Vector3();
+const bTo = new THREE.Vector3();
+const bDir = new THREE.Vector3();
+const bAxis = new THREE.Vector3();
+const bQ = new THREE.Quaternion();
 const ARM = BATTER_SEG.upper + BATTER_SEG.fore - 0.012;
 /** Farthest the trunk moves to bring the hands to the bat (m). */
 const SHIFT_MAX = 0.24;
+
+/** Recomputes chest, shoulders, neck, head and hips strictly from pelvis + rotations so torso proportions never collapse. */
+function deriveBatterTrunk(j: BatterJoints) {
+  j.chest.set(0, 0.08, 0).applyQuaternion(j.pelvisQ).add(j.pelvis);
+  j.shoulderL.set(0.185, 0.41, -0.01).applyQuaternion(j.chestQ).add(j.chest);
+  j.shoulderR.set(-0.185, 0.41, -0.01).applyQuaternion(j.chestQ).add(j.chest);
+  j.neck.set(0, 0.46, 0).applyQuaternion(j.chestQ).add(j.chest);
+  placeHead(j.neck, j.chestQ, j.headQ, j.head);
+  j.hipL.set(0.1, -0.04, 0).applyQuaternion(j.pelvisQ).add(j.pelvis);
+  j.hipR.set(-0.1, -0.04, 0).applyQuaternion(j.pelvisQ).add(j.pelvis);
+}
+
+/**
+ * Blends two batter poses structurally: interpolates pelvis, rotations, ankles and bat, reconstructs trunk from
+ * rotations (preventing shoulder collapse), and re-solves all limbs with IK. When `liftArc` is true (returning from
+ * follow-through to stance), guides the hands smoothly up and clear of the throat/chest.
+ */
+function blendBatterJoints(from: BatterJoints, to: BatterJoints, t: number, out: BatterJoints, liftArc: boolean) {
+  out.pelvis.lerpVectors(from.pelvis, to.pelvis, t);
+  out.pelvisQ.slerpQuaternions(from.pelvisQ, to.pelvisQ, t);
+  out.chestQ.slerpQuaternions(from.chestQ, to.chestQ, t);
+  out.headQ.slerpQuaternions(from.headQ, to.headQ, t);
+  out.footLQ.slerpQuaternions(from.footLQ, to.footLQ, t);
+  out.footRQ.slerpQuaternions(from.footRQ, to.footRQ, t);
+  out.ankleL.lerpVectors(from.ankleL, to.ankleL, t);
+  out.ankleR.lerpVectors(from.ankleR, to.ankleR, t);
+
+  out.knob.lerpVectors(from.knob, to.knob, t);
+  bFrom.subVectors(from.tip, from.knob).normalize();
+  bTo.subVectors(to.tip, to.knob).normalize();
+  const dot = clamp(bFrom.dot(bTo), -1, 1);
+  if (dot > 0.9999) {
+    bDir.copy(bTo);
+  } else {
+    const angle = Math.acos(dot);
+    bAxis.crossVectors(bFrom, bTo);
+    if (bAxis.lengthSq() < 1e-8) bAxis.set(0, 1, 0);
+    else bAxis.normalize();
+    bQ.setFromAxisAngle(bAxis, angle * t);
+    bDir.copy(bFrom).applyQuaternion(bQ).normalize();
+  }
+  if (liftArc) {
+    // bring the knob up and slightly forward over the shoulder so the bat never slices through the neck/chest
+    const arc = Math.sin(Math.PI * t);
+    out.knob.x += 0.14 * arc;
+    out.knob.y += 0.12 * arc;
+    out.knob.z += 0.08 * arc;
+    bDir.y += 0.5 * arc;
+    bDir.normalize();
+  }
+  out.tip.copy(out.knob).addScaledVector(bDir, BAT.length);
+
+  deriveBatterTrunk(out);
+  for (let n = 0; n < 4; n++) {
+    let overMax = 0;
+    for (const [shoulder, at] of [[out.shoulderL, BAT.handL], [out.shoulderR, BAT.handR]] as const) {
+      const d = tA.copy(out.knob).addScaledVector(bDir, at).sub(shoulder);
+      const over = d.length() - ARM;
+      if (over <= 0) continue;
+      overMax = Math.max(overMax, over);
+      out.knob.addScaledVector(d.normalize(), -over * 0.65);
+    }
+    if (overMax < 1e-3) break;
+  }
+  out.tip.copy(out.knob).addScaledVector(bDir, BAT.length);
+
+  const forward = tFwd.set(0, 0, 1).applyQuaternion(out.pelvisQ);
+  tPole.set(0, 0, 0.6).applyQuaternion(out.footLQ).add(forward).add(out.hipL);
+  solveTwoBone(out.hipL, out.ankleL, tPole, BATTER_SEG.thigh, BATTER_SEG.shin, out.kneeL, out.ankleL);
+  tPole.set(0, 0, 0.6).applyQuaternion(out.footRQ).add(forward).add(out.hipR);
+  solveTwoBone(out.hipR, out.ankleR, tPole, BATTER_SEG.thigh, BATTER_SEG.shin, out.kneeR, out.ankleR);
+
+  tA.copy(out.knob).addScaledVector(bDir, BAT.handL);
+  tPole.set(lerp(0.5, 0.35, t), lerp(-0.35, -0.9, t), lerp(0.8, 0.3, t)).normalize().applyQuaternion(out.chestQ).add(out.shoulderL);
+  solveTwoBone(out.shoulderL, tA, tPole, BATTER_SEG.upper, BATTER_SEG.fore, out.elbowL, out.handL);
+  tB.copy(out.knob).addScaledVector(bDir, BAT.handR);
+  tPole.set(lerp(0.1, -0.6, t), lerp(-0.5, -0.65, t), lerp(0.85, -0.3, t)).normalize().applyQuaternion(out.chestQ).add(out.shoulderR);
+  solveTwoBone(out.shoulderR, tB, tPole, BATTER_SEG.upper, BATTER_SEG.fore, out.elbowR, out.handR);
+}
 
 /** Solves the batter's joints for a moment of the swing. Allocates nothing once built. */
 export class BatterPoser {
@@ -284,7 +364,10 @@ export class BatterPoser {
 const LOAD_FROM = -440;
 const LOAD_TO = 90;
 /** From the contact to the end of the follow-through (ms). */
-export const FOLLOW_MS = 380;
+export const FOLLOW_MS = 420;
+/** Practice swing (素振り) timing: smooth stride + load before accelerating into the swing (no teleport). */
+export const PRACTICE_LOAD_MS = 155;
+export const PRACTICE_SWING_MS = 135;
 
 /** The batter's moment while he waits: `ms` = time since the ball left the hand (negative during the delivery). */
 export const loadMoment = (ms: number) => SWING.loaded * smooth(ms, LOAD_FROM, LOAD_TO);
@@ -293,10 +376,17 @@ export const loadMoment = (ms: number) => SWING.loaded * smooth(ms, LOAD_FROM, L
 export function swingMoment(ms: number, contactMs: number): number {
   if (ms <= 0) return SWING.loaded;
   const c = Math.max(1, contactMs);
-  // the bat gathers speed all the way into the ball, then runs out
+  // the bat gathers speed all the way into the ball, then runs out smoothly
   if (ms < c) return SWING.loaded + (ms / c) ** 1.6;
   const t = Math.min(1, (ms - c) / FOLLOW_MS);
-  return SWING.contact + 1 - (1 - t) ** 3;
+  return SWING.contact + 1 - (1 - t) ** 2.6;
+}
+
+/** Smooth full practice swing from stance (0) -> loaded (1) -> contact (2) -> finish (3). */
+export function practiceSwingMoment(ms: number): number {
+  if (ms <= 0) return SWING.stance;
+  if (ms < PRACTICE_LOAD_MS) return SWING.loaded * smooth(ms, 0, PRACTICE_LOAD_MS);
+  return swingMoment(ms - PRACTICE_LOAD_MS, PRACTICE_SWING_MS);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -327,6 +417,7 @@ export class BatterRig {
   private readonly from = createJoints();
   private fade = 1;
   private fadeFor = 1;
+  private fadeArc = false;
 
   /** home whites, kept off pure white under the lights, with crimson against the pitcher's navy */
   readonly figure = new PlayerBody({ team: HOME, build: BUILD, hands: 'bat', helmet: true });
@@ -352,11 +443,12 @@ export class BatterRig {
     this.update(SWING.stance, 0, 0.78, false, 0, 0, 0);
   }
 
-  /** Blends from the pose on screen into whatever comes next over `seconds`. */
-  crossfade(seconds: number) {
+  /** Blends from the pose on screen into whatever comes next over `seconds`; `liftArc` guides the bat back clear of the chest. */
+  crossfade(seconds: number, liftArc = false) {
     copyJoints(this.shown, this.from);
     this.fadeFor = Math.max(1e-3, seconds);
-    this.fade = 0;
+    this.fade = seconds > 0 ? 0 : 1;
+    this.fadeArc = liftArc;
   }
 
   /**
@@ -369,12 +461,8 @@ export class BatterRig {
     this.figure.mirror(lefty);
     const j = this.poser.pose(v, lefty ? -x : x, z, time, alive);
     if (this.fade < 1) {
-      // the share of the rest of the way that keeps to an eased curve over the whole fade
-      const was = smooth(this.fade, 0, 1);
       this.fade = Math.min(1, this.fade + dt / this.fadeFor);
-      const is = smooth(this.fade, 0, 1);
-      blendJoints(this.from, j, was < 1 ? (is - was) / (1 - was) : 1);
-      copyJoints(this.from, this.shown);
+      blendBatterJoints(this.from, j, smooth(this.fade, 0, 1), this.shown, this.fadeArc);
     } else copyJoints(j, this.shown);
 
     const s = this.shown;

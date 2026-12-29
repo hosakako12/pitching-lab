@@ -3,7 +3,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { TARGET_BOUNDS } from '../sim/bullpen';
 import { STRIKE_ZONE, Y_PLATE } from '../sim/physics';
 import {
-  BAT, BATTER_HEIGHT, BATTER_PARTS, BATTER_SEG, BatterPoser, BatterRig, FOLLOW_MS, loadMoment, SWING, swingMoment,
+  BAT, BATTER_HEIGHT, BATTER_PARTS, BATTER_SEG, BatterPoser, BatterRig, FOLLOW_MS, loadMoment,
+  PRACTICE_LOAD_MS, PRACTICE_SWING_MS, practiceSwingMoment, SWING, swingMoment,
 } from './batterRig';
 import { fitBattingShot, fitBullpenShot, followLook, footerPx, headerPx } from './bullpenView';
 
@@ -191,11 +192,23 @@ describe('timing', () => {
       expect(swingMoment(contact, contact)).toBeCloseTo(SWING.contact, 9);
       expect(swingMoment(contact + FOLLOW_MS, contact)).toBe(SWING.finish);
       let last = 0;
-      for (let ms = 0; ms < 700; ms += 4) {
+      for (let ms = 0; ms < 800; ms += 4) {
         const v = swingMoment(ms, contact);
         expect(v).toBeGreaterThanOrEqual(last);
         last = v;
       }
+    }
+  });
+  it('practice swing starts smoothly from stance (0), strides to loaded, hits contact, and finishes monotonically', () => {
+    expect(practiceSwingMoment(0)).toBe(SWING.stance);
+    expect(practiceSwingMoment(PRACTICE_LOAD_MS)).toBeCloseTo(SWING.loaded, 9);
+    expect(practiceSwingMoment(PRACTICE_LOAD_MS + PRACTICE_SWING_MS)).toBeCloseTo(SWING.contact, 9);
+    expect(practiceSwingMoment(PRACTICE_LOAD_MS + PRACTICE_SWING_MS + FOLLOW_MS)).toBe(SWING.finish);
+    let last = 0;
+    for (let ms = 0; ms <= PRACTICE_LOAD_MS + PRACTICE_SWING_MS + FOLLOW_MS; ms += 5) {
+      const v = practiceSwingMoment(ms);
+      expect(v).toBeGreaterThanOrEqual(last);
+      last = v;
     }
   });
 });
