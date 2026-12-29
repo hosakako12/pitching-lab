@@ -62,7 +62,7 @@ const KEYS: number[][] = [
   /* pYaw   */ [-90, -102, -98, -90, -70, -38, -8, 8, 18, 22, 14, 4],
   /* pPitch */ [2, -1, 0, 2, 4, 6, 10, 14, 18, 19, 14, 9],
   /* pRoll  */ [0, -2, 4, 8, 7, 2, 0, 0, 0, 0, 0, 0],
-  /* cYaw   */ [-88, -104, -100, -95, -88, -74, -24, 14, 34, 44, 30, 18],
+  /* cYaw   */ [-88, -104, -100, -95, -88, -80, -24, 14, 34, 44, 30, 18],
   /* cPitch */ [4, 2, 3, 4, 5, 12, 24, 34, 41, 42, 32, 20],
   /* cRoll  */ [0, -2, 5, 9, 8, 3, 0, 0, 0, 0, 0, 0],
   /* lx     */ [0.01, -0.35, -0.31, -0.21, -0.13, -0.1, -0.1, -0.1, -0.1, -0.1, -0.1, -0.1],
@@ -172,7 +172,7 @@ function throwingArm(alpha: number, upper: Dir, fore: Dir): ArmTrack {
     // the hands break slightly after leg apex: down past the thigh, then back and up in one circle on the throwing side
     { u: 0.52, upper: [-0.4, -0.88, 0.22], fore: [0.2, -0.45, 0.87] },
     { u: 0.63, upper: [-0.55, -0.8, 0.05], fore: [-0.3, -0.9, 0.32] },
-    { u: 0.74, upper: [-0.95, -0.1, -0.04], fore: [-0.46, 0.62 - 0.25 * low, 0.4] },
+    { u: 0.76, upper: [-0.96, -0.06, -0.06], fore: [-0.38, 0.76 - 0.28 * low, 0.34] },
     // the ball up over the elbow at the foot strike
     { u: DELIVERY.strike, upper: [-0.98, 0.02, -0.12], fore: [-0.24 - 0.1 * low, 0.94 - 0.35 * low, 0.2 + 0.3 * low] },
     // the elbow leads to the plate, the forearm lies back behind it, then snaps through last
@@ -180,7 +180,7 @@ function throwingArm(alpha: number, upper: Dir, fore: Dir): ArmTrack {
     { u: 0.972, upper: mix(layUpper, upper, 0.65), fore: mix(layFore, fore, 0.18), bend: 54 },
     { u: DELIVERY.release, upper, fore },
     // out after the ball, then down and across the body, past the front hip and knee
-    { u: 1.06, upper: mix(upper, [-0.52, -0.22, 0.82], 0.68), fore: [-0.22, -0.34, 0.91] },
+    { u: 1.05, upper: mix(upper, [-0.46, -0.28, 0.84], 0.72), fore: [-0.12, -0.58, 0.8] },
     { u: 1.15, upper: [-0.28, -0.44, 0.85], fore: [0.2, -0.74, 0.64] },
     { u: 1.28, upper: [0.28, -0.66, 0.68], fore: [0.66, -0.74, 0.2] },
     { u: DELIVERY.finish, upper: [-0.4, -0.86, 0.32], fore: [0.34, 0.16, 0.92] },
