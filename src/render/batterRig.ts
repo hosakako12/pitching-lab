@@ -21,7 +21,6 @@ export const BATTER_SEG = { thigh: 0.44, shin: 0.43, upper: 0.295, fore: 0.33 } 
 /** The bat (m), measured from the knob: its length, the two hands, and the sweet spot. */
 export const BAT = { length: 0.86, handL: 0.055, handR: 0.145, sweet: 0.68, radius: 0.033 } as const;
 const ANKLE_H = 0.08;
-const TOE = 0.17;
 
 /** Moments of the swing: stance, both feet down and loaded, bat on the ball, end of the follow-through. */
 export const SWING = { stance: 0, loaded: 1, contact: 2, finish: 3 } as const;
@@ -35,99 +34,92 @@ const lerp = THREE.MathUtils.lerp;
 // Keyframes
 // ---------------------------------------------------------------------------------------------------------------------
 
-const KT = [0, 0.5, 1, 1.45, 2, 2.24, 2.65, 3];
+const KT = [0, 0.5, 1, 1.25, 1.5, 1.75, 2, 2.24, 2.5, 2.75, 3];
 
 const C = {
   px: 0, py: 1, pz: 2, pYaw: 3, pPitch: 4, cYaw: 5, cPitch: 6, cRoll: 7,
-  lLift: 8, lz: 9, lYaw: 10, lPitch: 11, rz: 12, rYaw: 13, rPitch: 14,
-  ox: 15, oy: 16, oz: 17, look: 18,
+  lLift: 8, lz: 9, lYaw: 10, lPitch: 11, rz: 12, rYaw: 13, rPitch: 14, look: 15,
 } as const;
-const NCH = 19;
+const NCH = 16;
 
 /*
  * Yaw: the way the body faces, 90 = the plate (+x), 180 = the pitcher. Pitch: bend forward. Roll: lean back over the rear leg.
- * l..: front (left) foot, r..: rear foot; foot pitch: heel up. ox..oz: knob of the bat. look: head bent down toward the ball.
+ * l..: ankle of the front (left) foot, r..: ball of the rear foot, which it turns on; foot pitch: heel up.
+ * look: head bent down toward the ball.
  *
- * A pro's swing: tall and balanced in the stance, the hands quiet by the rear shoulder; a short stride with a tap of the
- * toe while the hips coil and the hands go back; then the hips fire first, a good 35 degrees ahead of the shoulders,
- * the rear elbow drops into the slot and the barrel falls in behind the hands; the back foot turns onto its toe, the
- * front leg firms up into a wall, both arms push through the ball toward the pitcher, and the bat finishes high over the
- * front shoulder with the chest turned to the field.
+ * A pro's swing: relaxed and balanced in the stance; the weight gathers over the rear leg while the front knee lifts and
+ * the hands go back; a stride; then the hips fire first, some 35 degrees ahead of the shoulders, the rear elbow drops
+ * into the slot and the barrel lies back in the plane of the swing; the back foot turns on its toe, the front leg firms
+ * up into a wall, both arms run out long after the ball, and the chest turns through to the field.
  */
-//               stance  lift  loaded  slot  contact  through  wrap  finish
+//               stance  lift  loaded launch slot   pre   contact  ext   wrap   high  finish
 const TRACK = new KeyTrack(KT, [
-  /* px     */ [-0.71, -0.72, -0.73, -0.76, -0.78, -0.79, -0.79, -0.79],
-  /* py     */ [0.84, 0.835, 0.83, 0.82, 0.82, 0.82, 0.83, 0.83],
-  /* pz     */ [-0.21, -0.17, -0.15, -0.15, -0.18, -0.22, -0.24, -0.26],
-  /* pYaw   */ [90, 80, 84, 128, 166, 188, 198, 202],
-  /* pPitch */ [16, 16, 15, 11, 6, 3, 1, 0],
-  /* cYaw   */ [84, 72, 68, 92, 128, 178, 198, 202],
-  /* cPitch */ [20, 20, 20, 19, 14, 10, 6, 3],
-  /* cRoll  */ [1, 0, 2, 7, 10, 8, 5, 3],
-  /* lLift  */ [0, 0.09, 0, 0, 0, 0, 0, 0],
-  /* lz     */ [-0.58, -0.56, -0.69, -0.69, -0.69, -0.69, -0.69, -0.69],
-  /* lYaw   */ [92, 96, 112, 118, 124, 130, 134, 136],
-  /* lPitch */ [0, 22, 0, 0, 0, 0, 0, 0],
-  /* rz     */ [0.23, 0.23, 0.24, 0.24, 0.22, 0.2, 0.19, 0.19],
-  /* rYaw   */ [88, 88, 88, 110, 146, 160, 166, 168],
-  /* rPitch */ [0, 0, 0, 14, 38, 50, 54, 54],
-  /* ox     */ [-0.41, -0.43, -0.46, -0.55, -0.62, -0.6, -0.84, -0.88],
-  /* oy     */ [1.14, 1.16, 1.19, 1.04, 0.88, 1.04, 1.36, 1.52],
-  /* oz     */ [0.03, 0.08, 0.18, 0.12, -0.15, -0.5, -0.34, -0.18],
-  /* look   */ [8, 8, 8, 12, 22, 16, 6, 2],
+  /* px     */ [-0.785, -0.79, -0.79, -0.79, -0.795, -0.815, -0.835, -0.835, -0.83, -0.83, -0.83],
+  /* py     */ [0.875, 0.88, 0.865, 0.86, 0.862, 0.872, 0.884, 0.89, 0.895, 0.895, 0.895],
+  /* pz     */ [0, 0.04, -0.01, -0.03, -0.04, -0.04, -0.04, -0.06, -0.08, -0.1, -0.1],
+  /* pYaw   */ [88, 76, 80, 104, 134, 156, 173, 183, 189, 194, 196],
+  /* pPitch */ [11, 11, 11, 10, 7, 4, 1, -2, -3, -3, -3],
+  /* cYaw   */ [80, 66, 62, 72, 98, 123, 151, 178, 195, 204, 208],
+  /* cPitch */ [17, 17, 18, 18, 15, 11, 8, 5, 3, 1, 0],
+  /* cRoll  */ [2, 3, 3, 6, 12, 18, 22, 16, 9, 5, 4],
+  /* lLift  */ [0, 0.13, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+  /* lz     */ [-0.3, -0.29, -0.46, -0.46, -0.46, -0.46, -0.46, -0.46, -0.46, -0.46, -0.46],
+  /* lYaw   */ [92, 92, 108, 112, 118, 124, 128, 134, 138, 140, 140],
+  /* lPitch */ [0, 18, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+  /* rz     */ [0.31, 0.31, 0.31, 0.31, 0.3, 0.29, 0.27, 0.24, 0.22, 0.21, 0.21],
+  /* rYaw   */ [88, 88, 88, 92, 112, 134, 150, 164, 172, 176, 178],
+  /* rPitch */ [0, 0, 0, 4, 18, 32, 42, 50, 54, 55, 55],
+  /* look   */ [8, 8, 8, 10, 14, 20, 24, 20, 10, 4, 2],
 ]);
 
 /**
- * Which way each elbow points, in the chest's frame (+x his left, +y up, +z ahead), from the stance through the slot and
- * the contact to the extension and the high finish: the arms fold the way a hitter's do at every moment instead of
- * collapsing across the chest. [front x, y, z, rear x, y, z]
+ * The hands and the bat. The knob is carried by the chest (its frame: +x his left, +y up from the chest joint, +z ahead),
+ * so that the arms keep clear of the trunk however far it turns. The bat's direction is one steady sweep round him: its
+ * heading over the ground (0 = the catcher, 90 = the plate, 180 = the pitcher, 270 = behind him) never turns back.
  */
-//                stance  lift  loaded  slot  contact  through  wrap  finish
+//               stance  lift  loaded launch slot   pre   contact  ext   wrap   high  finish
+const HANDS = new KeyTrack(KT, [
+  /* knob x */ [-0.1, -0.13, -0.17, -0.16, -0.12, -0.1, -0.06, 0.03, 0.16, 0.27, 0.32],
+  /* knob y */ [0.29, 0.31, 0.32, 0.25, 0.13, 0.05, 0, 0.12, 0.36, 0.53, 0.59],
+  /* knob z */ [0.28, 0.27, 0.25, 0.26, 0.28, 0.28, 0.27, 0.4, 0.38, 0.31, 0.3],
+], true);
+const BAT_TRACK = new KeyTrack(KT, [
+  /* heading */ [-28, -36, -40, -26, 8, 54, 108, 172, 262, 340, 398],
+  /* rise    */ [53, 58, 57, 48, 30, 4, -10, 6, 34, 22, -16],
+]);
+
+/**
+ * Which way each elbow points, in the chest's frame, so that the arms fold the way a hitter's do at every moment:
+ * the rear one up and away in the stance, close by the ribs in the slot, ahead of the chest once it has crossed it.
+ */
+//               stance  lift  loaded launch slot   pre   contact  ext   wrap   high  finish
 const POLES = new KeyTrack(KT, [
-  /* front x */ [0.35, 0.35, 0.35, 0.4, 0.2, 0.05, 0.35, 0.5],
-  /* front y */ [-0.9, -0.9, -0.88, -0.75, -0.95, -1, -0.5, -0.35],
-  /* front z */ [0.3, 0.3, 0.3, 0.45, 0.35, 0.2, 0.7, 0.8],
-  /* rear x  */ [-0.6, -0.6, -0.62, -0.3, -0.2, -0.05, 0, 0.1],
-  /* rear y  */ [-0.65, -0.62, -0.6, -1, -1, -1, -0.6, -0.5],
-  /* rear z  */ [-0.3, -0.32, -0.34, 0.1, 0.3, 0.3, 0.75, 0.85],
+  /* front x */ [0.4, 0.4, 0.35, 0.35, 0.35, 0.4, 0.5, 0.6, 0.85, 0.95, 0.95],
+  /* front y */ [-0.8, -0.75, -0.7, -0.7, -0.75, -0.85, -0.9, -0.8, -0.6, -0.35, -0.25],
+  /* front z */ [0.45, 0.5, 0.6, 0.6, 0.5, 0.3, 0.1, 0.1, 0.2, 0.3, 0.35],
+  /* rear x  */ [-0.75, -0.8, -0.85, -0.7, -0.45, -0.4, -0.45, -0.5, -0.35, -0.2, -0.15],
+  /* rear y  */ [-0.6, -0.5, -0.4, -0.75, -0.95, -0.95, -0.9, -0.85, -0.6, -0.25, -0.1],
+  /* rear z  */ [-0.15, -0.2, -0.25, -0.15, 0, 0, 0, 0.1, 0.6, 0.9, 0.95],
 ]);
 
 /** Feet of the stance: how far off the plate the ankles stand (scene x); the front one lands under the turning front hip. */
-const ANKLE_X = -0.73;
-const FRONT_X = -0.79;
-
-const dir = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z).normalize();
-/** The way the bat points, knob to tip: over the shoulder, laid back, [contact], out at the pitcher, round behind the back. */
-const BAT_AT = [0, 1, 1.45, 2, 2.24, 2.65, 3];
-/** up and back over the rear shoulder, cocked upright, flat behind the hands, [contact], out at the pitcher, up round the front side, high over the front shoulder and down the back */
-const BAT_DIR = [
-  dir(-0.35, 0.8, 0.48), dir(-0.12, 0.96, 0.12), dir(-0.3, 0.1, 0.95), dir(1, 0, 0),
-  dir(-0.1, 0.12, -1), dir(-0.75, 0.6, 0.15), dir(-0.3, -0.38, 0.88),
-];
-const CONTACT_KEY = 3;
-
-/** `a` turned toward `b` (unit vectors) by `t` of the way, at a steady rate. */
-function turn(a: THREE.Vector3, b: THREE.Vector3, t: number, out: THREE.Vector3): THREE.Vector3 {
-  const w = Math.acos(clamp(a.dot(b), -1, 1));
-  if (w < 1e-4) return out.copy(b);
-  const k = 1 / Math.sin(w);
-  const ka = Math.sin((1 - t) * w) * k;
-  const kb = Math.sin(t * w) * k;
-  return out.set(a.x * ka + b.x * kb, a.y * ka + b.y * kb, a.z * ka + b.z * kb).normalize();
-}
+const ANKLE_X = -0.8;
+const FRONT_X = -0.84;
+/** The ball of the foot ahead of the ankle, which the rear foot turns on (m). */
+const BALL = 0.15;
 
 /**
- * Where the knob has to be for the bat to lie through a spot on the front of the plate: an inside pitch is met farther
- * out with the bat turned toward the field, a low one with the barrel below the hands.
+ * Where the knob has to be for the bat to lie through a spot on the front of the plate: square to the pitch and out in
+ * front of him, a hair pulled inside, a hair late outside; a low ball is met with the barrel under the hands, one in on
+ * the hands nearer to them.
  */
 export function contactKnob(x: number, y: number, out: THREE.Vector3): THREE.Vector3 {
-  // the hands out in front of the body, where the front arm reaches nearly straight and the barrel meets the ball ahead
-  const kx = clamp(x - 0.56, -0.8, -0.32);
-  // a low ball is met with the barrel dropped under the hands, not with the hands down at the knees
-  const ky = 0.84 + (y - 0.78) * (y < 0.78 ? 0.36 : 0.58);
-  const dx = x - kx;
-  const dy = y - ky;
-  return out.set(kx, ky, -Y_PLATE + Math.sqrt(Math.max(0.0036, BAT.sweet ** 2 - dx * dx - dy * dy)));
+  // choked in on the hands only as long as the tip keeps off the ground
+  const sweet = BAT.sweet - lerp(0.05, 0.17, smooth(y, 0.3, 0.75)) * smooth(-x, 0.08, 0.38) + 0.06 * smooth(x, 0.1, 0.38);
+  const ky = 0.89 + (y - 0.78) * (y < 0.78 ? 0.3 : 0.7);
+  const flat = Math.sqrt(sweet ** 2 - (y - ky) ** 2);
+  const ahead = lerp(15.5, 4, smooth(x, 0, 0.38)) * RAD;
+  return out.set(x - flat * Math.cos(ahead), ky, -Y_PLATE + flat * Math.sin(ahead));
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -156,6 +148,8 @@ const tE = new THREE.Euler();
 const tA = new THREE.Vector3();
 const tB = new THREE.Vector3();
 const tPole = new THREE.Vector3();
+const tPoleL = new THREE.Vector3();
+const tPoleR = new THREE.Vector3();
 const tFwd = new THREE.Vector3();
 const tKnob = new THREE.Vector3();
 const tShift = new THREE.Vector3();
@@ -165,6 +159,10 @@ const bDir = new THREE.Vector3();
 const bAxis = new THREE.Vector3();
 const bQ = new THREE.Quaternion();
 const ARM = BATTER_SEG.upper + BATTER_SEG.fore - 0.012;
+/** The front leg at its longest, braced but not locked (m). */
+const FRONT_LEG = 0.862;
+/** Lowest the tip of the bat gets over the ground (m). */
+const TIP_LOW = 0.035;
 /** Farthest the trunk moves to bring the hands to the bat (m). */
 const SHIFT_MAX = 0.24;
 
@@ -179,10 +177,54 @@ function deriveBatterTrunk(j: BatterJoints) {
   j.hipR.set(-0.1, -0.04, 0).applyQuaternion(j.pelvisQ).add(j.pelvis);
 }
 
+/** Both legs to the ankles, the knees out over the toes. */
+function solveLegs(j: BatterJoints, ankleL: THREE.Vector3, ankleR: THREE.Vector3) {
+  const forward = tFwd.set(0, 0, 1).applyQuaternion(j.pelvisQ);
+  tPole.set(0, 0, 0.6).applyQuaternion(j.footLQ).add(forward).add(j.hipL);
+  solveTwoBone(j.hipL, ankleL, tPole, BATTER_SEG.thigh, BATTER_SEG.shin, j.kneeL, j.ankleL);
+  tPole.set(0, 0, 0.6).applyQuaternion(j.footRQ).add(forward).add(j.hipR);
+  solveTwoBone(j.hipR, ankleR, tPole, BATTER_SEG.thigh, BATTER_SEG.shin, j.kneeR, j.ankleR);
+}
+
+/**
+ * The shoulder blade glides round the ribs after an arm that reaches across the chest: the joint comes ahead and in, so
+ * that the upper arm passes in front of the chest instead of through it and the back rounds off. `side` = +1 left.
+ */
+function protract(j: BatterJoints, side: number, hand: THREE.Vector3, shoulder: THREE.Vector3) {
+  tFwd.subVectors(hand, shoulder).normalize().applyQuaternion(bQ.copy(j.chestQ).invert());
+  const across = smooth(-side * tFwd.x, 0.05, 0.9);
+  tFwd.set(-side * 0.03 * across, 0.008 * across, 0.055 * across).applyQuaternion(j.chestQ);
+  shoulder.add(tFwd);
+}
+
+/** Both hands to the handle of the bat along `bat`; `poleL`, `poleR` = the way each elbow points, in the chest's frame. */
+function solveArms(j: BatterJoints, bat: THREE.Vector3, poleL: THREE.Vector3, poleR: THREE.Vector3) {
+  tA.copy(j.knob).addScaledVector(bat, BAT.handL);
+  protract(j, 1, tA, j.shoulderL);
+  tPole.copy(poleL).normalize().applyQuaternion(j.chestQ).add(j.shoulderL);
+  solveTwoBone(j.shoulderL, tA, tPole, BATTER_SEG.upper, BATTER_SEG.fore, j.elbowL, j.handL);
+  tA.copy(j.knob).addScaledVector(bat, BAT.handR);
+  protract(j, -1, tA, j.shoulderR);
+  tPole.copy(poleR).normalize().applyQuaternion(j.chestQ).add(j.shoulderR);
+  solveTwoBone(j.shoulderR, tA, tPole, BATTER_SEG.upper, BATTER_SEG.fore, j.elbowR, j.handR);
+}
+
+/** Where the knob is from the chest, in its frame. */
+const knobOnChest = (j: BatterJoints, out: THREE.Vector3) => out.subVectors(j.knob, j.chest).applyQuaternion(bQ.copy(j.chestQ).invert());
+
+/** The way an elbow points off the line from the shoulder to the hand, in the chest's frame. */
+function elbowPole(j: BatterJoints, side: 'L' | 'R', out: THREE.Vector3): THREE.Vector3 {
+  const shoulder = j[`shoulder${side}`];
+  out.subVectors(j[`elbow${side}`], shoulder);
+  tFwd.subVectors(j[`hand${side}`], shoulder).normalize();
+  out.addScaledVector(tFwd, -out.dot(tFwd));
+  return out.normalize().applyQuaternion(bQ.copy(j.chestQ).invert());
+}
+
 /**
  * Blends two batter poses structurally: interpolates pelvis, rotations, ankles and bat, reconstructs trunk from
  * rotations (preventing shoulder collapse), and re-solves all limbs with IK. When `liftArc` is true (returning from
- * follow-through to stance), guides the hands smoothly up and clear of the throat/chest.
+ * follow-through to stance), guides the hands out in front and the bat over the top, clear of the head.
  */
 function blendBatterJoints(from: BatterJoints, to: BatterJoints, t: number, out: BatterJoints, liftArc: boolean) {
   out.pelvis.lerpVectors(from.pelvis, to.pelvis, t);
@@ -194,7 +236,13 @@ function blendBatterJoints(from: BatterJoints, to: BatterJoints, t: number, out:
   out.ankleL.lerpVectors(from.ankleL, to.ankleL, t);
   out.ankleR.lerpVectors(from.ankleR, to.ankleR, t);
 
-  out.knob.lerpVectors(from.knob, to.knob, t);
+  deriveBatterTrunk(out);
+  // the hands go round with the chest, in front of it, never straight through
+  knobOnChest(from, out.knob).lerp(knobOnChest(to, tA), t);
+  const arc = liftArc ? Math.sin(Math.PI * t) : 0;
+  out.knob.y += 0.05 * arc;
+  out.knob.z += 0.1 * arc;
+  out.knob.applyQuaternion(out.chestQ).add(out.chest);
   bFrom.subVectors(from.tip, from.knob).normalize();
   bTo.subVectors(to.tip, to.knob).normalize();
   const dot = clamp(bFrom.dot(bTo), -1, 1);
@@ -208,18 +256,9 @@ function blendBatterJoints(from: BatterJoints, to: BatterJoints, t: number, out:
     bQ.setFromAxisAngle(bAxis, angle * t);
     bDir.copy(bFrom).applyQuaternion(bQ).normalize();
   }
-  if (liftArc) {
-    // bring the knob up and slightly forward over the shoulder so the bat never slices through the neck/chest
-    const arc = Math.sin(Math.PI * t);
-    out.knob.x += 0.14 * arc;
-    out.knob.y += 0.12 * arc;
-    out.knob.z += 0.08 * arc;
-    bDir.y += 0.5 * arc;
-    bDir.normalize();
-  }
-  out.tip.copy(out.knob).addScaledVector(bDir, BAT.length);
-
-  deriveBatterTrunk(out);
+  // and the bat comes back over the top, clear of the head
+  bDir.y += 1.5 * arc;
+  bDir.normalize();
   for (let n = 0; n < 4; n++) {
     let overMax = 0;
     for (const [shoulder, at] of [[out.shoulderL, BAT.handL], [out.shoulderR, BAT.handR]] as const) {
@@ -233,126 +272,155 @@ function blendBatterJoints(from: BatterJoints, to: BatterJoints, t: number, out:
   }
   out.tip.copy(out.knob).addScaledVector(bDir, BAT.length);
 
-  const forward = tFwd.set(0, 0, 1).applyQuaternion(out.pelvisQ);
-  tPole.set(0, 0, 0.6).applyQuaternion(out.footLQ).add(forward).add(out.hipL);
-  solveTwoBone(out.hipL, out.ankleL, tPole, BATTER_SEG.thigh, BATTER_SEG.shin, out.kneeL, out.ankleL);
-  tPole.set(0, 0, 0.6).applyQuaternion(out.footRQ).add(forward).add(out.hipR);
-  solveTwoBone(out.hipR, out.ankleR, tPole, BATTER_SEG.thigh, BATTER_SEG.shin, out.kneeR, out.ankleR);
+  solveLegs(out, out.ankleL, out.ankleR);
+  // the elbows turn over from where the one pose has them to where the other does
+  elbowPole(from, 'L', tPoleL).lerp(elbowPole(to, 'L', tA), t);
+  elbowPole(from, 'R', tPoleR).lerp(elbowPole(to, 'R', tA), t);
+  solveArms(out, bDir, tPoleL, tPoleR);
+}
 
-  tA.copy(out.knob).addScaledVector(bDir, BAT.handL);
-  tPole.set(lerp(0.5, 0.35, t), lerp(-0.35, -0.9, t), lerp(0.8, 0.3, t)).normalize().applyQuaternion(out.chestQ).add(out.shoulderL);
-  solveTwoBone(out.shoulderL, tA, tPole, BATTER_SEG.upper, BATTER_SEG.fore, out.elbowL, out.handL);
-  tB.copy(out.knob).addScaledVector(bDir, BAT.handR);
-  tPole.set(lerp(0.1, -0.6, t), lerp(-0.5, -0.65, t), lerp(0.85, -0.3, t)).normalize().applyQuaternion(out.chestQ).add(out.shoulderR);
-  solveTwoBone(out.shoulderR, tB, tPole, BATTER_SEG.upper, BATTER_SEG.fore, out.elbowR, out.handR);
+/** Turns the ankle of the rear foot about the ball of its foot, which stays on the ground at (x, z). */
+function ankleOver(x: number, z: number, footQ: THREE.Quaternion, out: THREE.Vector3): THREE.Vector3 {
+  out.set(0, ANKLE_H, -BALL).applyQuaternion(footQ);
+  return out.set(out.x + x, out.y, out.z + z);
 }
 
 /** Solves the batter's joints for a moment of the swing. Allocates nothing once built. */
 export class BatterPoser {
   readonly joints = createJoints();
   private readonly p = new Float64Array(NCH);
+  private readonly hands = new Float64Array(3);
+  private readonly aimed = new Float64Array(2);
   private readonly poles = new Float64Array(6);
   private readonly bat = new THREE.Vector3();
-  private readonly contactDir = new THREE.Vector3();
+  private readonly base = new THREE.Vector3();
+  /** what the cursor asks of the swing at the contact: the knob moved (m), the bat turned and raised (deg) */
+  private readonly offset = new THREE.Vector3();
+  private offsetHeading = 0;
+  private offsetRise = 0;
+  private aimX = NaN;
+  private aimY = NaN;
+
+  /** Hips, trunk, knob and the direction of the bat as they are keyed, the body going where the cursor is by `aim`. */
+  private body(v: number, x: number, y: number, aim: number) {
+    const { p, hands, aimed } = this;
+    TRACK.sample(v, p);
+    HANDS.sample(v, hands);
+    BAT_TRACK.sample(v, aimed);
+    const low = clamp((0.78 - y) / 0.5, -1, 1);
+    const out = clamp(x / 0.38, -1, 1);
+    // down after a low ball out of the knees, the hips and the side; up tall for a high one
+    p[C.cPitch] += (low > 0 ? 16 : 7) * low * aim;
+    p[C.pPitch] += 7 * Math.max(0, low) * aim;
+    p[C.cRoll] += 6 * low * aim;
+    p[C.py] -= (low > 0 ? 0.06 : -0.015) * Math.abs(low) * aim;
+    // out after an outside ball, the shoulders staying closed; turned through early and off the plate for an inside one
+    p[C.px] += (out > 0 ? 0.17 : 0.05) * out * aim;
+    p[C.cYaw] -= (out > 0 ? 9 : 14) * out * aim;
+    p[C.pYaw] -= (out > 0 ? 7 : 12) * out * aim;
+    p[C.cPitch] += 5 * out * aim;
+  }
+
+  private turnTrunk() {
+    const { p, joints: j } = this;
+    j.pelvisQ.setFromEuler(tE.set(p[C.pPitch] * RAD, p[C.pYaw] * RAD, 0, 'YXZ'));
+    j.chestQ.setFromEuler(tE.set(p[C.cPitch] * RAD, p[C.cYaw] * RAD, p[C.cRoll] * RAD, 'YXZ'));
+    j.pelvis.copy(this.base.set(p[C.px], p[C.py], p[C.pz]));
+    deriveBatterTrunk(j);
+    j.knob.set(this.hands[0], this.hands[1], this.hands[2]).applyQuaternion(j.chestQ).add(j.chest);
+  }
+
+  /** Lowers the hips to where the front leg reaches its foot. */
+  private keepFoot(x: number, y: number, z: number) {
+    const { joints: j, base } = this;
+    const flat = Math.hypot(j.hipL.x - x, j.hipL.z - z);
+    const over = j.hipL.y - y - Math.sqrt(Math.max(0, FRONT_LEG ** 2 - flat ** 2));
+    if (over <= 0) return;
+    base.y -= over;
+    j.pelvis.y -= over;
+    deriveBatterTrunk(j);
+  }
+
+  /** What has to change at the contact for the bat to lie through the cursor. */
+  private takeAim(x: number, y: number) {
+    if (x === this.aimX && y === this.aimY) return;
+    this.aimX = x;
+    this.aimY = y;
+    this.body(SWING.contact, x, y, 1);
+    this.turnTrunk();
+    contactKnob(x, y, tKnob);
+    this.offset.copy(tKnob).sub(this.joints.knob);
+    const d = tA.set(x, y, -Y_PLATE).sub(tKnob).normalize();
+    this.offsetHeading = Math.atan2(d.x, d.z) / RAD - this.aimed[0];
+    this.offsetRise = Math.asin(d.y) / RAD - this.aimed[1];
+  }
 
   /**
    * `v` = moment of the swing (SWING); `x`, `y` = where the meet cursor stands on the front of the plate, seen by a
    * right-hander; `time` (s) drives the waggle of the bat and the breathing in the stance, as strong as `alive`.
    */
   pose(v: number, x: number, y: number, time = 0, alive = 1): BatterJoints {
-    const { p, joints: j, bat } = this;
-    TRACK.sample(v, p);
+    const { p, joints: j, bat, aimed } = this;
+    this.takeAim(x, y);
     // the swing goes where the cursor is: hardest at the contact, nothing of it left in the follow-through
-    const aim = smooth(v, 1.1, 2) * (1 - smooth(v, 2, 2.6));
-    const low = clamp((0.78 - y) / 0.5, -1, 1);
-    p[C.cPitch] += 15 * low * aim;
-    p[C.py] -= 0.08 * Math.max(0, low) * aim;
-    // out after an outside ball; only a little way back off an inside one, the front leg keeps its foot down
-    p[C.px] += (x > 0 ? 0.14 : 0.08) * clamp(x / 0.38, -1, 1) * aim;
-
-    contactKnob(x, y, tKnob);
-    this.contactDir.set(x, y, -Y_PLATE).sub(tKnob).normalize();
-    p[C.ox] += (tKnob.x - p[C.ox]) * aim;
-    p[C.oy] += (tKnob.y - p[C.oy]) * aim;
-    p[C.oz] += (tKnob.z - p[C.oz]) * aim;
-
+    const aim = smooth(v, 1.1, 2) * (1 - smooth(v, 2, 2.65));
+    this.body(v, x, y, aim);
     const rest = (1 - smooth(v, 0, 0.3)) * alive;
     p[C.py] += 0.006 * Math.sin(time * 1.9) * rest;
     p[C.cPitch] += 0.8 * Math.sin(time * 1.9 + 0.5) * rest;
-    p[C.oy] += 0.01 * Math.sin(time * 2.6) * rest;
-    p[C.oz] += 0.012 * Math.sin(time * 2.1 + 1) * rest;
+    this.turnTrunk();
+    j.knob.addScaledVector(this.offset, aim);
+    j.knob.y += 0.01 * Math.sin(time * 2.6) * rest;
+    j.knob.z += 0.012 * Math.sin(time * 2.1 + 1) * rest;
 
     // the bat
-    let i = 0;
-    while (i < BAT_AT.length - 2 && v > BAT_AT[i + 1]) i++;
-    const key = (n: number) => (n === CONTACT_KEY ? this.contactDir : BAT_DIR[n]);
-    turn(key(i), key(i + 1), clamp((v - BAT_AT[i]) / (BAT_AT[i + 1] - BAT_AT[i]), 0, 1), bat);
+    const heading = (aimed[0] + this.offsetHeading * aim) * RAD;
+    const lowest = Math.asin(clamp((TIP_LOW - j.knob.y) / BAT.length, -1, 1));
+    const rise = Math.max(lowest, (aimed[1] + this.offsetRise * aim) * RAD);
+    bat.set(Math.sin(heading) * Math.cos(rise), Math.sin(rise), Math.cos(heading) * Math.cos(rise));
     bat.x += 0.07 * Math.sin(time * 2.6 + 0.4) * rest;
     bat.z += 0.09 * Math.sin(time * 2.1) * rest;
     bat.normalize();
-    j.knob.set(p[C.ox], p[C.oy], p[C.oz]);
     j.tip.copy(j.knob).addScaledVector(bat, BAT.length);
 
-    // trunk, moved as far as the arms need to hold the bat
-    j.pelvisQ.setFromEuler(tE.set(p[C.pPitch] * RAD, p[C.pYaw] * RAD, 0, 'YXZ'));
-    j.chestQ.setFromEuler(tE.set(p[C.cPitch] * RAD, p[C.cYaw] * RAD, p[C.cRoll] * RAD, 'YXZ'));
-    j.pelvis.set(p[C.px], p[C.py], p[C.pz]);
+    // never further off the front foot than its leg is long, a hair short of locked
+    this.keepFoot(FRONT_X, ANKLE_H + p[C.lLift], p[C.lz]);
+
+    // the trunk goes as far as the arms need to hold the bat
     tShift.set(0, 0, 0);
-    for (let n = 0; n < 8; n++) {
-      this.trunk();
-      let off = 0;
+    for (let n = 0; n < 10; n++) {
+      let worst = 0;
       for (const [shoulder, at] of [[j.shoulderL, BAT.handL], [j.shoulderR, BAT.handR]] as const) {
         const d = tA.copy(j.knob).addScaledVector(bat, at).sub(shoulder);
         const over = d.length() - ARM;
-        if (over <= 0) continue;
-        off = Math.max(off, over);
-        tShift.addScaledVector(d.normalize(), over * 0.8);
+        if (over <= worst) continue;
+        worst = over;
+        tB.copy(d).normalize();
       }
-      if (off < 1e-3) break;
+      if (worst < 1e-3) break;
+      tShift.addScaledVector(tB, worst);
       tShift.clampLength(0, SHIFT_MAX);
-      j.pelvis.set(p[C.px], p[C.py], p[C.pz]).add(tShift);
+      j.pelvis.copy(this.base).add(tShift);
+      deriveBatterTrunk(j);
     }
-    this.trunk();
+    this.keepFoot(FRONT_X, ANKLE_H + p[C.lLift], p[C.lz]);
 
     // the head keeps to the pitcher as far as the neck allows, then follows the ball down
     const headYaw = p[C.cYaw] + clamp(178 - p[C.cYaw], -78, 78);
     j.headQ.setFromEuler(tE.set((p[C.cPitch] * 0.2 + p[C.look]) * RAD, headYaw * RAD, 0, 'YXZ'));
     placeHead(j.neck, j.chestQ, j.headQ, j.head);
 
-    // legs
-    const forward = tFwd.set(0, 0, 1).applyQuaternion(j.pelvisQ);
-    j.hipL.set(0.1, -0.04, 0).applyQuaternion(j.pelvisQ).add(j.pelvis);
-    j.hipR.set(-0.1, -0.04, 0).applyQuaternion(j.pelvisQ).add(j.pelvis);
-    const heel = (pitch: number) => Math.max(0, Math.sin(pitch * RAD)) * TOE * 0.9;
+    // legs: knees out over the toes
     j.footLQ.setFromEuler(tE.set(p[C.lPitch] * RAD, p[C.lYaw] * RAD, 0, 'YXZ'));
     j.footRQ.setFromEuler(tE.set(p[C.rPitch] * RAD, p[C.rYaw] * RAD, 0, 'YXZ'));
-    // knees out over the toes
-    tA.set(FRONT_X, ANKLE_H + p[C.lLift] + heel(p[C.lPitch]), p[C.lz]);
-    tPole.set(0, 0, 0.6).applyQuaternion(j.footLQ).add(forward).add(j.hipL);
-    solveTwoBone(j.hipL, tA, tPole, BATTER_SEG.thigh, BATTER_SEG.shin, j.kneeL, j.ankleL);
-    tA.set(ANKLE_X, ANKLE_H + heel(p[C.rPitch]), p[C.rz]);
-    tPole.set(0, 0, 0.6).applyQuaternion(j.footRQ).add(forward).add(j.hipR);
-    solveTwoBone(j.hipR, tA, tPole, BATTER_SEG.thigh, BATTER_SEG.shin, j.kneeR, j.ankleR);
+    tA.set(FRONT_X, ANKLE_H + p[C.lLift], p[C.lz]);
+    solveLegs(j, tA, ankleOver(ANKLE_X + BALL, p[C.rz], j.footRQ, tB));
 
     // both hands on the handle, each elbow the way the moment of the swing folds it
     const e = this.poles;
     POLES.sample(v, e);
-    tA.copy(j.knob).addScaledVector(bat, BAT.handL);
-    tPole.set(e[0], e[1], e[2]).normalize().applyQuaternion(j.chestQ).add(j.shoulderL);
-    solveTwoBone(j.shoulderL, tA, tPole, BATTER_SEG.upper, BATTER_SEG.fore, j.elbowL, j.handL);
-    tB.copy(j.knob).addScaledVector(bat, BAT.handR);
-    tPole.set(e[3], e[4], e[5]).normalize().applyQuaternion(j.chestQ).add(j.shoulderR);
-    solveTwoBone(j.shoulderR, tB, tPole, BATTER_SEG.upper, BATTER_SEG.fore, j.elbowR, j.handR);
+    solveArms(j, bat, tPoleL.set(e[0], e[1], e[2]), tPoleR.set(e[3], e[4], e[5]));
     return j;
-  }
-
-  /** Chest, shoulders and neck over the hips. */
-  private trunk() {
-    const j = this.joints;
-    j.chest.set(0, 0.08, 0).applyQuaternion(j.pelvisQ).add(j.pelvis);
-    j.shoulderL.set(0.185, 0.41, -0.01).applyQuaternion(j.chestQ).add(j.chest);
-    j.shoulderR.set(-0.185, 0.41, -0.01).applyQuaternion(j.chestQ).add(j.chest);
-    j.neck.set(0, 0.46, 0).applyQuaternion(j.chestQ).add(j.chest);
   }
 }
 
@@ -364,10 +432,10 @@ export class BatterPoser {
 const LOAD_FROM = -440;
 const LOAD_TO = 90;
 /** From the contact to the end of the follow-through (ms). */
-export const FOLLOW_MS = 420;
+export const FOLLOW_MS = 460;
 /** Practice swing (素振り) timing: smooth stride + load before accelerating into the swing (no teleport). */
-export const PRACTICE_LOAD_MS = 155;
-export const PRACTICE_SWING_MS = 135;
+export const PRACTICE_LOAD_MS = 300;
+export const PRACTICE_SWING_MS = 150;
 
 /** The batter's moment while he waits: `ms` = time since the ball left the hand (negative during the delivery). */
 export const loadMoment = (ms: number) => SWING.loaded * smooth(ms, LOAD_FROM, LOAD_TO);
@@ -376,10 +444,10 @@ export const loadMoment = (ms: number) => SWING.loaded * smooth(ms, LOAD_FROM, L
 export function swingMoment(ms: number, contactMs: number): number {
   if (ms <= 0) return SWING.loaded;
   const c = Math.max(1, contactMs);
-  // the bat gathers speed all the way into the ball, then runs out smoothly
+  // the bat gathers speed all the way into the ball, keeps most of it through the extension, then runs out smoothly
   if (ms < c) return SWING.loaded + (ms / c) ** 1.6;
   const t = Math.min(1, (ms - c) / FOLLOW_MS);
-  return SWING.contact + 1 - (1 - t) ** 2.6;
+  return SWING.contact + 1 - (1 - t) ** 3.8;
 }
 
 /** Smooth full practice swing from stance (0) -> loaded (1) -> contact (2) -> finish (3). */

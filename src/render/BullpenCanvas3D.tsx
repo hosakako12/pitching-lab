@@ -75,6 +75,8 @@ const MITT_SOLID = 0.94;
 /** Seconds after the follow-through, or after a pitch let go, before the batter takes his stance again. */
 const POSE_HOLD = 0.28;
 const PRACTICE_HOLD_MS = 120;
+/** The whoosh of a swing is loudest about this long after it starts (ms). */
+const WHOOSH_LEAD_MS = 130;
 const TAKE_HOLD = 0.25;
 
 const KEYS: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] };
@@ -1078,6 +1080,8 @@ export const BullpenCanvas3D: React.FC = () => {
     let batFor: BullpenThrow | null = null;
     let swingFor: BattingSwing | null = null;
     let practiceFor: PracticeSwing | null = null;
+    /** the whoosh of the practice swing under way is still to come */
+    let whooshDue = false;
     let zonePathFor: BullpenThrow | null = null;
     let zonePath: ZoneBreakPath | null = null;
     /** what the batter is doing: waiting in his stance, loading, or swinging */
@@ -1234,10 +1238,13 @@ export const BullpenCanvas3D: React.FC = () => {
       }
       if (practice !== practiceFor) {
         practiceFor = practice;
-        if (practice) {
-          restartSwing = true;
-          if (st.soundEnabled) stadiumAudio.playSwingWhoosh(st.battingStyle);
-        }
+        whooshDue = !!practice;
+        if (practice) restartSwing = true;
+      }
+      // the air is cut as the bat comes through, not while he strides
+      if (whooshDue && practice && clock - practice.at >= PRACTICE_LOAD_MS + PRACTICE_SWING_MS - WHOOSH_LEAD_MS) {
+        whooshDue = false;
+        if (st.soundEnabled) stadiumAudio.playSwingWhoosh(st.battingStyle);
       }
       // --- the pitch at bat is over: the stands react and the booth makes the call
       const lastAtBat = bat ? st.battingLast : null;

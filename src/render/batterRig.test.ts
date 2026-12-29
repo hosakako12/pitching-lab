@@ -3,12 +3,15 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { TARGET_BOUNDS } from '../sim/bullpen';
 import { STRIKE_ZONE, Y_PLATE } from '../sim/physics';
 import {
-  BAT, BATTER_HEIGHT, BATTER_PARTS, BATTER_SEG, BatterPoser, BatterRig, FOLLOW_MS, loadMoment,
+  BAT, BATTER_HEIGHT, BATTER_PARTS, BATTER_SEG, BatterPoser, BatterRig, type BatterJoints, FOLLOW_MS, loadMoment,
   PRACTICE_LOAD_MS, PRACTICE_SWING_MS, practiceSwingMoment, SWING, swingMoment,
 } from './batterRig';
 import { fitBattingShot, fitBullpenShot, followLook, footerPx, headerPx } from './bullpenView';
+import { trunkGap } from './playerVisuals';
 
 const MOMENTS = Array.from({ length: 61 }, (_, i) => (i / 60) * SWING.finish);
+/** A point in the frame of the chest: +x his left, +y up, +z ahead. */
+const onChest = (j: BatterJoints, q: THREE.Vector3) => q.clone().sub(j.chest).applyQuaternion(j.chestQ.clone().invert());
 /** Cursor spots over the whole of its reach. */
 const AIMS = [TARGET_BOUNDS.x[0], -0.2, 0, 0.2, TARGET_BOUNDS.x[1]].flatMap((x) =>
   [TARGET_BOUNDS.z[0], 0.5, 0.78, 1.05, TARGET_BOUNDS.z[1]].map((z): [number, number] => [x, z]));
@@ -90,8 +93,9 @@ describe('BatterPoser', () => {
     const slot = p.pose(1.45, 0, 0.78, 0, 0);
     expect(yaw(slot.pelvisQ)).toBeGreaterThan(yaw(slot.chestQ) + 0.3);
     const end = p.pose(SWING.finish, 0, 0.78, 0, 0);
-    expect(end.tip.x).toBeLessThan(end.chest.x);
-    expect(end.tip.z).toBeGreaterThan(end.knob.z);
+    // over the front shoulder and down behind the back
+    expect(end.tip.z).toBeGreaterThan(end.chest.z + 0.25);
+    expect(onChest(end, end.tip).z).toBeLessThan(-0.25);
   });
 
   const deg = THREE.MathUtils.radToDeg;
@@ -131,9 +135,10 @@ describe('BatterPoser', () => {
   it('meets the ball with the front arm long, the rear elbow in the slot, the front leg a wall and the back foot on its toe', () => {
     for (const [x, z] of [[0, 0.78], [-0.2, 0.5], [0.2, 1.05]]) {
       const j = p.pose(SWING.contact, x, z, 0, 0);
-      expect(bend(j.shoulderL, j.elbowL, j.handL), `${x},${z}`).toBeLessThan(50);
+      // a high ball is hit with the hands up and nearer
+      expect(bend(j.shoulderL, j.elbowL, j.handL), `${x},${z}`).toBeLessThan(z > 1 ? 80 : 55);
       const rear = bend(j.shoulderR, j.elbowR, j.handR);
-      expect(rear, `${x},${z}`).toBeGreaterThan(55);
+      expect(rear, `${x},${z}`).toBeGreaterThan(z < 0.6 ? 35 : 55);
       expect(rear, `${x},${z}`).toBeLessThan(105);
       expect(bend(j.hipL, j.kneeL, j.ankleL), `${x},${z}`).toBeLessThan(40);
       // heel up, turned onto the toe
@@ -171,6 +176,62 @@ describe('BatterPoser', () => {
     }
   });
 
+  it('keeps both arms outside the trunk and the bat clear of the head and the ground at every moment and every aim', () => {
+    for (const [x, z] of AIMS) {
+      for (const v of MOMENTS) {
+        const j = p.pose(v, x, z, 0, 0);
+        const what = `v ${v.toFixed(2)} aim ${x},${z}`;
+        for (const s of ['L', 'R'] as const) {
+          const [shoulder, elbow, hand] = [j[`shoulder${s}`], j[`elbow${s}`], j[`hand${s}`]].map((q) => onChest(j, q));
+          // the upper arm may rest on the ribs, its bone never goes into them; the forearm stays off by its thickness
+          for (let t = 0.5; t <= 1; t += 0.1) expect(trunkGap(shoulder.clone().lerp(elbow, t)), `upper ${s} ${what}`).toBeGreaterThan(-0.01);
+          for (let t = 0; t <= 1; t += 0.1) expect(trunkGap(elbow.clone().lerp(hand, t)), `fore ${s} ${what}`).toBeGreaterThan(0.045);
+        }
+        const near = new THREE.Line3(j.knob, j.tip).closestPointToPoint(j.head, true, new THREE.Vector3());
+        expect(near.distanceTo(j.head), `head ${what}`).toBeGreaterThan(0.2);
+        expect(j.tip.y, `tip ${what}`).toBeGreaterThan(0.03);
+      }
+    }
+  });
+
+  it('lays the barrel back in the plane of the swing in the slot: tilted up behind the rear shoulder, never flat behind the hips', () => {
+    const j = p.pose(1.45, 0, 0.78, 0, 0);
+    const bat = j.tip.clone().sub(j.knob).normalize();
+    const rise = deg(Math.asin(bat.y));
+    expect(rise).toBeGreaterThan(25);
+    expect(rise).toBeLessThan(45);
+    expect(bat.z).toBeGreaterThan(0.7);
+    expect(j.tip.y).toBeGreaterThan(j.shoulderR.y);
+    // the knob leads, ahead of the rear shoulder toward the pitcher
+    expect(j.knob.z).toBeLessThan(j.shoulderR.z);
+  });
+
+  it('runs both arms out long after the ball: hands far ahead of the chest toward the pitcher, the bat pointing at him', () => {
+    for (const [x, z] of [[0, 0.78], [-0.2, 0.5], [0.2, 1.05]]) {
+      const j = p.pose(2.24, x, z, 0, 0);
+      for (const s of ['L', 'R'] as const) {
+        expect(j.chest.z - j[`hand${s}`].z, `${x},${z}`).toBeGreaterThan(0.38);
+        expect(j[`hand${s}`].distanceTo(j[`shoulder${s}`]), `${x},${z}`).toBeGreaterThan(0.5);
+      }
+      expect(j.tip.clone().sub(j.knob).normalize().z, `${x},${z}`).toBeLessThan(-0.8);
+      // the front leg stays firm under it, the chest is turned to the field
+      expect(bend(j.hipL, j.kneeL, j.ankleL), `${x},${z}`).toBeLessThan(45);
+      expect(deg(euler(j.chestQ).y) % 360, `${x},${z}`).toSatisfy((yaw: number) => Math.abs(Math.abs(yaw) - 180) < 20);
+    }
+  });
+
+  it('turns the bat round him in one sweep that never goes back', () => {
+    for (const [x, z] of [[0, 0.78], [-0.2, 0.5], [0.2, 1.05]]) {
+      const was = new THREE.Vector3();
+      for (let v = SWING.loaded + 0.1; v <= SWING.finish; v += 0.01) {
+        const j = p.pose(v, x, z, 0, 0);
+        const bat = j.tip.clone().sub(j.knob).setY(0).normalize();
+        if (v > SWING.loaded + 0.1) expect(was.z * bat.x - was.x * bat.z, `v ${v.toFixed(2)} aim ${x},${z}`).toBeGreaterThan(-1e-6);
+        was.copy(bat);
+      }
+    }
+  });
+
   it('moves without a jump in the stride and the follow-through', () => {
     const last = new THREE.Vector3();
     for (let i = 0; i <= 300; i++) {
@@ -198,6 +259,16 @@ describe('timing', () => {
         last = v;
       }
     }
+  });
+  it('carries the speed of the barrel through the ball instead of braking on it', () => {
+    const p = new BatterPoser();
+    const barrel = (ms: number) => {
+      const j = p.pose(swingMoment(ms, 130), 0, 0.78, 0, 0);
+      return new THREE.Vector3().lerpVectors(j.knob, j.tip, BAT.sweet / BAT.length);
+    };
+    const speed = (ms: number) => barrel(ms + 5).distanceTo(barrel(ms - 5)) / 0.01;
+    expect(speed(122)).toBeGreaterThan(28);
+    for (const ms of [138, 150, 165, 180]) expect(speed(ms), `${ms} ms`).toBeGreaterThan(0.7 * speed(122));
   });
   it('practice swing starts smoothly from stance (0), strides to loaded, hits contact, and finishes monotonically', () => {
     expect(practiceSwingMoment(0)).toBe(SWING.stance);
@@ -255,6 +326,24 @@ describe('BatterRig', () => {
     for (let i = 0; i < 30; i++) at(SWING.stance, 1 / 60);
     expect(at(SWING.stance, 1 / 60).distanceTo(stance)).toBeLessThan(1e-6);
     rig.dispose();
+  });
+});
+
+describe('the way back to the stance', () => {
+  it('brings the bat back over the top, clear of the head, the hands in front of the chest', () => {
+    vi.stubGlobal('document', { createElement: () => ({ getContext: () => null }) });
+    const rig = new BatterRig();
+    rig.update(SWING.finish, 0, 0.78, false, 0, 0, 0);
+    rig.crossfade(0.65, true);
+    const shown = (rig as unknown as { shown: BatterJoints }).shown;
+    for (let i = 0; i < 40; i++) {
+      rig.update(SWING.stance, 0, 0.78, false, 1 / 60, 0, 0);
+      const near = new THREE.Line3(shown.knob, shown.tip).closestPointToPoint(shown.head, true, new THREE.Vector3());
+      expect(near.distanceTo(shown.head), `frame ${i}`).toBeGreaterThan(0.18);
+      for (const h of [shown.handL, shown.handR]) expect(trunkGap(onChest(shown, h)), `frame ${i}`).toBeGreaterThan(0.06);
+    }
+    rig.dispose();
+    vi.unstubAllGlobals();
   });
 });
 

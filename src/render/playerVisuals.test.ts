@@ -84,6 +84,31 @@ describe('the sculpted body', () => {
   });
 });
 
+describe('the silhouette', () => {
+  /** widest the cloth of the trunk, hips and thighs gets either side of the middle within a band of heights (m) */
+  const half = (body: PlayerBody, lo: number, hi: number, of: (k: number) => boolean) => {
+    const { position } = body.cloth.geometry.attributes;
+    let w = 0;
+    for (let k = 0; k < position.count; k++) if (position.getY(k) >= lo && position.getY(k) <= hi && of(k)) w = Math.max(w, Math.abs(position.getX(k)));
+    return w;
+  };
+  it.each([['pitcher', pitcher], ['batter', batter]] as const)('%s: shoulders over a trim waist and hips narrower than the chest, no pear', (_, make) => {
+    const body = make();
+    const { rig } = body.cloth.geometry.attributes;
+    const trunk = (k: number) => rig.getX(k) === BONE.PELVIS || rig.getX(k) === BONE.CHEST;
+    const chest = half(body, 0.4, 0.5, trunk);
+    const waist = half(body, 0.12, 0.2, trunk);
+    // the seat and the tops of the thighs, not the forearms that hang beside them
+    const thighs = (['L', 'R'] as const).flatMap((side) => [limb(side, BONE.THIGH), limb(side, BONE.HAUNCH)]);
+    const seat = half(body, -0.1, 0.02, (k) => rig.getX(k) === BONE.PELVIS || thighs.includes(rig.getX(k)));
+    const shoulders = half(body, 0.4, 0.5, () => true);
+    expect(waist).toBeLessThan(chest * 0.8);
+    expect(seat).toBeLessThan(chest);
+    expect(seat).toBeLessThan(shoulders * 0.78);
+    body.dispose();
+  });
+});
+
 describe('the bones', () => {
   it('carry the body along with the joints: feet in the shoes, hands at the hands, the head in the cap', () => {
     const body = pitcher();

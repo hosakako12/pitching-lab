@@ -167,18 +167,25 @@ const shotOf = (lens: Lens, viewHeight: number): BullpenShot => ({
 
 /** Half the width at the plate that batting practice shows at least (m), and how far out on the batter's side. */
 const BATTER_HALF_M = 0.7;
-const BATTER_SIDE_M = 0.82;
+const BATTER_SIDE_M = 0.92;
+/** The top of the helmet of the batter standing in his box (scene y, z), and the room it keeps to the edge (CSS px). */
+const HELMET = { y: 1.6, z: 0 } as const;
+const HELMET_PX = 4;
 
 /**
  * Batting practice from the same spot behind the plate with everything at its real size: on a narrow view the lens is a
- * little shorter and turned a touch to the batter's side, so that he stands in it beside the zone. Most of the height
- * to spare is over him.
+ * little shorter and turned a touch to the batter's side, so that he stands in it beside the zone, his helmet under the
+ * top edge. Most of the height to spare is over him.
  */
 export function fitBattingShot(
   viewWidth: number, viewHeight: number, batterLefty = false, insets = viewInsets(viewHeight, 'bat'),
 ): BullpenShot {
   const most = ((viewWidth / 2) * CAMERA_FROM_PLATE_M) / BATTER_HALF_M;
-  const lens = fitLens(viewWidth, viewHeight, insets, TARGET_BOUNDS.z[0], TARGET_BOUNDS.x[1], CAP_RISE, 0, most, 0.62);
+  const fit = (longest: number) =>
+    fitLens(viewWidth, viewHeight, insets, TARGET_BOUNDS.z[0], TARGET_BOUNDS.x[1], CAP_RISE, 0, longest, 0.62);
+  let lens = fit(most);
+  const helmet = rise(HELMET.y, CAMERA_POS.z - HELMET.z);
+  for (let i = 0; i < 40 && lens.f * Math.tan(helmet + lens.tilt) > viewHeight / 2 - HELMET_PX; i++) lens = fit(lens.f * 0.985);
   const shot = shotOf(lens, viewHeight);
   const missing = Math.max(0, BATTER_SIDE_M * (lens.f / CAMERA_FROM_PLATE_M) - viewWidth / 2);
   shot.look.x = (batterLefty ? 1 : -1) * (missing / lens.f) * (shot.pos.z - shot.look.z);

@@ -36,7 +36,7 @@ const lerp = THREE.MathUtils.lerp;
 // Keyframes
 // ---------------------------------------------------------------------------------------------------------------------
 
-const KT = [0, DELIVERY.lift, 0.49, 0.61, 0.73, DELIVERY.strike, LAYBACK, DELIVERY.release, 1.1, 1.24, 1.46, DELIVERY.finish];
+const KT = [0, DELIVERY.lift, 0.5, 0.62, 0.74, DELIVERY.strike, LAYBACK, DELIVERY.release, 1.09, 1.22, 1.44, DELIVERY.finish];
 
 /** Channels of a pose. Angles in degrees; positions in the rig's frame. */
 const C = {
@@ -51,39 +51,38 @@ const NCH = 19;
  */
 /*
  * The trunk tips forward gradually, the way an ace's does: nearly upright to the foot strike, about a third of the way
- * over at the release, a little more in the follow-through, never folded in half. The hips open before the shoulders
- * (some 35 degrees apart at the foot strike). The lifted knee comes up over the rubber, its shin hanging under it.
+ * over at the release, a little more in the follow-through, never folded in half. In the set the knees are soft; as the
+ * front knee comes up the hips coil a little past square, then lead down the mound over a loading back leg. They open
+ * some 45 degrees before the shoulders at the foot strike; the front leg straightens against the stride and turns the
+ * run into the whip of the trunk. He comes round over it, the back foot swinging up behind, and lands ready to field.
  */
 //                set    lift   break  down   stride strike lay    release      follow        finish
 const KEYS: number[][] = [
-  /* px     */ [0, 0, 0, -0.01, -0.04, -0.1, -0.19, -0.26, -0.27, -0.25, -0.22, -0.2],
-  /* py     */ [1, 0.99, 0.95, 0.89, 0.82, 0.77, 0.79, 0.81, 0.85, 0.87, 0.89, 0.91],
-  /* pz     */ [0.2, 0.12, 0.24, 0.45, 0.72, 0.98, 1.1, 1.19, 1.3, 1.36, 1.41, 1.44],
-  /* pYaw   */ [-90, -102, -98, -90, -70, -38, -8, 8, 18, 22, 14, 4],
-  /* pPitch */ [2, -1, 0, 2, 4, 6, 10, 14, 18, 19, 14, 9],
+  /* px     */ [0.01, 0.02, 0.02, 0, -0.04, -0.1, -0.19, -0.26, -0.27, -0.25, -0.26, -0.32],
+  /* py     */ [0.975, 0.98, 0.935, 0.86, 0.8, 0.765, 0.785, 0.82, 0.835, 0.85, 0.865, 0.86],
+  /* pz     */ [0.2, 0.13, 0.25, 0.47, 0.77, 1.05, 1.1, 1.13, 1.2, 1.29, 1.42, 1.5],
+  /* pYaw   */ [-90, -112, -106, -93, -72, -40, -6, 8, 20, 30, 20, 2],
+  /* pPitch */ [6, 1, 3, 5, 6, 7, 10, 14, 19, 21, 18, 16],
   /* pRoll  */ [0, -2, 4, 8, 7, 2, 0, 0, 0, 0, 0, 0],
-  /* cYaw   */ [-88, -104, -100, -95, -88, -80, -24, 14, 34, 44, 30, 18],
-  /* cPitch */ [4, 2, 3, 4, 5, 12, 24, 34, 41, 42, 32, 20],
-  /* cRoll  */ [0, -2, 5, 9, 8, 3, 0, 0, 0, 0, 0, 0],
-  /* lx     */ [0.01, -0.35, -0.31, -0.21, -0.13, -0.1, -0.1, -0.1, -0.1, -0.1, -0.1, -0.1],
-  /* lLift  */ [0, 0.4, 0.3, 0.15, 0.08, 0, 0, 0, 0, 0, 0, 0],
-  /* lz     */ [0.36, 0.2, 0.42, 0.82, 1.22, 1.58, 1.58, 1.58, 1.58, 1.58, 1.58, 1.58],
-  /* lYaw   */ [-86, -84, -74, -58, -36, -12, -8, -8, -8, -8, -8, -8],
-  /* lPitch */ [0, 25, 16, 4, -6, 0, 0, 0, 0, 0, 0, 0],
-  /* rx     */ [0, 0, 0, 0, -0.02, -0.06, -0.14, -0.24, -0.3, -0.36, -0.43, -0.46],
-  /* rLift  */ [0, 0, 0, 0, 0, 0, 0.02, 0.06, 0.22, 0.38, 0.2, 0],
-  /* rz     */ [0.05, 0.05, 0.05, 0.05, 0.08, 0.2, 0.46, 0.62, 0.8, 0.96, 1.28, 1.5],
-  /* rYaw   */ [-90, -90, -90, -90, -84, -62, -32, -12, 0, 6, 0, -4],
-  /* rPitch */ [0, 0, 0, 0, 14, 42, 58, 64, 70, 66, 28, 0],
+  /* cYaw   */ [-88, -108, -104, -97, -92, -85, -22, 14, 38, 54, 40, 8],
+  /* cPitch */ [9, 7, 7, 7, 8, 12, 26, 35, 40.5, 42, 34, 24],
+  /* cRoll  */ [0, 0, 5, 9, 8, 3, 0, 0, 0, 0, 0, 0],
+  /* lx     */ [0.02, -0.33, -0.32, -0.24, -0.15, -0.1, -0.1, -0.1, -0.1, -0.1, -0.1, -0.1],
+  /* lLift  */ [0, 0.46, 0.35, 0.17, 0.09, 0, 0, 0, 0, 0, 0, 0],
+  /* lz     */ [0.37, 0.19, 0.4, 0.83, 1.27, 1.63, 1.63, 1.63, 1.63, 1.63, 1.63, 1.63],
+  /* lYaw   */ [-86, -96, -84, -62, -36, -12, -8, -8, -8, -8, -8, -8],
+  /* lPitch */ [0, 28, 20, 6, -6, 0, 0, 0, 0, 0, 0, 0],
+  /* rx     */ [0, 0, 0, 0, -0.02, -0.06, -0.14, -0.22, -0.3, -0.38, -0.5, -0.58],
+  /* rLift  */ [0, 0, 0, 0, 0, 0, 0.02, 0.07, 0.24, 0.42, 0.24, 0],
+  /* rz     */ [0.05, 0.05, 0.05, 0.06, 0.16, 0.36, 0.53, 0.64, 0.76, 0.9, 1.22, 1.5],
+  /* rYaw   */ [-90, -90, -90, -90, -84, -62, -32, -12, 2, 10, 0, -10],
+  /* rPitch */ [0, 0, 0, 0, 14, 42, 58, 66, 74, 72, 30, 0],
 ];
 
 /** No overshoot: a lifted knee never kicks past its key. */
 const TRACK = new KeyTrack(KT, KEYS);
 /** Phase-shifted pelvic drive so the hips begin drifting down the mound slightly ahead of the knee apex (no robotic freeze). */
-const PZ_TRACK = new KeyTrack(
-  [0, 0.32, 0.46, 0.59, 0.72, DELIVERY.strike, LAYBACK, DELIVERY.release, 1.1, 1.24, 1.46, DELIVERY.finish],
-  [[0.2, 0.13, 0.24, 0.45, 0.72, 0.98, 1.1, 1.19, 1.3, 1.36, 1.41, 1.44]],
-);
+const PZ_TRACK = new KeyTrack([0, 0.31, 0.46, 0.6, 0.73, ...KT.slice(5)], [KEYS[C.pz]]);
 /** Throwing wrist snap & forearm pronation (deg): cocked back in layback, neutral at release, snapped down & pronated after. */
 const WRIST_TRACK = new KeyTrack(
   [0, DELIVERY.strike, LAYBACK, DELIVERY.release, 1.08, 1.25, 1.5, DELIVERY.finish],
@@ -145,45 +144,62 @@ class ArmTrack {
 }
 
 const GLOVE_ARM = new ArmTrack([
-  { u: 0, upper: [0.32, -0.9, 0.28], fore: [-0.62, 0.2, 0.76] },
-  { u: DELIVERY.lift + 0.03, upper: [0.36, -0.82, 0.42], fore: [-0.66, 0.42, 0.62] },
-  { u: 0.52, upper: [0.46, -0.74, 0.48], fore: [-0.32, 0.2, 0.91] },
-  // out toward the plate, elbow up with a slight athletic bend
-  { u: 0.63, upper: [0.82, -0.42, 0.4], fore: [0.48, 0.1, 0.85] },
-  { u: 0.74, upper: [0.94, -0.12, 0.3], fore: [0.84, 0.14, 0.52] },
-  { u: DELIVERY.strike, upper: [0.93, -0.14, 0.3], fore: [0.74, 0.2, 0.64] },
+  // the glove settled before the chest, up with the knee
+  { u: 0, upper: [0.34, -0.93, 0.06], fore: [-0.6, 0.4, 0.68] },
+  { u: DELIVERY.lift + 0.03, upper: [0.38, -0.88, 0.26], fore: [-0.64, 0.5, 0.6] },
+  { u: 0.52, upper: [0.55, -0.7, 0.46], fore: [-0.12, 0.12, 0.98] },
+  // the elbow leads it out to the plate, bent all the way
+  { u: 0.63, upper: [0.86, -0.4, 0.32], fore: [0.4, 0.26, 0.82] },
+  { u: 0.74, upper: [0.95, -0.2, 0.22], fore: [0.58, 0.32, 0.68] },
+  { u: DELIVERY.strike, upper: [0.95, -0.22, 0.2], fore: [0.6, 0.32, 0.66] },
   // pulled in: the elbow drives down and back, the glove ends on the left ribs
-  { u: LAYBACK, upper: [0.74, -0.66, 0.05], fore: [0.08, 0.46, 0.88] },
-  { u: DELIVERY.release, upper: [0.42, -0.88, -0.2], fore: [-0.48, 0, 0.86] },
-  { u: 1.25, upper: [0.46, -0.85, -0.24], fore: [-0.42, 0.04, 0.9] },
-  { u: DELIVERY.finish, upper: [0.4, -0.86, 0.32], fore: [-0.34, 0.2, 0.92] },
+  { u: LAYBACK, upper: [0.76, -0.64, 0.08], fore: [-0.08, 0.42, 0.9] },
+  { u: DELIVERY.release, upper: [0.52, -0.83, -0.2], fore: [-0.56, 0.32, 0.76] },
+  { u: 1.25, upper: [0.58, -0.76, -0.3], fore: [-0.46, 0.2, 0.86] },
+  { u: DELIVERY.finish, upper: [0.34, -0.8, 0.48], fore: [-0.42, -0.02, 0.9] },
 ]);
 
-/** The throwing arm for an arm slot, with the directions solved for its release. */
-function throwingArm(alpha: number, upper: Dir, fore: Dir): ArmTrack {
+/** After the release: where the hand goes, from the front knee (m, the rig's frame), and to which side the elbow points. */
+interface FollowKey {
+  u: number;
+  hand: Dir;
+  /** in the chest's frame */
+  pole: Dir;
+}
+/** Out after the ball, then down and across the body to the outside of the front knee, and up again to field. */
+const FOLLOW: readonly FollowKey[] = [
+  { u: 1.05, hand: [-0.08, 0.58, 0.9], pole: [-0.8, 0.3, 0.3] },
+  { u: 1.12, hand: [0.16, 0.22, 0.5], pole: [-0.7, 0.2, 0.6] },
+  { u: 1.22, hand: [0.27, 0.03, 0.1], pole: [-0.5, 0.2, 0.85] },
+  { u: 1.42, hand: [0.16, 0.24, 0.16], pole: [-0.6, -0.1, 0.8] },
+];
+/** Farthest the hand gets from the shoulder in it: the elbow stays soft (m). */
+const FOLLOW_REACH = 0.632;
+
+/** The throwing arm for an arm slot, with the directions solved for its release and its follow-through. */
+function throwingArm(alpha: number, upper: Dir, fore: Dir, follow: readonly ArmKey[]): ArmTrack {
   // a low slot carries the ball lower and wider into the cocking
   const low = lowSlot(alpha);
-  const layUpper: Dir = [-0.92, 0.08, 0.38];
-  const layFore: Dir = [-0.31, 0.31 - 0.2 * low, -0.9];
+  const layUpper: Dir = [-0.93, 0.1 - 0.06 * low, 0.35];
+  const layFore: Dir = [-0.24 - 0.1 * low, 0.2 - 0.12 * low, -0.95];
   const mix = (a: Dir, b: Dir, t: number): Dir => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
   return new ArmTrack([
-    { u: 0, upper: [-0.32, -0.9, 0.28], fore: [0.62, 0.2, 0.76] },
-    { u: DELIVERY.lift + 0.03, upper: [-0.36, -0.82, 0.42], fore: [0.66, 0.42, 0.62] },
-    // the hands break slightly after leg apex: down past the thigh, then back and up in one circle on the throwing side
-    { u: 0.52, upper: [-0.4, -0.88, 0.22], fore: [0.2, -0.45, 0.87] },
-    { u: 0.63, upper: [-0.55, -0.8, 0.05], fore: [-0.3, -0.9, 0.32] },
-    { u: 0.76, upper: [-0.96, -0.06, -0.06], fore: [-0.38, 0.76 - 0.28 * low, 0.34] },
+    { u: 0, upper: [-0.32, -0.94, 0.06], fore: [0.7, 0.38, 0.64] },
+    { u: DELIVERY.lift + 0.03, upper: [-0.36, -0.88, 0.26], fore: [0.74, 0.46, 0.56] },
+    // the hands break by the thigh; then one circle on the throwing side: thumb down, back with a bent elbow, the
+    // forearm turning up about the upper arm from under it, through level, to over it
+    { u: 0.51, upper: [-0.42, -0.9, 0.12], fore: [0.12, -0.5, 0.86], bend: 58 },
+    { u: 0.61, upper: [-0.68, -0.72, -0.14], fore: [-0.2, -0.86, 0.46], bend: 52 },
+    { u: 0.69, upper: [-0.9, -0.36, -0.22], fore: [-0.1, -0.62, 0.78], bend: 72 },
+    { u: 0.77, upper: [-0.98, -0.02, -0.2], fore: [-0.12, 0.36, 0.92], bend: 88 },
     // the ball up over the elbow at the foot strike
-    { u: DELIVERY.strike, upper: [-0.98, 0.02, -0.12], fore: [-0.24 - 0.1 * low, 0.94 - 0.35 * low, 0.2 + 0.3 * low] },
+    { u: DELIVERY.strike, upper: [-0.98, 0.05 - 0.05 * low, -0.12], fore: [-0.14 - 0.1 * low, 0.94 - 0.35 * low, 0.3 + 0.3 * low], bend: 90 },
     // the elbow leads to the plate, the forearm lies back behind it, then snaps through last
-    { u: LAYBACK, upper: layUpper, fore: layFore },
-    { u: 0.972, upper: mix(layUpper, upper, 0.65), fore: mix(layFore, fore, 0.18), bend: 54 },
+    { u: LAYBACK, upper: layUpper, fore: layFore, bend: 94 },
+    { u: 0.972, upper: mix(layUpper, upper, 0.65), fore: mix(layFore, fore, 0.18), bend: 60 },
     { u: DELIVERY.release, upper, fore },
-    // out after the ball, then down and across the body, past the front hip and knee
-    { u: 1.05, upper: mix(upper, [-0.46, -0.28, 0.84], 0.72), fore: [-0.12, -0.58, 0.8] },
-    { u: 1.15, upper: [-0.28, -0.44, 0.85], fore: [0.2, -0.74, 0.64] },
-    { u: 1.28, upper: [0.28, -0.66, 0.68], fore: [0.66, -0.74, 0.2] },
-    { u: DELIVERY.finish, upper: [-0.4, -0.86, 0.32], fore: [0.34, 0.16, 0.92] },
+    ...follow,
+    { u: DELIVERY.finish, upper: [-0.34, -0.8, 0.48], fore: [0.42, 0.02, 0.9] },
   ]);
 }
 
@@ -194,7 +210,9 @@ const RELEASE_REACH = Math.sqrt(SEG.upper ** 2 + SEG.fore ** 2 + 2 * SEG.upper *
  * How far the arm reaches ahead of the shoulder at the release, against its reach along the slot: out in front of the
  * trunk, in the plane of the shoulder blade, so that the shoulder stays high and back and the trunk need not fold over.
  */
-const RELEASE_AHEAD = 0.76;
+const RELEASE_AHEAD = 0.88;
+/** From the front hip to its ankle at the release (m): some 17 degrees short of straight. */
+const BRACE = 0.88;
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Pose solver
@@ -337,8 +355,10 @@ export class PitcherPoser {
   private readonly wristBuf = new Float64Array(2);
   private readonly release = new THREE.Vector3();
   private readonly delta = new THREE.Vector3();
+  /** how much shorter he strides (m): a tall release needs the front foot nearer for its leg to brace on the ground */
+  private stride = 0;
   private alpha = 40;
-  private arm = throwingArm(40, [-0.9, 0.2, 0.3], [-0.6, 0.6, 0.5]);
+  private arm = throwingArm(40, [-0.9, 0.2, 0.3], [-0.6, 0.6, 0.5], []);
 
   /** Where the ball leaves the hand (rig frame) and the arm slot it is thrown from (deg). */
   setRelease(local: THREE.Vector3, alpha: number) {
@@ -348,16 +368,32 @@ export class PitcherPoser {
     // bring the throwing shoulder to where the arm reaches the release along its slot, a little bent
     const a = alpha * RAD;
     this.delta.set(0, 0, 0);
+    this.stride = 0;
     const j = this.pose(DELIVERY.release, 0, 0);
     tC.set(-Math.cos(a), Math.sin(a), RELEASE_AHEAD).setLength(RELEASE_REACH);
     this.delta.copy(local).sub(tC).sub(j.shoulderR);
     this.pose(DELIVERY.release, 0, 0);
+    // the front leg nearly straight against the stride, never locked, its foot flat on the slope
+    const landed = KEYS[C.lz][KT.indexOf(DELIVERY.strike)];
+    const down = j.hipL.y - groundAt(j.ankleL.x, landed) - ANKLE_H;
+    const ahead = Math.sqrt(Math.max(0, BRACE ** 2 - down ** 2 - (j.hipL.x - j.ankleL.x) ** 2));
+    this.stride = clamp(j.hipL.z + ahead - landed, -0.2, 0.03);
+    this.pose(DELIVERY.release, 0, 0);
     // elbow leads slightly ahead at release so the upper arm stays in plane
     const pole = tPole.set(0, -1, 0.1).applyQuaternion(j.chestQ).add(j.shoulderR);
     solveTwoBone(j.shoulderR, local, pole, SEG.upper, SEG.fore, j.elbowR, j.handR);
-    const inv = tQ.copy(j.chestQ).invert();
-    const turned = (from: THREE.Vector3, to: THREE.Vector3): Dir => tD.subVectors(to, from).applyQuaternion(inv).toArray();
-    this.arm = throwingArm(alpha, turned(j.shoulderR, j.elbowR), turned(j.elbowR, j.handR));
+    const turned = (from: THREE.Vector3, to: THREE.Vector3): Dir =>
+      tD.subVectors(to, from).applyQuaternion(tQ.copy(j.chestQ).invert()).toArray();
+    const upper = turned(j.shoulderR, j.elbowR);
+    const fore = turned(j.elbowR, j.handR);
+    const follow = FOLLOW.map((k): ArmKey => {
+      this.pose(k.u, 0, 0);
+      const hand = tC.set(...k.hand).add(j.kneeL).sub(j.shoulderR).clampLength(0, FOLLOW_REACH).add(j.shoulderR);
+      tPole.set(...k.pole).applyQuaternion(j.chestQ).add(j.shoulderR);
+      solveTwoBone(j.shoulderR, hand, tPole, SEG.upper, SEG.fore, j.elbowR, j.handR);
+      return { u: k.u, upper: turned(j.shoulderR, j.elbowR), fore: turned(j.elbowR, j.handR) };
+    });
+    this.arm = throwingArm(alpha, upper, fore, follow);
   }
 
   /** How much of the hips' correction for the release applies: from the stride on, and less after the release. */
@@ -391,6 +427,7 @@ export class PitcherPoser {
     // the feet go along sideways, so that the hips stay over them: the front one lands there and stays
     p[C.lx] += this.delta.x * 0.85 * smooth(u, DELIVERY.lift, DELIVERY.strike);
     p[C.rx] += this.delta.x * 0.75 * w;
+    p[C.lz] += this.stride * smooth(u, DELIVERY.lift, DELIVERY.strike);
     // natural breathing in the set and after landing in the fielding finish
     const rest = (1 - smooth(u, 0, 0.08)) + 0.7 * smooth(u, DELIVERY.finish - 0.18, DELIVERY.finish);
     p[C.py] += 0.006 * Math.sin(time * 1.7) * rest * breath;

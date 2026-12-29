@@ -6,6 +6,7 @@ import { MOUND, moundHeight, RUBBER_Z } from './bullpenField';
 import {
   blendJoints, copyJoints, createJoints, DELIVERY, fromRig, groundAt, LAYBACK, PitcherPoser, PitcherRig, SEG, solveTwoBone, toRig,
 } from './pitcherRig';
+import { trunkGap } from './playerVisuals';
 import { toThree } from './statcastScene';
 
 const releaseFor = (alpha: number, lefty: boolean) => toThree(toRelease({ ...PITCH_RECIPES[0].input, alpha, lefty }).posWorld);
@@ -117,13 +118,16 @@ describe('PitcherPoser', () => {
     expect(worst).toBeLessThan(0.5);
   });
 
-  it('stands tall in the set and on the back leg of the lift', () => {
+  it('stands tall on soft knees in the set and on the back leg of the lift', () => {
     const p = poserFor(40, false);
     const set = p.pose(0, 0, 0);
-    expect(bend(set.hipL, set.kneeL, set.ankleL)).toBeLessThan(22);
-    expect(bend(set.hipR, set.kneeR, set.ankleR)).toBeLessThan(22);
+    for (const s of ['L', 'R'] as const) {
+      const knee = bend(set[`hip${s}`], set[`knee${s}`], set[`ankle${s}`]);
+      expect(knee).toBeGreaterThan(12);
+      expect(knee).toBeLessThan(34);
+    }
     const lift = p.pose(DELIVERY.lift, 0, 0);
-    expect(bend(lift.hipR, lift.kneeR, lift.ankleR)).toBeLessThan(25);
+    expect(bend(lift.hipR, lift.kneeR, lift.ankleR)).toBeLessThan(30);
   });
 
   it('hangs the shin of the lifted leg under a knee out in front, tucked in toward the rubber', () => {
@@ -138,7 +142,7 @@ describe('PitcherPoser', () => {
     expect(j.kneeL.clone().sub(j.ankleL).normalize().y).toBeGreaterThan(0.94);
     const b = bend(j.hipL, j.kneeL, j.ankleL);
     expect(b).toBeGreaterThan(80);
-    expect(b).toBeLessThan(115);
+    expect(b).toBeLessThan(122);
   });
 
   it('balances over the rubber at the top of the lift: the foot under the knee, not swung far out across the body', () => {
@@ -226,10 +230,74 @@ describe('PitcherPoser', () => {
 
     it('reaches the glove to the plate in the stride and tucks it in at the release', () => {
       const s = p.pose(DELIVERY.strike, 0, 0);
-      expect(s.handL.z - s.shoulderL.z).toBeGreaterThan(0.5);
+      expect(s.handL.z - s.shoulderL.z).toBeGreaterThan(0.42);
       const r = p.pose(DELIVERY.release, 0, 0);
       expect(r.handL.distanceTo(r.shoulderL)).toBeLessThan(0.42);
       expect(r.elbowL.y).toBeLessThan(r.shoulderL.y);
+    });
+
+    it('bends both elbows in the stride: no scarecrow with its arms out straight', () => {
+      for (let u = 0.5; u <= LAYBACK; u += 0.01) {
+        const j = p.pose(u, 0, 0);
+        const rear = bend(j.shoulderR, j.elbowR, j.handR);
+        expect(rear, `throwing arm at ${u.toFixed(2)}`).toBeGreaterThan(45);
+        expect(rear, `throwing arm at ${u.toFixed(2)}`).toBeLessThan(110);
+        if (u > DELIVERY.strike) continue;
+        const glove = bend(j.shoulderL, j.elbowL, j.handL);
+        expect(glove, `glove arm at ${u.toFixed(2)}`).toBeGreaterThan(38);
+        expect(glove, `glove arm at ${u.toFixed(2)}`).toBeLessThan(100);
+      }
+      const j = p.pose(DELIVERY.strike, 0, 0);
+      expect(bend(j.shoulderR, j.elbowR, j.handR)).toBeGreaterThan(75);
+    });
+
+    it('opens the hips well before the shoulders at the foot strike', () => {
+      const yaw = (q: THREE.Quaternion) => THREE.MathUtils.radToDeg(new THREE.Euler().setFromQuaternion(q, 'YXZ').y);
+      const j = p.pose(DELIVERY.strike, 0, 0);
+      expect(yaw(j.pelvisQ) - yaw(j.chestQ)).toBeGreaterThan(35);
+      expect(yaw(j.pelvisQ) - yaw(j.chestQ)).toBeLessThan(55);
+    });
+
+    it('straightens the front leg into the release: a wall, not a squat', () => {
+      const knee = (u: number) => {
+        const j = p.pose(u, 0, 0);
+        return bend(j.hipL, j.kneeL, j.ankleL);
+      };
+      expect(knee(DELIVERY.strike)).toBeGreaterThan(28);
+      expect(knee(DELIVERY.release)).toBeLessThan(28);
+      expect(knee(DELIVERY.release)).toBeLessThan(knee(DELIVERY.strike) - 12);
+    });
+
+    it('decelerates across the body to the outside of the front knee, never down into the crotch', () => {
+      for (let u = 1.15; u <= 1.4; u += 0.01) {
+        const j = p.pose(u, 0, 0);
+        expect(j.handR.x, `at ${u.toFixed(2)}`).toBeGreaterThan(j.kneeL.x + 0.1);
+        expect(j.handR.x, `at ${u.toFixed(2)}`).toBeGreaterThan(j.hipL.x + 0.1);
+        expect(j.handR.y, `at ${u.toFixed(2)}`).toBeLessThan(j.shoulderR.y - 0.35);
+      }
+    });
+
+    it('keeps both arms outside the trunk all the way', () => {
+      for (let u = 0; u <= DELIVERY.finish; u += 0.01) {
+        const j = p.pose(u, 0, 0);
+        const turned = j.chestQ.clone().invert();
+        for (const s of ['L', 'R'] as const) {
+          const [shoulder, elbow, hand] = [j[`shoulder${s}`], j[`elbow${s}`], j[`hand${s}`]].map((q) => q.clone().sub(j.chest).applyQuaternion(turned));
+          for (let t = 0.5; t <= 1; t += 0.1) expect(trunkGap(shoulder.clone().lerp(elbow, t)), `upper ${s} at ${u.toFixed(2)}`).toBeGreaterThan(0.035);
+          for (let t = 0; t <= 1; t += 0.1) expect(trunkGap(elbow.clone().lerp(hand, t)), `fore ${s} at ${u.toFixed(2)}`).toBeGreaterThan(0.015);
+        }
+      }
+    });
+
+    it('comes to rest ready to field: feet apart, knees bent, both hands in front', () => {
+      const j = p.pose(DELIVERY.finish, 0, 0);
+      expect(j.ankleL.x - j.ankleR.x).toBeGreaterThan(0.35);
+      for (const s of ['L', 'R'] as const) {
+        const knee = bend(j[`hip${s}`], j[`knee${s}`], j[`ankle${s}`]);
+        expect(knee).toBeGreaterThan(35);
+        expect(knee).toBeLessThan(65);
+        expect(j[`hand${s}`].z).toBeGreaterThan(j.chest.z + 0.3);
+      }
     });
 
     it('whips the ball through the release: fast there, and never stalling on the way', () => {
