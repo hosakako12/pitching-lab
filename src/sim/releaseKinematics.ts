@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { BALL_RADIUS_M } from './physics';
 import {
-  resolveGripStyle, resolveSeam, type GripStyleId, type PitchSimulationResult, type SeamGripId, type SeamOrientationId,
+  activePress, resolveGripStyle, resolveSeam, type GripStyleId, type PitchSimulationResult, type SeamGripId, type SeamOrientationId,
 } from './pitchModel';
 import { clamp } from './rng';
 
@@ -335,6 +335,18 @@ function describePullDirectionJa(f: THREE.Vector3, lefty: boolean): string {
   return `${dirs.join('・')}方向へ擦り切る`;
 }
 
+const LEADING: [FingerId, FingerId] = ['index', 'middle'];
+const LEADING_CIRCLE: [FingerId, FingerId] = ['middle', 'ring'];
+/** The two fingers that share the load of a grip, thumb side first; null when only one of them can press. */
+export const pressPair = (style: GripStyleId): [FingerId, FingerId] | null =>
+  style === 'spike' ? null : style === 'circle' ? LEADING_CIRCLE : LEADING;
+
+/** What finger pressure makes of a finger's share: an even 50:50 pair goes to 70:30 at either end. */
+export function pressShare(id: FingerId, style: GripStyleId, press: number): number {
+  const pair = press ? pressPair(style) : null;
+  return pair?.[0] === id ? 1 - 0.4 * press : pair?.[1] === id ? 1 + 0.4 * press : 1;
+}
+
 /** How far ahead of the decisive finger (ms) the thumb and the partner fingers may let go. */
 const THUMB_WINDOW: [number, number] = [-1.1, -0.9];
 const PARTNER_WINDOW: [number, number] = [-0.5, -0.3];
@@ -449,6 +461,11 @@ export function computeReleaseFrame(
   // Slight ball-roll shift up toward fingertips from -12ms -> 0ms
   const rollElShift = clamp((t + 12) / 12, 0, 1) * 8;
 
+  const press = activePress(input);
+  const loads = Object.fromEntries(
+    FINGER_ORDER.map((id) => [id, spec.weights[id] * pressShare(id, style, press)]),
+  ) as Record<FingerId, number>;
+
   const contactList: Array<{ id: FingerId; n: THREE.Vector3; w: number }> = FINGER_ORDER.map((id) => {
     const base = spec.contacts[id];
     const elAdj = id === 'thumb' ? base.elDeg : base.elDeg + rollElShift + CROWN_WRAP * top;
@@ -459,7 +476,7 @@ export function computeReleaseFrame(
     return {
       id,
       n: nLocal,
-      w: spec.weights[id],
+      w: loads[id],
     };
   });
 
@@ -502,7 +519,7 @@ export function computeReleaseFrame(
 
     // Pressure peaks right before the finger peels off, then drops to 0 at release
     const preRatio = inContact ? clamp(1 - Math.abs(t - tRel) / 9.0, 0.25, 1.0) : 0;
-    const pressure = inContact ? clamp(spec.weights[id] * preRatio * gripScale, 0, 1) : 0;
+    const pressure = inContact ? clamp(loads[id] * preRatio * gripScale, 0, 1) : 0;
 
     // Finger joint curl (radians): wrapped smoothly around ball during contact, extending/following-through after release
     const afterMs = Math.max(0, t - tRel);
@@ -528,7 +545,7 @@ export function computeReleaseFrame(
       color: meta.color,
       releaseMs: tRel,
       isLast,
-      weight: spec.weights[id],
+      weight: loads[id],
       inContact,
       justReleased,
       pressure,

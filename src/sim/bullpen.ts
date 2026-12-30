@@ -194,11 +194,12 @@ export function recipeInput(id: string, pitcher: Pick<PitcherInput, 'alpha' | 'l
   return r ? { ...r.input, alpha: pitcher.alpha, lefty: pitcher.lefty } : null;
 }
 
-/** Whether the hand holds, turns or drives the ball unlike the recipe: grip, seam, twist, effort or grip pressure. */
+/** Whether the hand holds, turns or drives the ball unlike the recipe: grip, seam, its offset, twist, effort or pressure. */
 export function differsFromRecipe(input: PitcherInput, id: string): boolean {
   const r = findRecipe(id)?.input;
   if (!r) return false;
   return r.psi !== input.psi || r.tau !== input.tau || r.seam !== input.seam || r.effort !== input.effort ||
+    (r.seamMm ?? 0) !== (input.seamMm ?? 0) || (r.press ?? 0) !== (input.press ?? 0) ||
     r.grip !== input.grip || resolveGripStyle(r) !== resolveGripStyle(input);
 }
 

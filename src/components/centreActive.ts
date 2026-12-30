@@ -1,6 +1,6 @@
 /** Bring the chosen item of a horizontal strip to its middle. Unlike scrollIntoView this never scrolls the deck around it. */
 export function centreActive(strip: HTMLElement | null) {
-  const on = strip?.querySelector<HTMLElement>('.on');
+  const on = strip?.querySelector<HTMLElement>('.on, .base');
   if (!strip || !on) return;
   const a = strip.getBoundingClientRect();
   const b = on.getBoundingClientRect();

@@ -1,7 +1,9 @@
-import React, { useRef } from 'react';
-import { INPUT_LIMITS, PITCH_RECIPES } from '../sim/pitchModel';
+import React from 'react';
+import { INPUT_LIMITS, PITCH_RECIPES, type PitcherInput } from '../sim/pitchModel';
 import { clamp } from '../sim/rng';
 import { usePitchStore } from '../store/usePitchStore';
+import { inSteps, NEAR_PX, twistDrag } from './relativeDrag';
+import { useRelativeDrag } from './useRelativeDrag';
 
 const { psi: PSI, tau: TAU } = INPUT_LIMITS;
 const px = (v: number) => ((v - PSI[0]) / (PSI[1] - PSI[0])) * 100;
@@ -18,9 +20,17 @@ const LANDMARKS = ([
 
 const KEYS: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
 
+/** Whether a finger came down on the dot, where it works finely. */
+const nearDot = ({ psi, tau }: PitcherInput, x: number, y: number, box: DOMRect, lefty: boolean) =>
+  Math.hypot(
+    x - box.left - ((lefty ? 100 - px(psi) : px(psi)) / 100) * box.width,
+    y - box.top - (py(tau) / 100) * box.height,
+  ) <= NEAR_PX;
+
 /**
  * Two degrees of freedom of the wrist on one surface: cut (x) and tilt (y). A left hand turns the other way round, so
- * its pad is mirrored: dragging sideways always turns the hand on screen the way the finger moves.
+ * its pad is mirrored: dragging sideways always turns the hand on screen the way the finger moves. A finger on the dot
+ * turns it in half degrees at a third of the pace; a tap elsewhere goes straight there.
  */
 export const WristPadControl: React.FC = () => {
   const psi = usePitchStore((s) => s.input.psi);
@@ -28,32 +38,27 @@ export const WristPadControl: React.FC = () => {
   const lefty = usePitchStore((s) => s.input.lefty);
   const release = usePitchStore((s) => s.currentResult.release);
   const setInputPartial = usePitchStore((s) => s.setInputPartial);
-  const setDragging = usePitchStore((s) => s.setDragging);
-  const throwCurrentPitch = usePitchStore((s) => s.throwCurrentPitch);
-  const raf = useRef<number | null>(null);
-  const pending = useRef<{ psi: number; tau: number } | null>(null);
   const flip = (x: number) => (lefty ? 100 - x : x);
 
-  const update = (el: HTMLElement, x: number, y: number) => {
-    const r = el.getBoundingClientRect();
-    const across = flip(clamp((x - r.left) / r.width, 0, 1) * 100) / 100;
-    pending.current = {
-      psi: Math.round(PSI[0] + across * (PSI[1] - PSI[0])),
-      tau: Math.round(TAU[0] + clamp((y - r.top) / r.height, 0, 1) * (TAU[1] - TAU[0])),
-    };
-    raf.current ??= requestAnimationFrame(() => {
-      raf.current = null;
-      if (pending.current) setInputPartial(pending.current, false);
-    });
-  };
-  const finish = (commit: boolean) => {
-    if (raf.current !== null) cancelAnimationFrame(raf.current);
-    raf.current = null;
-    if (commit && pending.current) setInputPartial(pending.current, false);
-    pending.current = null;
-    setDragging(false);
-    if (commit) throwCurrentPitch(true);
-  };
+  const on = useRelativeDrag({
+    axis: 'both',
+    value: (from, dx, dy, { x, y, box }) => {
+      const { speed, step } = twistDrag(nearDot(from, x, y, box, lefty));
+      const across = (dx / box.width) * (PSI[1] - PSI[0]) * (lefty ? -1 : 1);
+      return {
+        psi: inSteps(from.psi + across * speed, step),
+        tau: inSteps(from.tau + (dy / box.height) * (TAU[1] - TAU[0]) * speed, step),
+      };
+    },
+    tap: (x, y, box) => {
+      if (nearDot(usePitchStore.getState().input, x, y, box, lefty)) return null;
+      const across = flip(clamp((x - box.left) / box.width, 0, 1) * 100) / 100;
+      return {
+        psi: Math.round(PSI[0] + across * (PSI[1] - PSI[0])),
+        tau: Math.round(TAU[0] + clamp((y - box.top) / box.height, 0, 1) * (TAU[1] - TAU[0])),
+      };
+    },
+  });
 
   return (
     <div className="twist">
@@ -73,16 +78,7 @@ export const WristPadControl: React.FC = () => {
           const k = e.shiftKey ? 10 : 2;
           setInputPartial({ psi: psi + d[0] * k * (lefty ? -1 : 1), tau: tau + d[1] * k }, false);
         }}
-        onPointerDown={(e) => {
-          if (!e.isPrimary) return;
-          e.preventDefault();
-          e.currentTarget.setPointerCapture(e.pointerId);
-          setDragging(true);
-          update(e.currentTarget, e.clientX, e.clientY);
-        }}
-        onPointerMove={(e) => e.isPrimary && e.buttons > 0 && update(e.currentTarget, e.clientX, e.clientY)}
-        onPointerUp={(e) => e.isPrimary && finish(true)}
-        onPointerCancel={(e) => e.isPrimary && finish(false)}
+        {...on}
       >
         <span className="pad-axis l">{lefty ? '回外' : '回内'}</span>
         <span className="pad-axis r">{lefty ? '回内' : '回外'}</span>

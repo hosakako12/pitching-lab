@@ -23,7 +23,8 @@ import { FlightTrack, HAND_GONE, quantizeMs, settleHand } from './flightTrack';
 import {
   fingerDistalSegment,
   fingerRotations,
-  ReleaseClip,
+  releaseClip,
+  type ReleaseClip,
   T_MAX,
   T_MIN,
   type ReleasePose,
@@ -298,7 +299,7 @@ export const ReleaseLabCanvas3D: React.FC = () => {
           else clock = Math.min(clock, res.flightTimeMs);
           hold = 0;
         }
-        clip = new ReleaseClip(res);
+        clip = releaseClip(res);
         track = new FlightTrack(res);
         stage.setTrack(track);
         clipFor = res;
@@ -446,7 +447,7 @@ export const ReleaseLabCanvas3D: React.FC = () => {
         if (!c || age < 0 || c.weight <= 0) m.w = 0;
         else {
           m.set(c.mark.x, c.mark.y, c.mark.z,
-            (c.isLast ? 0.95 : 0.34) * Math.min(1, age / 0.25) * Math.exp(-age / (c.isLast ? 9 : 4)));
+            Math.min(1, (c.isLast ? 0.95 : 0.34) * c.press) * Math.min(1, age / 0.25) * Math.exp(-age / (c.isLast ? 9 : 4)));
         }
       });
 

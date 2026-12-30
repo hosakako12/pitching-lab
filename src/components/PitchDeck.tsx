@@ -1,10 +1,12 @@
 import React, { useEffect, useRef } from 'react';
 import { uiTick } from '../audio/uiTick';
+import { matchingRecipeId } from '../sim/bullpen';
 import { PITCH_RECIPES } from '../sim/pitchModel';
 import { usePitchStore, type ControlTab } from '../store/usePitchStore';
 import { ArmAngleControl } from './ArmAngleControl';
 import { centreActive } from './centreActive';
 import { GripStyleSelector } from './GripStyleSelector';
+import { PinButton } from './PinButton';
 import { PowerGripControl } from './PowerGripControl';
 import { SeamGripSelector } from './SeamGripSelector';
 import { WristPadControl } from './WristPadControl';
@@ -13,11 +15,7 @@ const TABS: Array<[ControlTab, string]> = [['grip', '握り'], ['seam', '縫い�
 
 /** The recipe the hand holds exactly, if any. */
 const useActiveRecipe = () =>
-  usePitchStore((s) => PITCH_RECIPES.find(
-    ({ input: r }) =>
-      r.psi === s.input.psi && r.tau === s.input.tau && r.seam === s.input.seam && r.gripStyle === s.input.gripStyle &&
-      r.grip === s.input.grip && r.effort === s.input.effort,
-  )?.id);
+  usePitchStore((s) => matchingRecipeId(s.input));
 
 /**
  * 4シーム〜スプリット: one tap sets the pitch up. With no recipe held exactly, the one the setup was built from is marked
@@ -29,7 +27,7 @@ export const PitchStrip: React.FC<{ className?: string; disabled?: boolean }> = 
   const apply = usePitchStore((s) => s.applyRecipe);
   // keep the active pitch in view inside the strip
   const strip = useRef<HTMLDivElement>(null);
-  useEffect(() => centreActive(strip.current), [active]);
+  useEffect(() => centreActive(strip.current), [active, base]);
   return (
     <div className={`pitches ${className}`} ref={strip} role="group" aria-label="球種">
       {PITCH_RECIPES.map((r) => (
@@ -55,9 +53,11 @@ export const PitchStrip: React.FC<{ className?: string; disabled?: boolean }> = 
 
 /**
  * 握り・縫い目・捻転・腕・力: the five ways to change the pitch on hand. While the pitcher chooses the pitch himself
- * (打つ, ランダム) only his arm is left to set.
+ * (打つ, ランダム) only his arm is left to set. `pin` adds この球を基準に below, where the view has no place for it.
  */
-export const TunePanel: React.FC<{ random?: boolean; className?: string }> = ({ random = false, className = '' }) => {
+export const TunePanel: React.FC<{ random?: boolean; className?: string; pin?: boolean }> = ({
+  random = false, className = '', pin = false,
+}) => {
   const tab = usePitchStore((s) => s.activeTab);
   const setTab = usePitchStore((s) => s.setActiveTab);
   if (random) {
@@ -84,6 +84,7 @@ export const TunePanel: React.FC<{ random?: boolean; className?: string }> = ({ 
         {tab === 'arm' && <ArmAngleControl />}
         {tab === 'power' && <PowerGripControl />}
       </div>
+      {pin && <div className="pin-row"><PinButton /></div>}
     </section>
   );
 };

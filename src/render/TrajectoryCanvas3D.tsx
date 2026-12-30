@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { stadiumAudio } from '../audio/pitchAudio';
 import { STRIKE_ZONE, Y_DECISION, Y_PLATE, sampleAtTime, sampleAtY } from '../sim/physics';
 import { resolveSeam, type PitchSimulationResult } from '../sim/pitchModel';
-import { usePitchStore } from '../store/usePitchStore';
+import { selectBaseResult, usePitchStore } from '../store/usePitchStore';
 import { createBaseball } from './baseballMesh';
 import { PitchDirector } from './director';
 import { fitFlightShot, type FlightShot } from './flightView';
@@ -72,7 +72,9 @@ export const TrajectoryCanvas3D: React.FC = () => {
 
     const trail = new Ribbon(N, '#ff5a3c', TRAIL_M, 0.95);
     const ghost = new Ribbon(N, '#c9d2da', GHOST_M, 0.34);
-    for (const r of [trail, ghost]) {
+    // the pitch it is compared with, tied to it where the batter has to decide and at the plate
+    const compared = new Ribbon(N, '#d8c48c', GHOST_M, 0.95);
+    for (const r of [trail, ghost, compared]) {
       r.mesh.material.uniforms.uFlat.value = 1;
       scene.add(r.mesh);
     }
@@ -80,7 +82,9 @@ export const TrajectoryCanvas3D: React.FC = () => {
     const gap = new THREE.Line(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.85 }));
     const dot = new THREE.Mesh(new THREE.RingGeometry(0.030, 0.037, 40), new THREE.MeshBasicMaterial({ color: '#c9d2da', side: THREE.DoubleSide }));
     gap.frustumCulled = false;
-    scene.add(gap, dot);
+    const ties = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: '#d8c48c', transparent: true, opacity: 0.9 }));
+    ties.frustumCulled = false;
+    scene.add(gap, dot, ties);
 
     const ball = createBaseball(BALL_SCALE, createContactUniforms());
     scene.add(ball.group);
@@ -106,6 +110,7 @@ export const TrajectoryCanvas3D: React.FC = () => {
 
     const director = new PitchDirector();
     let built: PitchSimulationResult | null = null;
+    let builtRef: PitchSimulationResult | null = null;
     let seenThrow = -1;
     const q0 = new THREE.Quaternion();
     const axis = new THREE.Vector3(1, 0, 0);
@@ -128,6 +133,19 @@ export const TrajectoryCanvas3D: React.FC = () => {
       const st = usePitchStore.getState();
       const res = st.currentResult;
       const T = Math.max(0.25, res.flightTimeMs / 1000);
+      const base = selectBaseResult(st);
+      if (res !== built || base !== builtRef) {
+        builtRef = base;
+        compared.mesh.visible = ties.visible = base !== null;
+        if (base) {
+          const c = resample(base.trajectory, N);
+          compared.update((i, _, out) => out.copy(c[i]));
+          ties.geometry.dispose();
+          ties.geometry = new THREE.BufferGeometry().setFromPoints(
+            [Y_DECISION, Y_PLATE].flatMap((y) => [toThree(sampleAtY(base.trajectory, y).p), toThree(sampleAtY(res.trajectory, y).p)]),
+          );
+        }
+      }
       if (res !== built) {
         built = res;
         const a = resample(res.trajectory, N);
@@ -183,7 +201,7 @@ export const TrajectoryCanvas3D: React.FC = () => {
       const away = cam.pos.distanceTo(cam.look);
       const least = (p: THREE.Vector3, radius: number) => Math.max(1, (BALL_PX * px * cam.pos.distanceTo(p)) / radius);
       trail.mesh.material.uniforms.uPx.value = Math.max(0, TRAIL_PX * px - TRAIL_M / away);
-      ghost.mesh.material.uniforms.uPx.value = Math.max(0, GHOST_PX * px - GHOST_M / away);
+      compared.mesh.material.uniforms.uPx.value = ghost.mesh.material.uniforms.uPx.value = Math.max(0, GHOST_PX * px - GHOST_M / away);
       ball.group.scale.setScalar(least(ball.group.position, BALL_SCALE));
       dot.scale.setScalar(least(dot.position, 0.037));
       post.render(now / 1000);
@@ -197,7 +215,8 @@ export const TrajectoryCanvas3D: React.FC = () => {
       stadiumAudio.stopPitch();
       trail.dispose();
       ghost.dispose();
-      for (const o of [ground, zone, gap, dot]) {
+      compared.dispose();
+      for (const o of [ground, zone, gap, dot, ties]) {
         o.geometry.dispose();
         o.material.dispose();
       }

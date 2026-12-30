@@ -1,33 +1,52 @@
 import React from 'react';
 import { averageJa, OUTCOME_JA, TIMING_JA } from '../sim/batting';
-import { usePitchStore, type BattingOutcome } from '../store/usePitchStore';
+import { AB_NAMES, selectAbPair, selectAbStats, usePitchStore, type BattingOutcome } from '../store/usePitchStore';
 
 /** Title of the view while the pitcher keeps the pitch to himself: nothing about it until it is over. */
 export const RandomPitchTitle: React.FC = () => {
   const last = usePitchStore((s) => s.battingLast);
+  const ab = usePitchStore((s) => s.battingPitchMode === 'ab');
   if (!last) {
     return (
       <>
-        <h1>ランダム</h1>
-        <p>球種は打ったあとに表示</p>
+        <h1>{ab ? 'A/B対決' : 'ランダム'}</h1>
+        <p>{ab ? 'どちらかは打ったあとに' : '球種は打ったあとに表示'}</p>
       </>
     );
   }
   const { pitchLabelJa, release } = last.pitch.result;
   return (
     <>
-      <h1>{pitchLabelJa}</h1>
+      <h1>{last.ab ? `${last.ab} ${AB_NAMES[last.ab]}` : pitchLabelJa}</h1>
       <p>
         {release.kmh.toFixed(0)}<small>km/h</small>
-        <span className="rpm">{Math.round(release.rpm)}<small>rpm</small></span>
+        {last.ab ? <span className="kind">{pitchLabelJa}</span> : <span className="rpm">{Math.round(release.rpm)}<small>rpm</small></span>}
       </p>
     </>
+  );
+};
+
+/** A/B対決: the average against each of the two. */
+const AbReadout: React.FC = () => {
+  const stats = usePitchStore(selectAbStats);
+  return (
+    <div className="ab">
+      {(['A', 'B'] as const).map((k) => (
+        <div key={k} className={k}>
+          <em><b>{k}</b> {AB_NAMES[k]} · {stats[k].ab}打数</em>
+          <span>{averageJa(stats[k])}</span>
+        </div>
+      ))}
+    </div>
   );
 };
 
 /** The session at bat, in the place of the read-out over the field. */
 export const BattingReadout: React.FC = () => {
   const stats = usePitchStore((s) => s.battingStats);
+  const mode = usePitchStore((s) => s.battingPitchMode);
+  const pair = usePitchStore((s) => (s.bullpenPhase !== 'aim' && s.battingAb !== null) || selectAbPair(s) !== null);
+  if (mode === 'ab') return pair ? <AbReadout /> : <p className="ab-hint">ピン留めか握りを調整するとA/B対戦できます</p>;
   return (
     <>
       <div className="course average">
@@ -72,6 +91,7 @@ export const BattingCallout: React.FC = () => {
         {OUTCOME_JA[outcome]}
         {timing && <em>{TIMING_JA[timing]}</em>}
         {contact?.sweet && <em>真芯</em>}
+        {last.ab && <em className={`side ${last.ab}`}>{last.ab} {AB_NAMES[last.ab]}</em>}
       </span>
       {detail && <span className="nums">{detail}</span>}
     </div>

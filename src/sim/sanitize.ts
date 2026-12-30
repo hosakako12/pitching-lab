@@ -1,4 +1,4 @@
-import { GRIP_STYLES, INPUT_LIMITS, SEAM_GRIPS, type PitcherBaseProfile, type PitcherInput } from './pitchModel';
+import { FINE_LIMITS, GRIP_STYLES, INPUT_LIMITS, SEAM_GRIPS, type PitcherBaseProfile, type PitcherInput } from './pitchModel';
 import { clamp } from './rng';
 
 export const PROFILE_LIMITS: Record<keyof PitcherBaseProfile, [number, number]> = {
@@ -16,7 +16,14 @@ export function bounded(v: unknown, limits: [number, number], previous: number):
 const known = <K extends string>(table: Record<K, unknown>, v: unknown): v is K =>
   typeof v === 'string' && Object.prototype.hasOwnProperty.call(table, v);
 
-/** Merge a patch into a valid input: numbers are clamped, unknown grips and malformed values are ignored. */
+/** Steps a fine lever stops at, per unit: 0.1 mm of seam, 1% of finger load. */
+const FINE_STEPS = { seamMm: 10, press: 20 } as const;
+
+/**
+ * Merge a patch into a valid input: numbers are clamped, unknown grips and malformed values are ignored. A fine lever
+ * at rest is left out, so a plain grip is the same input whether or not the lever was ever touched. Another seam
+ * placement puts the fingers back on it: the offset belongs to the old one, the finger pressure to the hand.
+ */
 export function mergeInput(prev: PitcherInput, patch: Partial<PitcherInput>): PitcherInput {
   const next = { ...prev };
   for (const k of ['alpha', 'psi', 'tau', 'effort', 'grip'] as const) {
@@ -25,6 +32,12 @@ export function mergeInput(prev: PitcherInput, patch: Partial<PitcherInput>): Pi
   if (known(SEAM_GRIPS, patch.seam)) next.seam = patch.seam;
   if (known(GRIP_STYLES, patch.gripStyle)) next.gripStyle = patch.gripStyle;
   if (typeof patch.lefty === 'boolean') next.lefty = patch.lefty;
+  if (next.seam !== prev.seam) delete next.seamMm;
+  for (const k of ['seamMm', 'press'] as const) {
+    const v = Math.round(bounded(patch[k], FINE_LIMITS[k], next[k] ?? 0) * FINE_STEPS[k]) / FINE_STEPS[k];
+    if (v) next[k] = v;
+    else delete next[k];
+  }
   return next;
 }
 

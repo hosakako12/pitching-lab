@@ -3,6 +3,7 @@ import { GRIP_STYLE_LIST, GRIP_STYLES, resolveGripStyle } from '../sim/pitchMode
 import { usePitchStore } from '../store/usePitchStore';
 import { centreActive } from './centreActive';
 import { HandIcon } from './gripDiagrams';
+import { PressBar } from './PressBar';
 
 /** How the hand holds the ball. Combines freely with the seam placement of the next tab. */
 export const GripStyleSelector: React.FC = () => {
@@ -31,13 +32,7 @@ export const GripStyleSelector: React.FC = () => {
           </button>
         ))}
       </div>
-      <div className="grip-note">
-        <p>
-          {spec.fingerNoteJa}
-          <br />
-          <b>{spec.effectJa}</b>
-        </p>
-      </div>
+      <PressBar hint={spec.effectJa} />
     </div>
   );
 };

@@ -2,13 +2,16 @@ import { useEffect, useMemo } from 'react';
 import { ScatterChart, SlidersHorizontal } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { appModeOf, goToMode } from './components/appMode';
+import { BreakCompass } from './components/BreakCompass';
 import { RandomPitchTitle } from './components/BattingPanels';
 import { BullpenLog, RecipeDeltaStrip } from './components/BullpenPanels';
 import { OWN_SPACE_AT_BAT, stopDisabled } from './components/disabledGuard';
 import { signed } from './components/format';
 import { GameMenu, HomeButton, MenuButton } from './components/GameMenu';
 import { MovementPlotModal } from './components/MovementPlotModal';
+import { MoveReadout } from './components/MoveReadout';
 import { BatDock, PitchDock } from './components/PenDock';
+import { PinButton } from './components/PinButton';
 import { PitchStrip, TunePanel } from './components/PitchDeck';
 import { ProfileSheetModal } from './components/ProfileSheetModal';
 import { ReleaseScrubberBar } from './components/ReleaseScrubberBar';
@@ -17,10 +20,16 @@ import { ReleaseLabCanvas3D } from './render/ReleaseLabCanvas3D';
 import { FlightTrack } from './render/flightTrack';
 import { phaseLabel, T_MAX, wristAngles } from './render/releaseClip';
 import { TrajectoryCanvas3D } from './render/TrajectoryCanvas3D';
-import { selectAtBatLive, usePitchStore, type CameraView, type ReleaseCameraAngle } from './store/usePitchStore';
+import { selectAbPair, selectAtBatLive, selectComparison, usePitchStore, type CameraView, type ReleaseCameraAngle } from './store/usePitchStore';
 
 const RELEASE_VIEWS: Array<[ReleaseCameraAngle, string]> = [['behind', '一直線'], ['fingers', '指先'], ['side', '手首']];
 const FLIGHT_VIEWS: Array<[CameraView, string]> = [['pitcher', '投手'], ['side', '真横'], ['catcher', '捕手']];
+
+/** Straight from the two paths to the batter's box, with the two pitches mixed. */
+function startAb() {
+  usePitchStore.getState().setBattingPitchMode('ab');
+  goToMode('bat');
+}
 
 export default function App() {
   // the meet cursor moves with every frame of a drag while a pitch is in the air: nothing here depends on it
@@ -31,7 +40,10 @@ export default function App() {
   // 投げる and 打つ: the ballpark fills the whole screen, every control floats over it or waits in ☰
   const bullpen = mode === 'pitch' || mode === 'bat';
   const bat = mode === 'bat';
-  const random = bat && s.battingPitchMode === 'random';
+  // the pitch is kept from the batter: a mix, or either side of A/B対決
+  const random = bat && (s.battingPitchMode === 'random' ||
+    (s.battingPitchMode === 'ab' && (s.battingAb !== null || !!s.battingLast?.ab || selectAbPair(s) !== null)));
+  const diff = selectComparison(s);
   // a thumb steering the meet cursor must not land on a switch that calls the pitch off
   const steering = selectAtBatLive(s);
   const covered = s.showMovementMap || s.showProfileSheet || s.menuOpen;
@@ -138,8 +150,9 @@ export default function App() {
             </>
           ) : (
             <>
-              <div className="readout">
-                {release && inFlight ? (
+              <BreakCompass />
+              <div className={`readout${s.moveReadout ? ' moving' : ''}`}>
+                {s.moveReadout ? <MoveReadout /> : release && inFlight ? (
                   <>
                     <div className={`clock ${caught ? 'zero' : ''}`}>
                       {caught
@@ -199,6 +212,7 @@ export default function App() {
                         {l}
                       </button>
                     ))}
+                <PinButton />
               </div>
             </>
           )}
@@ -217,7 +231,13 @@ export default function App() {
               <ReleaseScrubberBar />
             ) : (
               <section className="timeline flight">
-                <p className="cause">{cur.insightJa}</p>
+                {diff ? (
+                  <p className="cause tunnel">
+                    <span>打者が決める地点で{Math.round(diff.decisionCm)}cm</span>
+                    <span>→ ホームで{Math.round(diff.plateCm)}cm</span>
+                    <button type="button" className="quiet" onClick={() => startAb()}>A/Bで打つ ›</button>
+                  </p>
+                ) : <p className="cause">{cur.insightJa}</p>}
                 <button type="button" className="throw" onClick={() => s.throwCurrentPitch(true)}>
                   もう一球
                 </button>

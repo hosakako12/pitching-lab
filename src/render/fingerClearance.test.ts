@@ -68,4 +68,20 @@ describe('fingers never pass through each other', () => {
       ).toEqual([]);
     });
   }
+
+  // sliding the fingers across the seam turns the ball, not the hand; pressing sinks one pad and lifts the other
+  it.each([-1, 1])('with all the pressure on one finger (%i) and the seam at either end, and every pad on the leather', (press) => {
+    const loose: string[] = [];
+    const bad = GRIP_STYLE_LIST.flatMap(({ id }) => SEAM_ORIENTATION_LIST.flatMap((s) => [-6, 6].flatMap((seamMm) => {
+      const input = { ...gripInput(id, s.id), press, seamMm };
+      const clip = new ReleaseClip(simulateBreakingPitch({ input }));
+      for (const c of clip.contacts) for (const t of [-10, -4, c.releaseMs]) {
+        const mm = clip.contactError(c.id, t) * 1000;
+        if (Math.abs(mm) > 2) loose.push(`${id}/${s.id} ${c.id}@${t} ${mm.toFixed(1)}mm`);
+      }
+      return collisions(`${id}/${s.id}`, input);
+    })));
+    expect(bad).toEqual([]);
+    expect(loose).toEqual([]);
+  }, 30000);
 });

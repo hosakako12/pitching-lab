@@ -2,14 +2,15 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Home, Menu, ScatterChart, SlidersHorizontal, X } from 'lucide-react';
 import { uiTick } from '../audio/uiTick';
 import { SWING_STYLES } from '../sim/batting';
+import { findRecipe } from '../sim/bullpen';
 import type { CompareMode } from '../sim/pitchModel';
-import { selectAtBatLive, usePitchStore, type BattingPitchMode } from '../store/usePitchStore';
+import { selectAbPair, selectAtBatLive, selectPinName, usePitchStore, type BattingPitchMode } from '../store/usePitchStore';
 import { goToMode, useAppMode, type AppMode } from './appMode';
 import { stopDisabled } from './disabledGuard';
 import { PitchStrip, TunePanel } from './PitchDeck';
 
 const MODES: Array<[AppMode, string]> = [['release', '手元'], ['flight', '弾道'], ['pitch', '投げる'], ['bat', '打つ']];
-const PITCH_MODES: Array<[BattingPitchMode, string]> = [['fixed', '球種固定'], ['random', 'ランダム']];
+const PITCH_MODES: Array<[BattingPitchMode, string]> = [['fixed', '球種固定'], ['random', 'ランダム'], ['ab', 'A/B混ぜる']];
 const AIM_MODES: Array<[CompareMode, string]> = [['aim_zone', 'コース狙い'], ['same_launch', '同じ投げ出し']];
 
 /**
@@ -85,6 +86,20 @@ function Choice<T extends string | boolean>({ label, value, options, onPick, dis
   );
 }
 
+/** What A/B混ぜる throws: named here, where nothing is under way, and nowhere else until a pitch is over. */
+const AbNote: React.FC = () => {
+  const pin = usePitchStore(selectPinName);
+  const pair = usePitchStore((s) => selectAbPair(s) !== null);
+  const recipe = usePitchStore((s) => findRecipe(s.baseRecipeId)?.shortJa);
+  return (
+    <p className="menu-note">
+      {pair
+        ? <>A = {pin ?? `${recipe}の標準`}　B = いま調整中の球。どちらかを混ぜて投げます</>
+        : 'ピン留めか握りを調整するとA/B対戦できます'}
+    </p>
+  );
+};
+
 /** 打撃設定: the pitch, the course, the swing and the rhythm of batting practice. */
 const BattingSettings: React.FC = () => {
   const s = usePitchStore();
@@ -93,7 +108,8 @@ const BattingSettings: React.FC = () => {
     <section className="menu-group" aria-label="打撃設定">
       <h3>打撃設定</h3>
       <Choice label="球種" value={s.battingPitchMode} options={PITCH_MODES} onPick={s.setBattingPitchMode} disabled={live} />
-      {s.battingPitchMode === 'fixed' && (
+      {s.battingPitchMode === 'ab' && <AbNote />}
+      {s.battingPitchMode !== 'random' && (
         <Choice
           label="コース" value={s.battingCourseRandom}
           options={[[false, 'コース固定'], [true, 'コースランダム']]} onPick={s.setBattingCourseRandom}
@@ -229,7 +245,7 @@ const Drawer: React.FC = () => {
         <section className="menu-group" aria-label="球種・握り調整">
           <h3>球種・握り調整</h3>
           {!(bat && random) && <PitchStrip className="menu-strip" />}
-          <TunePanel random={bat && random} className="menu-tune" />
+          <TunePanel random={bat && random} className="menu-tune" pin={bat} />
         </section>
 
         <section className="menu-group" aria-label="その他">

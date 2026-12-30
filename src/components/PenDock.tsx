@@ -47,7 +47,7 @@ export const PitchDock: React.FC = () => {
       <div className="dock-bar" data-reserve="">
         {tuneOpen && (
           <div className="tune" role="region" aria-label="握り・調整">
-            <TunePanel className="tune-panel" />
+            <TunePanel className="tune-panel" pin />
           </div>
         )}
         <PitchStrip className="dock-strip" />

@@ -1,12 +1,13 @@
 import * as THREE from 'three';
 import { BALL_RADIUS_M } from '../sim/physics';
 import {
-  resolveGripStyle, resolveSeam, type GripStyleId, type PitchSimulationResult, type SeamGripId, type SeamOrientationId,
+  activePress, resolveGripStyle, resolveSeam, type GripStyleId, type PitchSimulationResult, type SeamGripId, type SeamOrientationId,
 } from '../sim/pitchModel';
 import {
   computeReleaseFrame,
   CROWN_WRAP,
   FINGER_ORDER,
+  pressShare,
   pronationShare,
   RELEASE_FLEX,
   RELEASE_FOREARM,
@@ -524,9 +525,17 @@ const sph = (az: number, el: number) =>
   );
 
 const gripCache = new Map<GripPose, THREE.Quaternion>();
-/** Ball orientation in hand space that puts the seam exactly under the locked fingertip. */
-export function gripOrientation(seam: SeamGripId, style?: GripStyleId): THREE.Quaternion {
+/**
+ * Ball orientation in hand space that puts the seam exactly under the locked fingertip. With an offset the ball is
+ * turned under the fingers instead, so that they lie `seamMm` further toward the middle finger's side.
+ */
+export function gripOrientation(seam: SeamGripId, style?: GripStyleId, seamMm = 0): THREE.Quaternion {
   const g = gripPose(seam, style);
+  if (seamMm) {
+    const n = sph(...g.contact[g.lock]!);
+    const axis = Y.clone().addScaledVector(n, -n.y).normalize();
+    return new THREE.Quaternion().setFromAxisAngle(axis, -seamMm / (R * 1000)).multiply(gripOrientation(seam, style));
+  }
   const hit = gripCache.get(g);
   if (hit) return hit;
   const n = sph(...g.contact[g.lock]!);
@@ -576,6 +585,8 @@ export interface FingerContact {
   weight: number;
   /** ball-local direction of the fingerprint at the moment this finger lets go */
   mark: THREE.Vector3;
+  /** 1 with even pressure, 0.6 .. 1.4 as the load moves between the two leading fingers */
+  press: number;
   /** friction force direction and relative size at release (scene space) */
   force: THREE.Vector3;
 }
@@ -678,7 +689,7 @@ export class ReleaseClip {
     this.side = sideCutShare(input.psi);
     this.pron = pronationShare(input.psi);
     const crown = new THREE.Quaternion().setFromAxisAngle(X, -CROWN_WRAP * this.top * RAD);
-    this.gripQ = gripOrientation(input.seam, style).clone().premultiply(crown);
+    this.gripQ = gripOrientation(input.seam, style, input.seamMm).clone().premultiply(crown);
     // the ball leaves in the direction of the simulated launch, so what is drawn does not turn a corner at 0 ms
     const v0 = res.trajectory[0].v;
     this.exitDir.set(-m * v0[0], v0[2], v0[1]).normalize();
@@ -708,7 +719,8 @@ export class ReleaseClip {
       this.n0[id] = c ? sph(...c) : null;
       if (id !== 'thumb' && this.touch[id] !== 'edge') this.n0[id]?.applyQuaternion(crown);
     }
-    this.solveTable(0.32 + 0.9 * (input.grip - 0.5), grip.cradle, f0.lastFinger.id);
+    const press = activePress(input);
+    this.solveTable(0.32 + 0.9 * (input.grip - 0.5), (id) => pressShare(id, style, press), grip.cradle, f0.lastFinger.id);
 
     // Friction that actually produces this spin axis from these contact points (same solver as the sim)
     const active = FINGER_ORDER.filter((id) => this.n0[id] && f0.fingers[id].weight > 0);
@@ -724,6 +736,7 @@ export class ReleaseClip {
         releaseMs: this.rel[id],
         isLast: id === f0.lastFinger.id,
         weight: f0.fingers[id].weight,
+        press: pressShare(id, style, press),
         mark: this.contactNormal(id, this.rel[id], new THREE.Vector3())
           .applyQuaternion(this.ballInHand(this.rel[id], new THREE.Quaternion()).invert())
           .normalize(),
@@ -777,12 +790,12 @@ export class ReleaseClip {
   }
 
   /** Joint angles of every finger over the whole clip: IK on the ball up to 0 ms, recoil after it. */
-  private solveTable(squeeze: number, cradle: [number, number] | undefined, lastId: FingerId) {
+  private solveTable(squeeze: number, share: (id: FingerId) => number, cradle: [number, number] | undefined, lastId: FingerId) {
     const n = new THREE.Vector3();
     const c = new THREE.Vector3();
     const target = new THREE.Vector3();
-    const skin = FINGER_SKIN * clamp(squeeze, 0.2, 1);
     for (const id of FINGER_ORDER) {
+      const skin = FINGER_SKIN * clamp(squeeze, 0.2, 1) * share(id);
       const grips = !!this.n0[id];
       const flank = !grips && id === 'ring' && !!cradle;
       if (!grips && !flank) {
@@ -1067,4 +1080,12 @@ export function wristAngles(res: PitchSimulationResult, t: number): { flex: numb
     flex: wristFlex(t, top),
     supination: computeReleaseFrame(res, 0).forearmSupinationDeg + pronation(t, top, side, pron),
   };
+}
+
+const clipOf = new WeakMap<PitchSimulationResult, ReleaseClip>();
+/** The clip of a pitch: solving the hand takes a few ms, and the view, the ruler and the flying ball all want the same one. */
+export function releaseClip(res: PitchSimulationResult): ReleaseClip {
+  let clip = clipOf.get(res);
+  if (!clip) clipOf.set(res, clip = new ReleaseClip(res));
+  return clip;
 }

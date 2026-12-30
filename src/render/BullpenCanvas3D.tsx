@@ -349,16 +349,23 @@ class BreakArrow {
     g.endGap = gaps.endGap;
     g.head = look.head * px;
     g.least = 4 * px;
-    const t = traceArrow(this.from, this.bend, this.to, g, this.shaft, this.trace);
+    let t = traceArrow(this.from, this.bend, this.to, g, this.shaft, this.trace);
+    // a short break (or a zone made small by the sheet) gets a smaller arrow before it gets none
+    let fit = 1;
+    if (!t.visible) {
+      fit = Math.max(0.5, Math.min(1, (t.length - g.startGap - g.endGap - g.least) / (g.head * 0.8) - 1e-3));
+      g.head *= fit;
+      t = traceArrow(this.from, this.bend, this.to, g, this.shaft, this.trace);
+    }
     const on = t.visible && this.shown > 0.01;
     this.core.mesh.visible = on;
     if (this.halo) this.halo.mesh.visible = on;
     if (!on) return;
     const size = this.size;
     size.half = (look.width / 2) * px;
-    size.head = look.head * px;
-    size.headHalf = look.headHalf * px;
-    size.dot = look.dot * px;
+    size.head = look.head * px * fit;
+    size.headHalf = look.headHalf * px * fit;
+    size.dot = look.dot * px * fit;
     this.core.build(this.shaft, t, size, this.clipped);
     this.core.mesh.material.uniforms.uA.value = look.alpha * this.shown;
     if (this.halo) {

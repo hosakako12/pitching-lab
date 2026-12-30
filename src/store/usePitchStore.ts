@@ -12,8 +12,9 @@ import {
   type PitcherInput,
   type SeamGripId,
 } from '../sim/pitchModel';
+import { comparePitches, sameSetup, type PitchComparison } from '../sim/compare';
 import {
-  addThrow, breakPreview, differsFromRecipe, matchingRecipeId, recipeDelta, recipeInput, TARGET_BOUNDS, TARGET_HOME,
+  addThrow, breakPreview, differsFromRecipe, findRecipe, matchingRecipeId, recipeDelta, recipeInput, TARGET_BOUNDS, TARGET_HOME,
   throwBullpenPitch, WINDUP_MS, type BreakPreview, type BullpenThrow, type RecipeDelta,
 } from '../sim/bullpen';
 import { screenFlight } from '../render/bullpenView';
@@ -38,8 +39,12 @@ export const RESULT_HOLD_MS = 1300;
 
 /** Which side of the bullpen the player is on: the mound, or the batter's box. */
 export type BullpenRole = 'pitch' | 'bat';
-/** Batting practice: the pitch set up in the deck every time, or a mix the pitcher chooses and keeps to himself. */
-export type BattingPitchMode = 'fixed' | 'random';
+/** Batting practice: the pitch set up in the deck every time, a mix the pitcher chooses and keeps to
+ * himself, or a blind test between the pitch on hand and the one it is compared with. */
+export type BattingPitchMode = 'fixed' | 'random' | 'ab';
+/** A/B対決: A is the pitch compared with (pinned, or the recipe), B the one on hand. */
+export type AbSide = 'A' | 'B';
+export const AB_NAMES: Record<AbSide, string> = { A: '基準', B: '作った球' };
 
 /** Milliseconds the result of a pitch at bat stays up; one hit in the air is followed that much longer. */
 export const BATTING_HOLD_MS = 2400;
@@ -90,6 +95,8 @@ export interface BattingOutcome {
   /** null when the batter let it go */
   swing: BattingSwing | null;
   result: SwingResult;
+  /** A/B対決: which of the two it was */
+  ab?: AbSide | null;
 }
 
 /** What the delivery throws: fixed when it starts, whatever the hand does with the sliders meanwhile. */
@@ -134,6 +141,19 @@ export const cancelAutoPitchTimer = () => {
   clearTimeout(autoTimer);
   autoTimer = undefined;
 };
+
+/** Milliseconds the movement read-out stays up after the finger has gone. */
+export const READ_HOLD_MS = 1600;
+let readTimer: ReturnType<typeof setTimeout> | undefined;
+/** Steps of a drag the compass keeps. */
+const TRAIL_MAX = 160;
+
+export interface DragStart {
+  input: PitcherInput;
+  baseRecipeId: string;
+  result: PitchSimulationResult;
+}
+
 export type ReleaseCameraAngle = 'fingers' | 'behind' | 'side';
 export type ControlTab = 'grip' | 'seam' | 'wrist' | 'arm' | 'power';
 
@@ -154,17 +174,23 @@ interface PitchStoreState {
   soundEnabled: boolean;
   /** Japanese play-by-play (実況) in the ballpark, independent of the sound effects and the crowd */
   commentaryEnabled: boolean;
-  insetExpanded: boolean;
   showMovementMap: boolean;
   showProfileSheet: boolean;
-  hasInteractedWrist: boolean;
 
   currentResult: PitchSimulationResult;
-  referencePitch: PitchSimulationResult | null;
-  referenceLocked: boolean;
+  /** この球を基準に: what every view compares the pitch on hand with. Null = the recipe it was built from */
+  pinnedInput: PitcherInput | null;
+  /** The recipe the pinned pitch was built from */
+  pinnedRecipeId: string;
   history: PitchSimulationResult[];
   throwId: number;
   isDragging: boolean;
+  /** Setup at the start of the last drag: what a cancelled one goes back to, and the centre of the compass meanwhile */
+  dragFrom: DragStart | null;
+  /** Movement at every step of the last drag [横, 縦] (cm) */
+  dragTrail: Array<[number, number]>;
+  /** The read-out shows width and direction: during a drag and for READ_HOLD_MS after it */
+  moveReadout: boolean;
 
   /** Bullpen: 'aim_zone' bends the pitch into the cursor, 'same_launch' throws it where a four-seam would hit the cursor */
   bullpenAimMode: CompareMode;
@@ -204,6 +230,11 @@ interface PitchStoreState {
   /** The pitch before, told in full; null again once the next delivery starts */
   battingLast: BattingOutcome | null;
   battingStats: BattingStats;
+  /** A/B対決: the pitch under way, kept from the batter until `battingLast` tells it */
+  battingAb: AbSide | null;
+  /** The session of each of the two, and the pair it was thrown with: another pair starts over */
+  abStats: Record<AbSide, BattingStats>;
+  abKey: string;
   /** Pitches seen in the session */
   battingCount: number;
   /** bullpenClock() when the last result came up */
@@ -242,12 +273,17 @@ interface PitchStoreState {
   setSoundEnabled: (enabled: boolean) => void;
   toggleCommentary: () => void;
   setCommentaryEnabled: (enabled: boolean) => void;
-  setInsetExpanded: (expanded: boolean) => void;
   setShowMovementMap: (show: boolean) => void;
   setShowProfileSheet: (show: boolean) => void;
   setDragging: (dragging: boolean) => void;
+  /** The drag was taken away from the finger (a scroll, a call): the setup it started from comes back */
+  cancelDrag: () => void;
+  /** Puts the ordinary read-out back at once */
+  endMoveReadout: () => void;
   throwCurrentPitch: (saveToHistory?: boolean) => void;
-  toggleLockReference: () => void;
+  /** この球を基準に: pins the pitch on hand; `unpin` compares with the recipe again */
+  pinCurrent: () => void;
+  unpin: () => void;
   clearHistory: () => void;
   setBullpenAimMode: (mode: CompareMode) => void;
   setBullpenScatter: (on: boolean) => void;
@@ -293,8 +329,10 @@ interface PitchStoreState {
   setPageHidden: (hidden: boolean) => void;
 }
 
+const NO_AB_STATS: Record<AbSide, BattingStats> = { A: NO_STATS, B: NO_STATS };
+
 /** Nothing pitched yet. */
-const NO_PITCH = { battingPitch: null, battingSwing: null, battingPracticeSwing: null, battingLast: null };
+const NO_PITCH = { battingPitch: null, battingAb: null, battingSwing: null, battingPracticeSwing: null, battingLast: null };
 
 const initialInput: PitcherInput = {
   ...PITCH_RECIPES[0].input,
@@ -308,7 +346,6 @@ function computeResult(
   targetX: number,
   targetZ: number,
   disableSsw: boolean,
-  referencePitch: PitchSimulationResult | null,
 ): PitchSimulationResult {
   return simulateBreakingPitch({
     input,
@@ -317,7 +354,6 @@ function computeResult(
     targetX,
     targetZ,
     disableSsw,
-    referencePitch: referencePitch ?? undefined,
   });
 }
 
@@ -331,7 +367,7 @@ const launchMode = (s: Pick<PitchStoreState, 'cameraView' | 'compareMode' | 'bul
 
 /** The current pitch, computed again after something around it has changed. */
 const recompute = (s: PitchStoreState): PitchSimulationResult =>
-  computeResult(s.input, s.profile, launchMode(s), s.targetX, s.targetZ, s.disableSswPreview, s.referencePitch);
+  computeResult(s.input, s.profile, launchMode(s), s.targetX, s.targetZ, s.disableSswPreview);
 
 /**
  * Where the replay stands after another pitch is chosen. Running: the one-take shot starts over from the layback.
@@ -353,7 +389,6 @@ const initialResult = computeResult(
   0,
   0.78,
   false,
-  null,
 );
 
 export const usePitchStore = create<PitchStoreState>((set, get) => ({
@@ -371,17 +406,18 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
   disableSswPreview: false,
   soundEnabled: true,
   commentaryEnabled: true,
-  insetExpanded: false,
   showMovementMap: false,
   showProfileSheet: false,
-  hasInteractedWrist: false,
 
   currentResult: initialResult,
-  referencePitch: initialResult, // Start with 4-seam as initial comparison reference!
-  referenceLocked: true,
+  pinnedInput: null,
+  pinnedRecipeId: PITCH_RECIPES[0].id,
   history: [initialResult],
   throwId: 1,
   isDragging: false,
+  dragFrom: null,
+  dragTrail: [],
+  moveReadout: false,
 
   bullpenAimMode: 'aim_zone',
   bullpenScatter: false,
@@ -402,6 +438,9 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
   battingArriveAt: 0,
   battingSecret: false,
   battingStats: NO_STATS,
+  battingAb: null,
+  abStats: NO_AB_STATS,
+  abKey: '',
   battingCount: 0,
   battingResultAt: 0,
   battingAutoPitch: true,
@@ -422,16 +461,13 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
       s.targetX,
       s.targetZ,
       s.disableSswPreview,
-      s.referencePitch,
     );
-    const hasInteractedWrist =
-      s.hasInteractedWrist || patch.psi !== undefined || patch.tau !== undefined;
 
     set({
       input: nextInput,
       currentResult: nextRes,
       baseRecipeId,
-      hasInteractedWrist,
+      ...(s.isDragging ? { dragTrail: [...s.dragTrail, [nextRes.hbCm, nextRes.ivbCm] as [number, number]].slice(-TRAIL_MAX) } : {}),
       // in the bullpen a new setup waits for the throw button
       ...(triggerThrow && s.cameraView !== 'bullpen'
         ? {
@@ -454,7 +490,6 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
       alpha: s.input.alpha, // the pitcher keeps the arm slot and the throwing hand
       lefty: s.input.lefty,
     };
-    const nextRef = s.referenceLocked ? s.referencePitch : s.currentResult;
     const nextRes = computeResult(
       nextInput,
       s.profile,
@@ -462,12 +497,10 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
       s.targetX,
       s.targetZ,
       s.disableSswPreview,
-      nextRef,
     );
     set({
       input: nextInput,
       currentResult: nextRes,
-      referencePitch: nextRef,
       baseRecipeId: recipe.id,
       ...(s.cameraView === 'bullpen'
         ? {}
@@ -493,18 +526,6 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
     const s = get();
     const nextLefty = !s.input.lefty;
     const nextInput = { ...s.input, lefty: nextLefty };
-    // Re-mirror locked reference if it exists
-    const nextRef = s.referencePitch
-      ? computeResult(
-          { ...s.referencePitch.input, lefty: nextLefty },
-          s.profile,
-          launchMode(s),
-          s.targetX,
-          s.targetZ,
-          false,
-          null,
-        )
-      : null;
     const nextRes = computeResult(
       nextInput,
       s.profile,
@@ -512,11 +533,9 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
       s.targetX,
       s.targetZ,
       s.disableSswPreview,
-      nextRef,
     );
     set({
       input: nextInput,
-      referencePitch: nextRef,
       currentResult: nextRes,
       throwId: s.throwId + 1,
       ...retime(s, nextRes),
@@ -525,17 +544,6 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
 
   setCompareMode: (mode) => {
     const s = get();
-    const nextRef = s.referencePitch
-      ? computeResult(
-          s.referencePitch.input,
-          s.profile,
-          mode,
-          s.targetX,
-          s.targetZ,
-          false,
-          null,
-        )
-      : null;
     const nextRes = computeResult(
       s.input,
       s.profile,
@@ -543,11 +551,9 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
       s.targetX,
       s.targetZ,
       s.disableSswPreview,
-      nextRef,
     );
     set({
       compareMode: mode,
-      referencePitch: nextRef,
       currentResult: nextRes,
       throwId: s.throwId + 1,
       ...retime(s, nextRes),
@@ -571,7 +577,6 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
       targetX,
       targetZ,
       s.disableSswPreview,
-      s.referencePitch,
     );
     set({ targetX, targetZ, currentResult: nextRes, ...(s.releasePlaying ? {} : retime(s, nextRes)) });
   },
@@ -586,7 +591,6 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
       s.targetX,
       s.targetZ,
       s.disableSswPreview,
-      s.referencePitch,
     );
     set({ profile: nextProfile, currentResult: nextRes, ...(s.releasePlaying ? {} : retime(s, nextRes)) });
   },
@@ -602,7 +606,7 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
     // a delivery under way is called off with the view
     cancelBullpenTimer();
     const next = {
-      cameraView, targetX, targetZ, parkedTarget, isDragging: false,
+      cameraView, targetX, targetZ, parkedTarget, isDragging: false, moveReadout: false,
       bullpenPhase: 'aim' as const, bullpenLock: null, battingCursor: TARGET_HOME, ...NO_PITCH,
     };
     const nextRes = recompute({ ...s, ...next });
@@ -623,7 +627,7 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
         : {}),
     })),
   // a control that disappears under the finger never gets its pointerup
-  setActiveTab: (activeTab) => set({ activeTab, isDragging: false }),
+  setActiveTab: (activeTab) => set({ activeTab, isDragging: false, moveReadout: false }),
   toggleSlowMo: () => set((s) => ({ slowMo: !s.slowMo, throwId: s.throwId + 1 })),
 
   setDisableSswPreview: (disableSswPreview) => {
@@ -636,7 +640,6 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
       s.targetX,
       s.targetZ,
       disableSswPreview,
-      s.referencePitch,
     );
     set({ disableSswPreview, currentResult: nextRes, ...(s.releasePlaying ? {} : retime(s, nextRes)) });
   },
@@ -645,16 +648,44 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
   setSoundEnabled: (soundEnabled) => set({ soundEnabled }),
   toggleCommentary: () => set((s) => ({ commentaryEnabled: !s.commentaryEnabled })),
   setCommentaryEnabled: (commentaryEnabled) => set({ commentaryEnabled }),
-  setInsetExpanded: (insetExpanded) => set({ insetExpanded }),
   setShowMovementMap: (showMovementMap) => pausing(() => set({ showMovementMap })),
   setShowProfileSheet: (showProfileSheet) => pausing(() => set({ showProfileSheet })),
-  setDragging: (isDragging) => set({ isDragging }),
+  setDragging: (isDragging) => {
+    const s = get();
+    if (isDragging === s.isDragging) return;
+    clearTimeout(readTimer);
+    if (isDragging) {
+      set({
+        isDragging, moveReadout: true,
+        dragFrom: { input: s.input, baseRecipeId: s.baseRecipeId, result: s.currentResult },
+        dragTrail: [[s.currentResult.hbCm, s.currentResult.ivbCm]],
+      });
+      return;
+    }
+    set({ isDragging });
+    readTimer = setTimeout(() => set({ moveReadout: false }), READ_HOLD_MS);
+  },
+
+  cancelDrag: () => {
+    const s = get();
+    if (!s.isDragging || !s.dragFrom) return;
+    clearTimeout(readTimer);
+    const { input, baseRecipeId } = s.dragFrom;
+    const nextRes = recompute({ ...s, input });
+    set({
+      input, baseRecipeId, currentResult: nextRes, isDragging: false, moveReadout: false,
+      ...(s.releasePlaying ? {} : retime(s, nextRes)),
+    });
+  },
+
+  endMoveReadout: () => {
+    clearTimeout(readTimer);
+    if (get().moveReadout) set({ moveReadout: false });
+  },
 
   throwCurrentPitch: (saveToHistory = true) => {
     const s = get();
     if (s.cameraView === 'bullpen') return; // letting go of a slider is not a throw there
-    // When unlocked, compare against the previously thrown pitch (history[0]), not the currently dragged preview!
-    const nextRef = s.referenceLocked ? s.referencePitch : (s.history[0] ?? s.currentResult);
     const nextRes = computeResult(
       s.input,
       s.profile,
@@ -662,46 +693,17 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
       s.targetX,
       s.targetZ,
       s.disableSswPreview,
-      nextRef,
     );
     set({
       currentResult: nextRes,
-      referencePitch: nextRef,
       throwId: s.throwId + 1,
       ...(s.cameraView === 'release' ? retime(s, nextRes) : {}),
       ...(saveToHistory ? { history: [nextRes, ...s.history].slice(0, 24) } : {}),
     });
   },
 
-  toggleLockReference: () => {
-    const s = get();
-    if (s.referenceLocked) {
-      // Lock current pitch as new reference! If already locked to current, unlock.
-      const sameAsCurrent =
-        s.referencePitch &&
-        JSON.stringify(s.referencePitch.input) === JSON.stringify(s.input);
-      if (sameAsCurrent) {
-        set({ referenceLocked: false, referencePitch: null });
-      } else {
-        const nextRes = computeResult(
-          s.input,
-          s.profile,
-          launchMode(s),
-          s.targetX,
-          s.targetZ,
-          s.disableSswPreview,
-          s.currentResult,
-        );
-        set({
-          referenceLocked: true,
-          referencePitch: s.currentResult,
-          currentResult: nextRes,
-        });
-      }
-    } else {
-      set({ referenceLocked: true, referencePitch: s.currentResult });
-    }
-  },
+  pinCurrent: () => set((s) => ({ pinnedInput: s.input, pinnedRecipeId: s.baseRecipeId })),
+  unpin: () => set({ pinnedInput: null }),
 
   // in the bullpen the pitch on hand has not been thrown yet: it is no part of the record
   clearHistory: () => set((s) => ({ history: s.cameraView === 'bullpen' ? [] : [s.currentResult] })),
@@ -767,7 +769,7 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
     const s = get();
     if (bullpenRole === s.bullpenRole) return;
     cancelBullpenTimer();
-    const next = { bullpenRole, bullpenPhase: 'aim' as const, bullpenLock: null, isDragging: false, battingCursor: TARGET_HOME, ...NO_PITCH };
+    const next = { bullpenRole, bullpenPhase: 'aim' as const, bullpenLock: null, isDragging: false, moveReadout: false, battingCursor: TARGET_HOME, ...NO_PITCH };
     // the launch rule may change with the side
     const nextRes = recompute({ ...s, ...next });
     set({ ...next, currentResult: nextRes, ...(s.releasePlaying ? {} : retime(s, nextRes)) });
@@ -787,7 +789,7 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
       targetX,
       targetZ,
       parkedTarget,
-      isDragging: false,
+      isDragging: false, moveReadout: false,
       bullpenPhase: 'aim' as const,
       bullpenLock: null,
       battingCursor: TARGET_HOME,
@@ -827,6 +829,9 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
     if (s.bullpenPhase === 'delivery' || s.bullpenPhase === 'flight' || s.bullpenPhase === 'play') return;
     const now = bullpenClock();
     const setup = { ...lockOf(s), aimMode: 'aim_zone' as const, scatter: false, seed };
+    const pair = s.battingPitchMode === 'ab' ? selectAbPair(s) : null;
+    // the same seed always throws the same side; its own draw leaves the course untouched
+    const ab: AbSide | null = pair && (new SeededRng(seed ^ AB_SALT).next() < 0.5 ? 'A' : 'B');
     let lock: BullpenLock;
     if (s.battingPitchMode === 'random') {
       const { recipeId, input, targetX, targetZ } = pickRandomBattingPitch(seed, s.input);
@@ -835,6 +840,9 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
       const [targetX, targetZ] = pickBattingCourse(new SeededRng(seed), s.baseRecipeId);
       lock = { ...setup, targetX, targetZ };
     } else lock = setup;
+    // both sides get the course drawn for the pitch on hand: where it goes gives nothing away
+    if (pair && ab === 'A') lock = { ...lock, input: pair.A, baseRecipeId: s.pinnedInput ? s.pinnedRecipeId : s.baseRecipeId };
+    const abKey = pair ? abPairKey(s, pair) : s.abKey;
     cancelAutoPitchTimer();
     set({
       battingAutoAt: 0,
@@ -843,6 +851,8 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
       bullpenLock: lock,
       battingSecret: hidesCourse(s),
       ...NO_PITCH,
+      battingAb: ab,
+      ...(abKey === s.abKey ? {} : { abKey, abStats: NO_AB_STATS }),
       // straight from the result: the cursor is still where the last pitch was met
       ...(s.bullpenPhase === 'result' ? { battingCursor: TARGET_HOME } : {}),
     });
@@ -915,6 +925,7 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
     const { bullpenPhase: phase } = get();
     set({
       battingStats: NO_STATS,
+      abStats: NO_AB_STATS,
       battingCount: phase === 'flight' || phase === 'play' ? 1 : 0,
       ...(phase === 'aim' ? { battingLast: null } : {}),
     });
@@ -926,8 +937,8 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
     syncAutoPitch(BATTING_RESUME_MS);
   },
   // a control that disappears under the finger never gets its pointerup
-  setMenuOpen: (menuOpen) => pausing(() => set({ menuOpen, isDragging: false })),
-  setTuneOpen: (tuneOpen) => set({ tuneOpen, isDragging: false }),
+  setMenuOpen: (menuOpen) => pausing(() => set({ menuOpen, isDragging: false, moveReadout: false })),
+  setTuneOpen: (tuneOpen) => set({ tuneOpen, isDragging: false, moveReadout: false }),
   setPageHidden: (pageHidden) => pausing(() => set({ pageHidden })),
 }));
 
@@ -1004,8 +1015,9 @@ function tellBatting() {
     bullpenPhase: 'result',
     battingResultAt: bullpenClock(),
     battingPracticeSwing: null,
-    battingLast: { n: s.battingCount, pitch, swing, result },
+    battingLast: { n: s.battingCount, pitch, swing, result, ab: s.battingAb },
     battingStats: addToStats(s.battingStats, result.outcome),
+    ...(s.battingAb ? { abStats: { ...s.abStats, [s.battingAb]: addToStats(s.abStats[s.battingAb], result.outcome) } } : {}),
   });
   // whatever of the play is still to be seen after it was told is seen out too
   const tail = Math.max(0, battedShowMs(result) - battedRevealMs(result));
@@ -1049,7 +1061,7 @@ export const selectCourseSecret = (
 type Derived = Pick<
   PitchStoreState,
   'input' | 'profile' | 'cameraView' | 'compareMode' | 'bullpenAimMode' | 'bullpenRole' | 'targetX' | 'targetZ' | 'disableSswPreview' |
-  'baseRecipeId' | 'currentResult'
+  'baseRecipeId' | 'currentResult' | 'pinnedInput' | 'pinnedRecipeId'
 >;
 
 /** One remembered answer per question. */
@@ -1061,27 +1073,66 @@ function memo<T>(): (key: string, make: () => T) => T {
   };
 }
 
-/** The recipe as this pitcher throws it (same arm slot and hand), or null when the hand holds it unchanged. */
-const baseInput = (s: Derived): PitcherInput | null =>
-  differsFromRecipe(s.input, s.baseRecipeId) ? recipeInput(s.baseRecipeId, s.input) : null;
+/**
+ * What the pitch on hand is compared with: the pinned pitch, thrown with today's hand, or else the recipe it was built
+ * from as this pitcher throws it (same arm slot and hand). Null when the hand holds just that.
+ */
+const baseInput = (s: Pick<PitchStoreState, 'input' | 'baseRecipeId' | 'pinnedInput'>): PitcherInput | null => {
+  if (!s.pinnedInput) return differsFromRecipe(s.input, s.baseRecipeId) ? recipeInput(s.baseRecipeId, s.input) : null;
+  const pin = s.pinnedInput.lefty === s.input.lefty ? s.pinnedInput : { ...s.pinnedInput, lefty: s.input.lefty };
+  return sameSetup(pin, s.input) ? null : pin;
+};
+
+/** Name of the pinned pitch, e.g. スイーパー, or スイーパー改 once the hand had changed the recipe. */
+export const selectPinName = (s: Pick<PitchStoreState, 'pinnedInput' | 'pinnedRecipeId'>): string | null =>
+  s.pinnedInput && `${findRecipe(s.pinnedRecipeId)?.shortJa ?? ''}${differsFromRecipe(s.pinnedInput, s.pinnedRecipeId) ? '改' : ''}`;
 
 const baseMemo = memo<PitchSimulationResult | null>();
-/** The recipe the setup was built from, thrown in the same mode at the same spot; null when it is the recipe. */
+/** The pitch to compare with, thrown in the same mode at the same spot; null when it is the one on hand. */
 export function selectBaseResult(s: Derived): PitchSimulationResult | null {
   const input = baseInput(s);
   const mode = launchMode(s);
   return baseMemo(JSON.stringify([input, s.profile, mode, s.targetX, s.targetZ, s.disableSswPreview]), () =>
-    input && computeResult(input, s.profile, mode, s.targetX, s.targetZ, s.disableSswPreview, null));
+    input && computeResult(input, s.profile, mode, s.targetX, s.targetZ, s.disableSswPreview));
 }
 
-let lastDelta: { cur: PitchSimulationResult; base: PitchSimulationResult | null; value: RecipeDelta | null } | null = null;
-/** Speed, spin and break of the customised pitch against its recipe; null when it is the recipe. */
+let lastComparison: { cur: PitchSimulationResult; base: PitchSimulationResult | null; value: PitchComparison | null } | null = null;
+/** How the pitch on hand differs from the one it is compared with; null when it does not. */
+export function selectComparison(s: Derived): PitchComparison | null {
+  const base = selectBaseResult(s);
+  if (lastComparison?.cur !== s.currentResult || lastComparison.base !== base) {
+    lastComparison = { cur: s.currentResult, base, value: base && comparePitches(s.currentResult, base) };
+  }
+  return lastComparison.value;
+}
+
+let lastDelta: { cur: PitchSimulationResult; base: PitchSimulationResult | null; name: string | null; value: RecipeDelta | null } | null = null;
+/** Speed, spin and break of the pitch on hand against the pinned one or its recipe; null when it is that pitch. */
 export function selectRecipeDelta(s: Derived): RecipeDelta | null {
   const base = selectBaseResult(s);
-  if (lastDelta?.cur !== s.currentResult || lastDelta.base !== base) {
-    lastDelta = { cur: s.currentResult, base, value: base && recipeDelta(s.currentResult, base, s.baseRecipeId) };
+  const name = selectPinName(s);
+  if (lastDelta?.cur !== s.currentResult || lastDelta.base !== base || lastDelta.name !== name) {
+    const value = base && recipeDelta(s.currentResult, base, name === null ? s.baseRecipeId : s.pinnedRecipeId);
+    lastDelta = { cur: s.currentResult, base, name, value: value && name !== null ? { ...value, baseShortJa: name } : value };
   }
   return lastDelta.value;
+}
+
+/** Keeps the draw of the side apart from the draw of the course. */
+const AB_SALT = 0x5ab0;
+/** The two pitches of A/B対決, or null when there is no difference to feel. */
+export function selectAbPair(s: Pick<PitchStoreState, 'input' | 'baseRecipeId' | 'pinnedInput'>): Record<AbSide, PitcherInput> | null {
+  const A = baseInput(s);
+  return A && { A, B: s.input };
+}
+const abPairKey = (s: Pick<PitchStoreState, 'profile'>, pair: Record<AbSide, PitcherInput>) => JSON.stringify([pair.A, pair.B, s.profile]);
+
+/** The record of each side with the pair on hand: nothing yet when either pitch has been changed since. */
+export function selectAbStats(s: PitchStoreState): Record<AbSide, BattingStats> {
+  const live = s.bullpenPhase === 'delivery' || s.bullpenPhase === 'flight' || s.bullpenPhase === 'play' || s.bullpenPhase === 'result';
+  if (live) return s.abStats;
+  const pair = selectAbPair(s);
+  return pair && abPairKey(s, pair) === s.abKey ? s.abStats : NO_AB_STATS;
 }
 
 const previewMemo = memo<BreakPreview>();
@@ -1097,7 +1148,7 @@ const previewOf = (s: Derived, input: PitcherInput) =>
 export const selectBreakPreview = (s: Derived): BreakPreview =>
   previewMemo(previewKey(s, s.input), () => previewOf(s, s.input));
 
-/** The same arrow for the unchanged recipe, drawn faintly beside it; null when the setup is the recipe. */
+/** The same arrow for the pitch it is compared with, drawn faintly beside it; null when there is no difference. */
 export function selectGhostPreview(s: Derived): BreakPreview | null {
   const input = baseInput(s);
   return ghostMemo(input ? previewKey(s, input) : '', () => input && previewOf(s, input));

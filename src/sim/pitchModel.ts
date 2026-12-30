@@ -255,6 +255,9 @@ export const INPUT_LIMITS: Record<'alpha' | 'psi' | 'tau' | 'effort' | 'grip', [
   grip: [0, 1],
 };
 
+/** The two fine levers of a fingertip. Zero, like a missing value, is the plain grip. */
+export const FINE_LIMITS: Record<'seamMm' | 'press', [number, number]> = { seamMm: [-6, 6], press: [-1, 1] };
+
 export interface PitcherInput {
   /** Arm angle in degrees: -25 (submarine) .. 0 (sidearm) .. 40 (3/4) .. 75 (overhand) */
   alpha: number;
@@ -272,6 +275,10 @@ export interface PitcherInput {
   grip: number;
   /** Handedness */
   lefty: boolean;
+  /** Fingers slid across the seam (mm) from the preset placement: + toward the middle finger's side. Absent = 0 */
+  seamMm?: number;
+  /** Share of the load between the two leading fingers: -1 (index side, 70:30) .. +1 (middle side, 30:70). Absent = 0 */
+  press?: number;
 }
 
 export interface PitcherBaseProfile {
@@ -403,6 +410,43 @@ export function formatClockHours(clockHours: number): string {
   return `${h}:${m.toString().padStart(2, '0')}`;
 }
 
+/** Lift coefficient of the spin across the flight (the fit in physics.ts). */
+function spinLift(rpmAcross: number, kmh: number): number {
+  const S = (0.0369 * ((rpmAcross * 2 * Math.PI) / 60)) / (kmh / 3.6);
+  return (LIFT * 1.04 * S) / (0.583 + 2.333 * S);
+}
+
+/** What is left of a push `d` (cm) on a pitch that already moves `now` (cm): the last 4 cm before `max` give way. */
+function room(now: number, d: number, max: number): number {
+  const total = now + d;
+  if (total * d <= 0 || Math.abs(total) <= max - 4) return d;
+  const held = (x: number) => ceiling(Math.max(0, x * Math.sign(d)), max, 4);
+  return Math.sign(d) * (held(total) - held(now)) + (now * d < 0 ? -now : 0);
+}
+
+/** Strongest wake a seam can make (share of SSW_COEFF): about 11 cm at the plate. */
+const MAX_WAKE = 0.62;
+/** Wake one millimetre of offset adds: about 1 cm at the plate. */
+const WAKE_PER_MM = 0.062;
+/**
+ * Where an offset pushes the wake (deg). Symmetric seams get one of their own: + arm side, - glove side. A seam that
+ * already makes a wake has it turned: along the two seams it grows and turns, on one fingertip it mostly turns.
+ */
+const OFFSET_DIR: Record<SeamOrientationId, { own: number } | { turn: number }> = {
+  four: { own: 110 }, slider: { own: 110 }, two: { turn: 60 }, index: { turn: 75 }, middle: { turn: 75 },
+};
+/** What finger pressure does at its end stop: tilt of the axis, twist round the side of the ball (deg), hold on the seam. */
+const PRESS = { tilt: 8, twist: 4, wake: 0.15 };
+/** Side movement (cm) that a force coefficient of 1 makes on the way to the plate. */
+const CM_PER_COEFF = 250;
+
+/** Finger pressure as the ball feels it: a spiked index finger has no pad on the ball to press with. */
+export const activePress = (input: PitcherInput): number =>
+  input.press && resolveGripStyle(input) !== 'spike' ? clamp(input.press, ...FINE_LIMITS.press) : 0;
+
+/** 0..1: how far the fingers cut round the side of the ball instead of ripping down behind it or over its top. */
+const roundShare = (psi: number) => smooth(40, 64, psi) * (1 - smooth(114, 126, psi));
+
 /**
  * Pure continuous mapping from the 5 intuitive pitcher sensation inputs -> physical release conditions.
  * No pitch-type branching: psi continuously rotates backspin (0°) -> gyro (90°) -> topspin (128°+).
@@ -421,7 +465,13 @@ export function toRelease(
   const g = SEAM_GRIPS[resolveSeam(input.seam)];
 
   const phiArm = armSlotTilt(alpha);
-  const phiBase = spinTilt(phiArm, tau, psi, style.tilt);
+  const press = activePress(input);
+  const seamMm = input.seamMm ? clamp(input.seamMm, ...FINE_LIMITS.seamMm) : 0;
+  // the finger that presses harder leads the spin: the middle finger stands the axis up, the index finger lays it over.
+  // Round the side of the ball it changes how far the fingers get round instead.
+  const round = press ? roundShare(psi) : 0;
+  const phiBase = spinTilt(phiArm, tau - PRESS.tilt * press * (1 - round), psi, style.tilt);
+  const psiSpin = psi + PRESS.twist * press * round;
 
   // Arm swing effort (60% feel -> ~85% speed)
   const P = 1 - 0.375 * (1 - effort);
@@ -444,16 +494,36 @@ export function toRelease(
   const rpm = profile.rpm0 * P * g.ks * style.ks * Kr * Kp * Hr;
 
   // Singularity-free unit spin axis in pitcher-view local frame (x=pitcher right, y=forward, z=up)
-  const c = Math.cos(psi * RAD);
-  const s = Math.sin(psi * RAD);
+  const c = Math.cos(psiSpin * RAD);
+  const s = Math.sin(psiSpin * RAD);
   const f = phiBase * RAD;
   let axisLocal: V3 = [c * Math.cos(f), s, -c * Math.sin(f)];
 
   // SSW intensity & direction: the wake turns with the arm slot; some grips strengthen it and point it down
   const armSide = g.dir === 130;
-  const ssw = Math.min(0.62, g.s * (armSide ? style.wake : 1)) * Math.exp(-Math.pow((psi - g.pc) / g.pw, 2));
+  const window = Math.exp(-Math.pow((psi - g.pc) / g.pw, 2));
+  let ssw = Math.min(MAX_WAKE, g.s * (armSide ? style.wake : 1)) * window;
   const fs = (g.dir + (armSide ? style.wakeDown + 0.6 * (phiArm - 25) : 0.3 * (phiArm - 25))) * RAD;
   let sswDirLocal: V3 = [Math.sin(fs), 0, Math.cos(fs)];
+  if (press && (g.id === 'index' || g.id === 'middle')) {
+    // the seam bites when its own finger presses
+    ssw = Math.min(MAX_WAKE, ssw * (1 + PRESS.wake * (g.id === 'middle' ? press : -press)));
+  }
+  if (seamMm) {
+    const push = OFFSET_DIR[g.id as SeamOrientationId];
+    const m = 'own' in push ? (push.own + 0.3 * (phiArm - 25)) * RAD : fs + push.turn * RAD;
+    const k = seamMm * WAKE_PER_MM * (0.6 + 0.4 * window);
+    // a pitch only moves so far: what the offset adds to the plain grip fades out as the movement gets there
+    const lift = CM_PER_COEFF * spinLift(rpm * Math.abs(c), kmh) * Math.sign(c);
+    const cm = CM_PER_COEFF * SSW_COEFF;
+    const [x0, z0] = [ssw * sswDirLocal[0], ssw * sswDirLocal[2]];
+    const dz = cm * k * Math.cos(m);
+    const x = x0 + room(lift * Math.sin(f) + cm * x0, cm * k * Math.sin(m), 48) / cm;
+    const z = z0 + (dz > 0 ? room(lift * Math.cos(f) + cm * z0, dz, 47) : dz) / cm;
+    const w = Math.hypot(x, z);
+    ssw = Math.min(MAX_WAKE, w);
+    if (w > 1e-9) sswDirLocal = [x / w, 0, z / w];
+  }
 
   // Release position (pitcher-view x=right, ext=1.85m, z=height)
   const a = alpha * RAD;
@@ -638,7 +708,7 @@ function buildCausalInsight(params: {
         ? hbSswCm > 0
           ? '利き腕側'
           : 'グラブ側'
-        : '下方向';
+        : ivbSswCm > 0 ? '上方向' : '下方向';
     return `縫い目の段差(SSW)が空気を曲げ、回転に加えて${dirJa}へ約${Math.round(sswTotal)}cmの追加変化を発生`;
   }
   if (ivbCm <= -20) {

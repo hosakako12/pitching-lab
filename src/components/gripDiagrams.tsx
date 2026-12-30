@@ -1,8 +1,10 @@
 import React, { useMemo } from 'react';
 import * as THREE from 'three';
-import { fingerJoints, gripContacts, gripOrientation, ReleaseClip, seamPoint } from '../render/releaseClip';
-import { simulateBreakingPitch, type GripStyleId, type SeamGripId } from '../sim/pitchModel';
+import { fingerJoints, gripContacts, gripOrientation, gripPose, ReleaseClip, seamPoint } from '../render/releaseClip';
+import { BALL_RADIUS_M } from '../sim/physics';
+import { resolveGripStyle, simulateBreakingPitch, type GripStyleId, type SeamGripId } from '../sim/pitchModel';
 import { FINGER_ORDER } from '../sim/releaseKinematics';
+import { usePitchStore } from '../store/usePitchStore';
 
 /** Everything is worked out for a right hand; a left hand is its mirror image, as in the 3-D view. */
 const MIRROR = 'scale(-1 1)';
@@ -60,6 +62,54 @@ export const SeamDiagram: React.FC<{ seam: SeamGripId; gripStyle: GripStyleId; l
           className="gd-pad"
         />
       ))}
+      </g>
+    </svg>
+  );
+};
+
+/** px per millimetre of the close-up: the whole print of a fingertip, about 13 mm wide, stays in sight as it slides. */
+const LENS = 2.4;
+
+/** The seam under the finger that owns the grip, straight on, with the print of that finger where it has been slid to. */
+export const SeamCloseUp: React.FC = () => {
+  const seam = usePitchStore((s) => s.input.seam);
+  const style = usePitchStore((s) => resolveGripStyle(s.input));
+  const mm = usePitchStore((s) => s.input.seamMm ?? 0);
+  const lefty = usePitchStore((s) => s.input.lefty);
+  const d = useMemo(() => {
+    const { lock } = gripPose(seam, style);
+    const n = gripContacts(seam, style).find((c) => c.id === lock)!.n;
+    const up = new THREE.Vector3(0, 1, 0).addScaledVector(n, -n.y).normalize();
+    const side = new THREE.Vector3().crossVectors(up, n);
+    const q = gripOrientation(seam, style);
+    const S = BALL_RADIUS_M * 1000 * LENS;
+    const N = 432;
+    const see = (p: THREE.Vector3) => `${(p.dot(side) * S).toFixed(1)} ${(-p.dot(up) * S).toFixed(1)}`;
+    const pts = Array.from({ length: N + 1 }, (_, i) => seamPoint((i / N) * Math.PI * 2).applyQuaternion(q));
+    let line = '';
+    let ticks = '';
+    let pen = false;
+    pts.forEach((p, i) => {
+      if (p.dot(n) < 0.8) {
+        pen = false;
+        return;
+      }
+      line += `${pen ? 'L' : 'M'}${see(p)}`;
+      pen = true;
+      if (i % 4 || i === N) return;
+      const t = pts[i + 1].clone().sub(p).normalize();
+      const s = new THREE.Vector3().crossVectors(p, t);
+      for (const g of [-1, 1]) ticks += `M${see(p)}L${see(p.clone().addScaledVector(s, 0.1 * g).addScaledVector(t, 0.05))}`;
+    });
+    return { line, ticks };
+  }, [seam, style]);
+  return (
+    <svg className="close-up" viewBox="-22 -22 44 44" aria-hidden="true">
+      <g transform={lefty ? MIRROR : undefined}>
+        <circle r="22" className="gd-ball" />
+        <path d={d.line} className="gd-seam" />
+        <path d={d.ticks} className="gd-stitch" />
+        <ellipse cx={mm * LENS} cy="3" rx={6.4 * LENS} ry={8.4 * LENS} className="gd-pad" />
       </g>
     </svg>
   );

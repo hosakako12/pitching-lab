@@ -73,7 +73,20 @@ for (const s of shots) {
       if (o.grip) g().setGripStyle(o.grip);
       for (let i = 0; i < Number(o.throws ?? 0); i++) { g().throwBullpen(); g().bullpenLaunch(); g().bullpenReady(); }
       if (o.alpha !== undefined) g().setInputPartial({ alpha: Number(o.alpha) });
+      // fine levers and comparison: pin=1 pins the pitch as it is before them, pin=0 lets it go
+      if (o.pin === '1') g().pinCurrent();
+      if (o.pin === '0') g().unpin();
+      if (o.then) g().applyRecipe(o.then);
+      if (o.seam) g().setSeam(o.seam);
+      for (const k of ['psi', 'tau', 'seamMm', 'press']) if (o[k] !== undefined) g().setInputPartial({ [k]: Number(o[k]) });
+      if (o.bat) g().setBattingPitchMode(o.bat);
       if (o.menu !== undefined) g().setMenuOpen(o.menu === '1');
+      if (o.scroll) document.querySelector('.drawer')?.scrollTo(0, Number(o.scroll));
+      // seed= starts a pitch at bat and shoots ms= later
+      if (o.seed !== undefined) {
+        g().startBattingPitch(Number(o.seed));
+        await new Promise(r => setTimeout(r, Number(o.ms ?? 600)));
+      }
       await new Promise(r => setTimeout(r, Number(o.wait ?? 1100)));
       // bullpen: throws= pitches are thrown beforehand; act= starts a delivery and shoots that many ms later
       if (o.act !== undefined) {
@@ -93,9 +106,26 @@ for (const s of shots) {
         + (document.documentElement.scrollWidth - innerWidth) + 'px, phase ' + g().bullpenPhase + ', outside: ' + JSON.stringify(out);
     })()`,
   });
+  // drag=<selector>|dx|dy[|up]: a real pointer, held where it ends unless `up` is given
+  const [sel, dx, dy, up] = (o.drag ?? '').split('|');
+  if (sel) {
+    const at = (await send('Runtime.evaluate', {
+      returnByValue: true,
+      expression: `(() => { const b = document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height / 2]; })()`,
+    })).result.result.value;
+    const mouse = (type, x, y) => send('Input.dispatchMouseEvent', { type, x, y, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: 1 });
+    await mouse('mousePressed', ...at);
+    for (let i = 1; i <= 12; i++) {
+      await mouse('mouseMoved', at[0] + (Number(dx) * i) / 12, at[1] + (Number(dy) * i) / 12);
+      await sleep(25);
+    }
+    if (up) await mouse('mouseReleased', at[0] + Number(dx), at[1] + Number(dy));
+    await sleep(500);
+  }
   const shot = await send('Page.captureScreenshot', { format: 'png' });
   writeFileSync(`${prefix}${name}.png`, Buffer.from(shot.result.data, 'base64'));
-  console.log(name, r.result.result?.value);
+  if (sel && !up) await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: 1, y: 1, button: 'left', buttons: 0, clickCount: 1 });
+  console.log(name, r.result.result?.value ?? JSON.stringify(r.result).slice(0, 400));
 }
 clearTimeout(stop);
 chrome.kill();

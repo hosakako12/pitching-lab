@@ -29,23 +29,27 @@ export const BullpenAim: React.FC = () => {
 };
 
 /**
- * The pitch on hand against the recipe it was built from: speed, spin and break, and a way back. Nothing when the hand
- * holds the recipe as it is.
+ * The pitch on hand against the pinned one, or the recipe it was built from: speed, spin and break, and a way back.
+ * Nothing when there is no difference.
  */
 export const RecipeDeltaStrip: React.FC = () => {
   const d = usePitchStore(selectRecipeDelta);
   const reset = usePitchStore((s) => s.resetToBaseRecipe);
+  const unpin = usePitchStore((s) => s.unpin);
+  const pinned = usePitchStore((s) => s.pinnedInput !== null);
   const live = usePitchStore(selectAtBatLive);
   if (!d) return null;
-  const label = `${d.baseShortJa}標準比 球速 ${signed(d.deltaKmh)} km/h、回転 ${signed(d.deltaRpm)} rpm、横 ${signed(d.deltaHbCm)} cm、縦 ${signed(d.deltaIvbCm)} cm`;
+  const label = `${pinned ? `基準の${d.baseShortJa}` : `${d.baseShortJa}標準`}比 球速 ${signed(d.deltaKmh)} km/h、回転 ${signed(d.deltaRpm)} rpm、横 ${signed(d.deltaHbCm)} cm、縦 ${signed(d.deltaIvbCm)} cm`;
   return (
     <span className="vs" role="status" aria-label={label}>
-      <em>{d.baseShortJa}<span className="std">標準</span>比</em>
+      <em>{d.baseShortJa}{!pinned && <span className="std">標準</span>}比</em>
       <span className={tone(d.deltaKmh)}>{signed(d.deltaKmh)}<small>km/h</small></span>
       <span className={`rpm ${tone(d.deltaRpm, 20)}`}>{signed(d.deltaRpm)}<small>rpm</small></span>
       <span className={tone(d.deltaHbCm)}>横{signed(d.deltaHbCm)}</span>
       <span className={tone(d.deltaIvbCm)}>縦{signed(d.deltaIvbCm)}<small>cm</small></span>
-      <button type="button" className="back" aria-disabled={live} onClick={reset} aria-label={`${d.baseShortJa}の標準に戻す`}>戻す</button>
+      <button type="button" className="back" aria-disabled={live} onClick={pinned ? unpin : reset} aria-label={pinned ? `基準の${d.baseShortJa}を解除` : `${d.baseShortJa}の標準に戻す`}>
+        {pinned ? '解除' : '戻す'}
+      </button>
     </span>
   );
 };

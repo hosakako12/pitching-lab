@@ -1,7 +1,7 @@
 import React, { useMemo, useRef } from 'react';
 import { Pause, Play } from 'lucide-react';
 import { fracToMs, msToFrac } from '../render/flightTrack';
-import { describeRelease, ReleaseClip, T_MAX, T_MIN } from '../render/releaseClip';
+import { describeRelease, releaseClip, T_MAX, T_MIN } from '../render/releaseClip';
 import { FINGER_META } from '../sim/releaseKinematics';
 import { usePitchStore } from '../store/usePitchStore';
 
@@ -21,9 +21,10 @@ export const ReleaseScrubberBar: React.FC = () => {
   const playing = usePitchStore((s) => s.releasePlaying);
   const setTime = usePitchStore((s) => s.setReleaseTimeMs);
   const setPlaying = usePitchStore((s) => s.setReleasePlaying);
+  const endRead = usePitchStore((s) => s.endMoveReadout);
   const track = useRef<HTMLDivElement>(null);
 
-  const clip = useMemo(() => new ReleaseClip(current), [current]);
+  const clip = releaseClip(current);
   const text = useMemo(() => describeRelease(clip, current), [clip, current]);
   const marks = clip.contacts.filter((c) => c.weight > 0);
   // labels close up when the ruler is short, so that the first one never leaves it on the left (7px = half a glyph)
@@ -32,10 +33,12 @@ export const ReleaseScrubberBar: React.FC = () => {
 
   const seek = (x: number) => {
     const r = track.current!.getBoundingClientRect();
+    endRead();
     setPlaying(false);
     setTime(fracToMs((x - r.left) / r.width, flight));
   };
   const jump = (ms: number) => {
+    endRead();
     setPlaying(false);
     setTime(ms);
   };
@@ -125,7 +128,7 @@ export const ReleaseScrubberBar: React.FC = () => {
         </div>
       </div>
       <p className="cause">
-        {text.cause}
+        <span>{text.cause}</span>
         <b>{text.effect}</b>
       </p>
     </section>

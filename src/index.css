@@ -5,6 +5,9 @@
   --t2: rgba(244, 244, 242, 0.62);
   --t3: rgba(244, 244, 242, 0.48);
   --seam: #ff5a3c;
+  /* one colour each, on every screen: what the seams do, and the pitch everything is compared with */
+  --wake: #7fb4d6;
+  --ref: #d8c48c;
   --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
   --safe-t: env(safe-area-inset-top, 0px);
   --safe-r: env(safe-area-inset-right, 0px);
@@ -136,6 +139,7 @@ button:focus-visible, [tabindex='0']:focus-visible, input:focus-visible {
 }
 .clock span { font-size: var(--clock); font-weight: 200; letter-spacing: -0.02em; line-height: 1; }
 .clock small { font-size: 13px; font-weight: 400; color: var(--t2); margin-left: 4px; letter-spacing: 0; }
+.readout.moving, .angles .pin { text-shadow: 0 1px 2px rgba(8, 9, 10, 0.8), 0 0 8px rgba(8, 9, 10, 0.55); }
 .clock em { display: block; margin-top: 7px; font-style: normal; font-size: 12px; color: var(--t2); }
 .clock.zero span, .clock.zero em { color: var(--seam); }
 .readout dl { display: flex; gap: 20px; text-align: right; }
@@ -146,6 +150,29 @@ button:focus-visible, [tabindex='0']:focus-visible, input:focus-visible {
 .angles { left: max(10px, calc(var(--safe-l) - 10px)); right: 10px; bottom: 4px; display: flex; align-items: center; }
 .angles button { padding: 12px 10px; font-size: 13px; color: var(--t3); transition: color 0.2s; }
 .angles button.on { color: var(--t1); }
+
+/* the same spot pins the pitch and lets it go */
+.pin { display: inline-flex; align-items: center; gap: 5px; color: var(--t2); font-variant-numeric: tabular-nums; }
+.angles .pin { margin-left: auto; min-width: 0; color: rgba(244, 244, 242, 0.78); }
+.pin i { flex: none; width: 7px; height: 7px; border-radius: 50%; border: 1.5px solid var(--ref); }
+.pin b { min-width: 0; max-width: 9em; overflow: hidden; text-overflow: ellipsis; font-weight: 500; color: var(--ref); }
+.pin svg { flex: none; }
+.pin-row { display: flex; justify-content: flex-end; margin-top: 4px; }
+.pin-row .pin { padding: 9px 0; font-size: 12.5px; }
+
+/* where the pitch goes, over the empty corner of the view: no frame, no ground */
+.compass { top: 58px; right: 10px; width: 84px; height: 84px; }
+.compass svg { display: block; width: 100%; height: 100%; overflow: visible; }
+.compass circle, .compass path { fill: none; stroke-linecap: round; stroke-linejoin: round; }
+.compass .rim { stroke: rgba(255, 255, 255, 0.16); }
+.compass .tick { stroke: rgba(255, 255, 255, 0.4); }
+.compass .hub { fill: var(--t3); }
+.compass .mag { stroke: var(--seam); stroke-width: 2.2; }
+.compass .ssw { stroke: var(--wake); stroke-width: 2.2; }
+.compass .way { stroke: rgba(244, 244, 242, 0.55); stroke-width: 1.4; }
+.compass .ref { stroke: var(--ref); stroke-width: 1.5; }
+.compass .now { fill: var(--t1); }
+.compass small { position: absolute; right: 0; bottom: -5px; font-size: 9.5px; color: var(--t3); font-variant-numeric: tabular-nums; }
 
 /* ---------- mode bar: 手元 | 弾道  ┊  投げる | 打つ ---------- */
 .modes {
@@ -248,6 +275,9 @@ button:focus-visible, [tabindex='0']:focus-visible, input:focus-visible {
 .cause b { font-weight: 500; color: var(--t1); }
 .timeline.flight { display: flex; align-items: center; gap: 14px; min-height: 100px; }
 .timeline.flight .cause { flex: 1; min-width: 0; min-height: 0; margin: 0; }
+.timeline.flight .tunnel { column-gap: 5px; font-size: 13px; color: var(--t1); font-variant-numeric: tabular-nums; }
+.tunnel span { white-space: nowrap; }
+.tunnel .quiet { margin-right: 40%; padding: 6px 0 4px; font-size: 12.5px; }
 .throw { flex: none; padding: 12px 18px; border-radius: 22px; background: var(--t1); color: #0a0a0b; font-size: 13px; font-weight: 600; }
 
 /* ---------- bullpen ---------- */
@@ -374,6 +404,17 @@ button:focus-visible, [tabindex='0']:focus-visible, input:focus-visible {
 .mix { padding: 12px 0 2px; font-size: 12.5px; line-height: 18px; color: var(--t2); }
 .controls.random { border-top: 1px solid var(--line); }
 
+/* A/B対決: the two averages side by side */
+.ab { display: flex; flex: 1; gap: 28px; font-variant-numeric: tabular-nums; }
+.ab em { display: block; margin-bottom: 4px; font-style: normal; font-size: 11px; color: rgba(244, 244, 242, 0.82); }
+.ab em b { color: var(--t1); }
+.ab .A b { color: var(--ref); }
+.ab span { font-size: 20px; font-weight: 300; line-height: 1.1; }
+.ab-hint { font-size: 12.5px; line-height: 20px; color: var(--t2); }
+.callout .call em.side.A { color: var(--ref); }
+.menu-note { text-wrap: balance; padding: 2px 0 6px; font-size: 12px; line-height: 1.5; color: var(--t2); }
+.top p .kind { font-size: 12px; color: var(--t2); }
+
 /* ---------- pitches ---------- */
 .pitches {
   display: flex;
@@ -471,7 +512,28 @@ button:focus-visible, [tabindex='0']:focus-visible, input:focus-visible {
   text-underline-offset: 4px;
   -webkit-touch-callout: none;
 }
-.grip-note .quiet { touch-action: none; }
+.quiet.hold { touch-action: none; }
+
+/* a line about the grip, and under it something to slide: as tall as the two lines of a note were, and a little more */
+.lever { flex: 1; min-width: 0; height: 44px; display: flex; flex-direction: column; justify-content: space-between; touch-action: pan-y; cursor: ew-resize; }
+.lever p { font-size: 12px; line-height: 17px; color: var(--t2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lever p b { margin-right: 10px; font-weight: 500; color: var(--t1); }
+.lever.off { cursor: default; justify-content: center; }
+.lever:not(.off):focus-visible { outline: 1.5px solid var(--t1); outline-offset: 2px; border-radius: 4px; }
+.press { display: flex; align-items: center; gap: 10px; height: 25px; font-size: 11.5px; color: var(--t2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.press b { margin: 0 5px; font-weight: 500; }
+.press span:first-child b { margin-right: 0; }
+.press span:last-child b { margin-left: 0; }
+.press .more { color: var(--t1); }
+.press-bar { position: relative; flex: 1; height: 5px; border-radius: 3px; background: rgba(255, 255, 255, 0.2); }
+.press-bar i { display: block; height: 100%; border-radius: 3px 0 0 3px; background: rgba(255, 255, 255, 0.62); border-right: 2px solid var(--bg); }
+.press-bar::after { content: ''; position: absolute; left: 50%; top: -3px; width: 1px; height: 11px; background: rgba(255, 255, 255, 0.4); }
+.loupe { display: flex; align-items: center; gap: 12px; }
+.close-up { flex: none; width: 44px; height: 44px; border-radius: 50%; }
+.mm { position: relative; height: 25px; }
+.mm i { position: absolute; bottom: 5px; width: 1px; height: 7px; background: rgba(255, 255, 255, 0.3); }
+.mm i.home { bottom: 3px; width: 1.5px; height: 19px; margin-left: -0.25px; background: var(--wake); }
+.mm span { position: absolute; bottom: 2px; width: 12px; height: 15px; margin-left: -6px; border-radius: 6px 6px 5px 5px; background: var(--t1); opacity: 0.92; }
 .quiet.on { color: var(--seam); }
 
 .arm { display: flex; align-items: center; gap: 18px; }
@@ -549,12 +611,15 @@ input[type='range']::-moz-range-thumb { width: 20px; height: 20px; border: 0; bo
 .plot .now { fill: var(--t1); stroke: none; }
 .plot path { fill: none; stroke-width: 2; stroke-linecap: round; }
 .plot .mag { stroke: var(--seam); }
-.plot .ssw { stroke: #7fb4d6; }
+.plot .ssw { stroke: var(--wake); }
 .sums { margin: 16px 0 6px; font-size: 13px; font-variant-numeric: tabular-nums; }
 .sums div { display: flex; justify-content: space-between; padding: 7px 0; border-top: 1px solid var(--line); }
 .sums dt { color: var(--t2); }
 .sums .k-mag dt { color: var(--seam); }
-.sums .k-ssw dt { color: #7fb4d6; }
+.sums .k-ssw dt { color: var(--wake); }
+.sums .k-ref dt { color: var(--ref); }
+.plot .ref { stroke: var(--ref); stroke-width: 1.6; }
+.sheet-foot { display: flex; justify-content: space-between; gap: 12px; }
 
 @media (hover: hover) {
   .icon:hover, .angles button:hover, .modes button:not(.on):hover, .pitches button:hover, .tabs button:hover, .grip:hover, .options button:hover { color: var(--t1); }
@@ -565,6 +630,7 @@ input[type='range']::-moz-range-thumb { width: 20px; height: 20px; border: 0; bo
 /* ---------- short screens: iPhone SE, small Androids, phones on their side ---------- */
 @media (max-height: 700px) {
   :root { --panel: 108px; --icon: 50px; --clock: 32px; }
+  .compass { top: 66px; right: 10px; width: 72px; height: 72px; }
   .timeline { padding-top: 5px; padding-bottom: 5px; }
   .timeline.bullpen { min-height: 58px; }
   .cause { font-size: 12px; line-height: 1.4; min-height: 2.8em; margin-top: 0; }
@@ -592,6 +658,17 @@ input[type='range']::-moz-range-thumb { width: 20px; height: 20px; border: 0; bo
   .aiming dd small { display: none; }
   .log { top: 62px; }
   .log .kmh, .log li:nth-child(n + 5) { display: none; }
+  /* the levers stay above the fold: every row of the deck gives a little */
+  :root { --panel: 100px; --icon: 38px; }
+  .modes { padding-block: 2px; }
+  .timeline { padding-block: 2px; }
+  .timeline:not(.flight) .cause { flex-wrap: nowrap; min-height: 1.4em; white-space: nowrap; }
+  .timeline:not(.flight) .cause span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .timeline:not(.flight) .cause b { flex: none; }
+  .timeline.flight { min-height: 78px; }
+  .pitches button { padding-block: 8px; }
+  .panel { margin-top: 6px; }
+  .controls { padding-bottom: max(6px, var(--safe-b)); }
 }
 @media (max-width: 374px) {
   :root { --gutter: 16px; }
@@ -709,6 +786,7 @@ input[type='range']::-moz-range-thumb { width: 20px; height: 20px; border: 0; bo
   .callout { bottom: 64px; }
   .pen .view::after { height: 160px; }
   .angles { left: 18px; right: 18px; bottom: 10px; }
+  .compass { top: 84px; right: 28px; width: 132px; height: 132px; }
 
   .timeline { padding-top: 14px; padding-bottom: 12px; }
   .modes { border-top: 0; padding: 10px var(--gutter) 8px; }
@@ -964,6 +1042,13 @@ input[type='range']::-moz-range-thumb { width: 20px; height: 20px; border: 0; bo
   .dock .throw { padding: 10px 22px; }
   .tune { max-height: min(40dvh, 280px); }
 }
+/* the smallest: the sheet gives its height to the zone */
+@media (max-height: 600px) and (orientation: portrait) {
+  .tune { --panel: 96px; --icon: 38px; padding-block: 8px 4px; }
+  .tune .panel { margin-top: 4px; }
+  .tune .pin-row { margin-top: 0; }
+  .tune .pin-row .pin { padding-block: 6px; }
+}
 /* compact phones: keep ⌂ ホーム labelled at all times and collapse ☰ to its icon so the pitch title stays wide */
 @media (max-width: 440px) {
   .menu-btn span { display: none; }
@@ -986,7 +1071,11 @@ input[type='range']::-moz-range-thumb { width: 20px; height: 20px; border: 0; bo
 /* upright phones: the delta strip in the title wraps under the speed instead of widening the pill */
 @media (max-width: 479px) and (orientation: portrait) {
   .full .top p:has(.vs) { display: flex; flex-wrap: wrap; align-items: baseline; row-gap: 2px; white-space: normal; }
-  .full .top p .vs { margin-left: 0; padding-left: 0; border-left: 0; }
+  .full .top p .vs { display: flex; flex-wrap: wrap; width: 100%; margin-left: 0; padding-left: 0; border-left: 0; row-gap: 1px; white-space: nowrap; }
+  /* its name and the way back on one line, the numbers under them */
+  .full .top p .vs em { flex: 1 1 calc(100% - 54px); min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .full .top p .vs > :not(em) { order: 2; }
+  .full .top p .vs > .back { order: 1; }
 }
 /* a phone on its side: one row at the foot, the tuning sheet at the side, clear of the zone in the middle */
 @media (orientation: landscape) and (max-height: 599.98px) {
