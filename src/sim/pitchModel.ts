@@ -645,7 +645,11 @@ export function classifyPitch(
   if (style === 'split' && input.psi < 45 && ivbCm < 24) {
     return { labelJa: 'スプリット', color: '#a855f7' };
   }
-  if ((style === 'circle' || style === 'threeFinger') && input.psi < 45 && kmh < 142) {
+  if (
+    (style === 'circle' || style === 'threeFinger' || (style === 'spike' && input.psi < 0 && kmh < 138)) &&
+    input.psi < 45 &&
+    kmh < 142
+  ) {
     return { labelJa: 'チェンジアップ', color: '#22c55e' };
   }
   if (ivbCm <= -18) {
@@ -1221,8 +1225,8 @@ export const PITCH_GRIP_VARIANTS: Readonly<Record<string, readonly PitchGripVari
     {
       id: 'ch_kick',
       nameJa: 'キック系',
-      noteJa: 'スパイク＋強回内＋人差し指シームで鋭く沈む現代型',
-      input: { psi: -22, tau: 24, gripStyle: 'spike', seam: 'index', seamMm: -2.4, effort: 0.96, grip: 0.64 },
+      noteJa: 'スパイク＋強回内＋人差し指シームで減速しながら鋭く沈む現代型',
+      input: { psi: -22, tau: 26, gripStyle: 'spike', seam: 'index', seamMm: -2.4, effort: 0.84, grip: 0.56 },
     },
   ],
   splitter: [

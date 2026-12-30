@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
-import { GRIP_STYLE_LIST, PITCH_RECIPES, SEAM_ORIENTATION_LIST, simulateBreakingPitch, type PitcherInput } from '../sim/pitchModel';
+import {
+  GRIP_STYLE_LIST, PITCH_RECIPES, SEAM_ORIENTATION_LIST, simulateBreakingPitch, variantsForRecipe, type PitcherInput,
+} from '../sim/pitchModel';
 import type { FingerId } from '../sim/releaseKinematics';
 import { gripInput } from './poseSheet';
 import { fingerJoints, ReleaseClip } from './releaseClip';
@@ -58,6 +60,25 @@ function collisions(name: string, input: PitcherInput): string[] {
 describe('fingers never pass through each other', () => {
   it('in the nine pitches', () => {
     expect(PITCH_RECIPES.flatMap((r) => collisions(r.id, { ...r.input, lefty: false }))).toEqual([]);
+  });
+
+  it('in all curated per-pitch grip variants, with every pad seated on the leather', () => {
+    const loose: string[] = [];
+    const bad = PITCH_RECIPES.flatMap((r) =>
+      variantsForRecipe(r.id).flatMap((v) => {
+        const input: PitcherInput = { ...v.input, alpha: 40, lefty: false };
+        const clip = new ReleaseClip(simulateBreakingPitch({ input }));
+        for (const c of clip.contacts) {
+          for (const t of [-10, -4, c.releaseMs]) {
+            const mm = clip.contactError(c.id, t) * 1000;
+            if (Math.abs(mm) > 2) loose.push(`${v.id} ${c.id}@${t} ${mm.toFixed(1)}mm`);
+          }
+        }
+        return collisions(v.id, input);
+      }),
+    );
+    expect(bad).toEqual([]);
+    expect(loose).toEqual([]);
   });
 
   for (const { id } of GRIP_STYLE_LIST) {
