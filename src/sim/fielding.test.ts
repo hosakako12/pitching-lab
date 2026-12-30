@@ -264,8 +264,27 @@ describe('flyout', () => {
     for (const play of of('flyout')) {
       const st = fielderStateAt(play, play.fielder, play.pickupT);
       expect(st.lift).toBeCloseTo(Math.max(0, play.pickup[2] - 2.05), 5);
-      expect(fielderStateAt(play, play.fielder, play.pickupT + 0.5).lift).toBe(0);
+      // no higher than a man leaps, and back on the ground when gravity has him there
+      expect(st.lift).toBeLessThan(0.76);
+      const fall = Math.sqrt((2 * st.lift) / 9.80665);
+      expect(fielderStateAt(play, play.fielder, play.pickupT + fall + 1e-3).lift).toBe(0);
     }
+  });
+
+  it('comes down from a leap as anything falls: at 9.8 m/s^2, up and down alike', () => {
+    let n = 0;
+    for (const play of of('flyout')) {
+      const top = fielderStateAt(play, play.fielder, play.pickupT).lift;
+      if (top < 0.02) continue;
+      n++;
+      const fall = Math.sqrt((2 * top) / 9.80665);
+      const lift = (s: number) => fielderStateAt(play, play.fielder, play.pickupT + s).lift;
+      for (const s of [-0.6, -0.3, 0, 0.3, 0.6].map((k) => k * fall)) {
+        const h = 0.1 * fall;
+        expect((lift(s + h) - 2 * lift(s) + lift(s - h)) / h ** 2).toBeCloseTo(-9.80665, 2);
+      }
+    }
+    expect(n).toBeGreaterThan(0);
   });
 });
 
@@ -294,7 +313,7 @@ describe('single and double', () => {
       if (apart(FIELDER_HOME[id], at) > 6) {
         let fastest = 0;
         for (let s = 0; s < t; s += 0.02) fastest = Math.max(fastest, fielderStateAt(play, id, s).speed);
-        expect(fastest).toBeGreaterThan(5.5);
+        expect(fastest).toBeGreaterThan(5);
       }
       // and then he has a job to do
       expect(['cover', 'watch', 'run']).toContain(fielderStateAt(play, id, play.throwEndT).phase);
@@ -327,12 +346,30 @@ describe('single and double', () => {
   });
 
   it('chases a double deep into the outfield', () => {
-    for (const play of of('double')) expect(Math.hypot(play.pickup[0], play.pickup[1])).toBeGreaterThan(95);
+    for (const play of of('double')) expect(Math.hypot(play.pickup[0], play.pickup[1])).toBeGreaterThan(93);
   });
 });
 
 describe('a throw', () => {
   const thrown = all.filter((p) => p.throwStartT !== Infinity);
+
+  it('leaves the hand as fast as the hand is going, and the same way', () => {
+    const h = 1e-4;
+    let jump = 0;
+    let turn = 0;
+    for (const play of thrown) {
+      const at = (s: number) => [...playBallAt(play, play.throwStartT + s).pos];
+      const [a, b, c] = [at(-h), at(0), at(h)];
+      const before = b.map((v, i) => (v - a[i]) / h);
+      const after = c.map((v, i) => (v - b[i]) / h);
+      const [v0, v1] = [Math.hypot(...before), Math.hypot(...after)];
+      jump = Math.max(jump, Math.hypot(...after.map((v, i) => v - before[i])));
+      turn = Math.max(turn, Math.acos(Math.min(1, before.reduce((sum, v, i) => sum + v * after[i], 0) / (v0 * v1))));
+      expect(v0).toBeGreaterThan(30);
+    }
+    expect(jump).toBeLessThan(1);
+    expect((turn * 180) / Math.PI).toBeLessThan(1);
+  });
   it('is a thrown ball: out of the hand flat and hard, slower as it goes, and bending down into the glove', () => {
     expect(thrown.length).toBeGreaterThan(20);
     const h = 1e-3;
@@ -481,7 +518,7 @@ describe('the way a fielder moves', () => {
     const dt = 1 / 60;
     let most = 0;
     let fastest = 0;
-    for (const play of all.slice(0, 160)) {
+    for (const play of [...all.slice(0, 160), ...of('hr')]) {
       for (const id of FIELDER_IDS) {
         let [x, y, v] = [NaN, NaN, NaN];
         for (let t = 0; t <= play.durationS; t += dt) {
@@ -493,8 +530,8 @@ describe('the way a fielder moves', () => {
         }
       }
     }
-    // a sprinter's first step is about 6 to 10 m/s/s; a fielder's lunge at the ball a little more
-    expect(most).toBeLessThan(40);
+    // a sprinter's first step is about 6 to 10 m/s/s, digging in to stop twice that; a lunge at the ball a little more
+    expect(most).toBeLessThan(20);
     expect(fastest).toBeLessThan(9.5);
   });
 

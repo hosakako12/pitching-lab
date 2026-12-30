@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   addToStats, approachCue, averageJa, battedAt, battingBreakW, battingFlight, contactQuality, CORE_RADIUS_M, evaluateSwing,
-  evaluateTake, INFIELD, infieldNeedS, MEET_RADIUS_M, NO_STATS, PARK, pickRandomBattingPitch, PITCH_MIX, REACH_M, readShare, simulateBattedBall,
+  evaluateTake, INFIELD, infieldNeedS, MEET_RADIUS_M, NO_STATS, PARK, pickRandomBattingPitch, PITCH_MIX, isFair, REACH_M, readShare, simulateBattedBall,
   SWING_LEAD_MS, TIMING, timingOf, type HitOutcome, type SwingStyle,
 } from './batting';
 import { sampleZoneBreak, TARGET_BOUNDS, throwBullpenPitch, zoneBreakPath } from './bullpen';
@@ -176,7 +176,7 @@ describe('evaluateSwing', () => {
         }
         expect(['groundout', 'flyout']).toContain(r.outcome);
         fielded++;
-        expect(Math.hypot(x, y)).toBeLessThanOrEqual(47);
+        expect(Math.hypot(x, y)).toBeLessThanOrEqual(51);
         expect(c.ball.durationS).toBeCloseTo((c.ball.path.length - 1) / 60, 9);
         // the first moment an infielder could be there, give or take a hop
         const need = Math.min(...INFIELD.map(([deg, r0]) => {
@@ -282,6 +282,59 @@ describe('evaluateSwing', () => {
     expect(poor).toBeLessThan(0.35);
   });
 
+  it('shares out the hits: most of solid contact, few of poor, and about a fifth of the ground balls', () => {
+    let ground = 0;
+    let through = 0;
+    for (let dz = -0.14; dz <= -0.02; dz += 0.01) {
+      for (let ms = -66; ms <= 66; ms += 6) {
+        const { contact: c, outcome } = swing(0, dz, ms);
+        if (!c || outcome === 'foul' || c.ball.carryM >= 38 || c.launchDeg >= 20) continue;
+        ground++;
+        if (HITS.includes(outcome)) through++;
+      }
+    }
+    expect(ground).toBeGreaterThan(150);
+    expect(through / ground).toBeGreaterThan(0.15);
+    expect(through / ground).toBeLessThan(0.22);
+  });
+
+  it('gives back some of the pace of the pitch: harder off a fast one, and 137 km/h over the plate is what it is without a word', () => {
+    const at = (pitchKmh: number | undefined, dz = 0) =>
+      evaluateSwing({ cursor: [0, 0.78 - dz], ballAtSwing: BALL, timingDeltaMs: 0, pitchKmh });
+    for (const dz of [-0.08, 0, 0.03, 0.08]) {
+      expect(at(137, dz)).toEqual(swing(0, dz, 0));
+      let last = 0;
+      for (const v of [100, 115, 130, 145, 160]) {
+        const { exitKmh } = at(v, dz).contact!;
+        expect(exitKmh).toBeGreaterThan(last);
+        last = exitKmh;
+      }
+    }
+    // a fifth of it, met in the middle
+    expect(at(147).contact!.exitKmh - at(137).contact!.exitKmh).toBeCloseTo(2, 6);
+  });
+
+  it('a perfect swing is a home run off every pitch he throws', () => {
+    for (const { id, input } of PITCH_RECIPES) {
+      const { trajectory } = throwBullpenPitch({ input: { ...input, lefty: false }, targetX: 0, targetZ: 0.78 }).result;
+      const pitchKmh = Math.hypot(...trajectory[trajectory.length - 1].v) * 3.6;
+      expect(evaluateSwing({ cursor: BALL, ballAtSwing: BALL, timingDeltaMs: 0, pitchKmh }).outcome, id).toBe('hr');
+    }
+  });
+
+  it('calls fair and foul by where the ball goes, not by how it left the bat', () => {
+    for (let dz = -0.1; dz <= 0.1; dz += 0.02) {
+      for (let ms = -100; ms <= 100; ms += 4) {
+        const r = swing(0, dz, ms);
+        if (r.contact && r.outcome !== 'foul') expect(isFair(r.contact.ball), `${dz.toFixed(2)} ${ms}`).toBe(true);
+      }
+    }
+    // down the line and hooking: off the bat inside it, down outside it
+    const hook = simulateBattedBall({ from: [0, 0.43, 0.8], exitKmh: 150, launchDeg: 28, sprayDeg: -44.6 });
+    expect(isFair(hook)).toBe(false);
+    expect(isFair(simulateBattedBall({ from: [0, 0.43, 0.8], exitKmh: 150, launchDeg: 28, sprayDeg: -40 }))).toBe(true);
+  });
+
   it('is finite everywhere and the same every time', () => {
     for (let dx = -0.16; dx <= 0.16; dx += 0.04) {
       for (let dz = -0.16; dz <= 0.16; dz += 0.04) {
@@ -331,6 +384,37 @@ describe('simulateBattedBall', () => {
     for (let i = 1; i < r.length; i++) expect(r[i]).toBeGreaterThanOrEqual(r[i - 1] - 1e-9);
     expect(r.at(-1)!).toBeGreaterThan(35);
     expect(b.durationS).toBeLessThan(9);
+  });
+
+  it('curves to the lines, alike on both sides, and not at all up the middle', () => {
+    const off = (spray: number) => {
+      const b = fly(150, 28, spray);
+      const [x, y] = battedAt(b, b.hangS);
+      return (Math.atan2(x, y - 0.43) * 180) / Math.PI - spray;
+    };
+    expect(off(0)).toBeCloseTo(0, 9);
+    expect(off(35)).toBeGreaterThan(0.5);
+    expect(off(35)).toBeLessThan(6);
+    expect(off(-35)).toBeCloseTo(-off(35), 9);
+    expect(off(35)).toBeGreaterThan(off(15));
+  });
+
+  it('comes off the grass by its grip: a bounce takes what friction can, and no more than has the ball rolling', () => {
+    const b = fly(130, -8);
+    const i = b.path.findIndex((_, k) => k * (1 / 60) > b.hangS);
+    const v = (k: number, c: number) => (b.path[k + 1][c] - b.path[k][c]) * 60;
+    const [before, after] = [v(i - 3, 1), v(i + 1, 1)];
+    const lost = (before - after) / before;
+    // off the grass at a low angle: a tenth or so, never two sevenths
+    expect(lost).toBeGreaterThan(0.04);
+    expect(lost).toBeLessThan(2 / 7);
+    // dropped steeply it bites at the most: down to a roll
+    const chop = fly(110, -60);
+    const j = chop.path.findIndex((_, k) => k * (1 / 60) > chop.hangS);
+    const flat = (110 / 3.6) * Math.cos(Math.PI / 3);
+    const w = (chop.path[j + 2][1] - chop.path[j + 1][1]) * 60;
+    expect(w / flat).toBeGreaterThan(0.66);
+    expect(w / flat).toBeLessThan(0.74);
   });
 
   it('leaves the park only in the air: into the stands, or back off the wall', () => {

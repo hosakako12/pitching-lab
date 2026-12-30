@@ -190,6 +190,33 @@ describe('Release choreography (skinned hand IK)', () => {
     }
   });
 
+  it('the wrist unhinges like a wrist: over the last 12 ms, never faster than 4500 deg/s', () => {
+    for (const { id, clip } of clips) {
+      const flex = (t: number) => clip.sample(t, clip.createPose()).flexDeg;
+      let top = 0;
+      for (let t = -14.9; t <= 14.9; t += 0.1) top = Math.max(top, ((flex(t + 0.05) - flex(t - 0.05)) / 0.1) * 1000);
+      expect(top, id).toBeGreaterThan(3000);
+      expect(top, id).toBeLessThanOrEqual(4500);
+      // laid back until then, and on the way through as the ball leaves
+      expect(flex(-12), id).toBeLessThan(flex(0) - 40);
+    }
+  });
+
+  it('the fingers put the spin on with no more than a finger has: under 200 N along the seam', () => {
+    const inertia = 0.4 * 0.145 * 0.0366 ** 2;
+    for (const { id, clip } of clips.slice(0, PITCH_RECIPES.length)) {
+      const h = 0.05;
+      let top = 0;
+      for (let t = -8; t < -h; t += h) {
+        // rad/ms^2 -> rad/s^2 -> the force at the skin of the ball
+        const spinUp = ((clip.spinAngle(t + h) - 2 * clip.spinAngle(t) + clip.spinAngle(t - h)) / h ** 2) * 1e6;
+        top = Math.max(top, (inertia * spinUp) / 0.0366);
+      }
+      expect(top, id).toBeGreaterThan(20);
+      expect(top, id).toBeLessThan(200);
+    }
+  });
+
   it('the replay crawls through the seam rip without ever freezing', () => {
     for (let t = -15; t <= 15; t += 0.1) expect(playbackRate(t), `${t}`).toBeGreaterThan(1.4);
     for (let t = -2.5; t <= 1.5; t += 0.1) expect(playbackRate(t), `${t}`).toBeLessThan(2);

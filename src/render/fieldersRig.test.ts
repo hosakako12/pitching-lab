@@ -244,12 +244,13 @@ describe('FielderPoser: the form of a ballplayer', () => {
       expect(new THREE.Vector3(0, 0, 1).applyQuaternion(j.footLQ).y).toBeLessThan(-0.25);
       // and down: lower than he stands, for a moment, and back up
       const poser = new FielderPoser();
+      const down = play.pickupT + Math.sqrt((2 * st.lift) / 9.80665);
       let lowest = Infinity;
       let after = 0;
       for (let t = play.pickupT - 0.5; t < play.pickupT + 1; t += 1 / 60) {
         const s = fielderStateAt(play, play.fielder, t);
         const p = poser.pose(s, ballOf(play, t), 1, 1 / 60, t, 0).pelvis.y;
-        if (t > play.pickupT + 0.36 && t < play.pickupT + 0.6) lowest = Math.min(lowest, p);
+        if (t > down && t < down + 0.3) lowest = Math.min(lowest, p);
         after = p;
       }
       expect(lowest).toBeLessThan(after - 0.03);

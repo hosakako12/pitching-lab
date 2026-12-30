@@ -71,9 +71,9 @@ const turnS = (from: number, to: number) => {
 /** Fastest a man may run anywhere in a play (m/s), and how long he wants to reach speed and to pull up (s). */
 const TOP_MS = 8.7;
 const SPEED_UP_S = 0.75;
-const PULL_UP_S = 0.5;
+const PULL_UP_S = 0.65;
 /** A few steps take a moment: the least seconds for a run of `d` metres, from a standstill to a standstill. */
-const burstS = (d: number) => 0.55 * Math.sqrt(d);
+const burstS = (d: number) => 0.72 * Math.sqrt(d);
 /**
  * The last of a run at a ball: he gathers himself over `s` seconds, still moving, from `inMs` down to a crawl. A man with
  * no time to lose runs through the ball instead: never a shorter gather than `leastS`, never faster into it than `mostMs`.
@@ -94,7 +94,7 @@ const BEHIND = { least: 2, most: 7.2, s: 1.2 } as const;
 const BEATEN_M = 1;
 const APART_M = 4.5;
 /** Longest a play is followed (s off the bat). */
-export const PLAY_MAX_S = 8.5;
+export const PLAY_MAX_S = 8.8;
 /** The throw back in is over by then: the later the pickup, the farther the cutoff man comes out for it. */
 const THROWN_BY_S = PLAY_MAX_S - 0.4;
 /** A foul is followed no longer than this. */
@@ -333,9 +333,11 @@ class Track {
     if (run() < (slowest === 0 ? 0.25 : 0.4)) {
       const idle = slowest > 0 ? 'watch' : 'ready';
       // a step or two is all it takes: no run, he walks into it
-      const slide = Math.min(time, Math.max(how.s, d / 1.2));
+      const slide = Math.min(time, Math.max(how.s, (2 * d) / Math.max(1.2, outMs)));
       if (time - slide > 0.05) this.stay(idle, facing, at - slide);
-      return this.add('field', at, spot, yaw, Math.min(outMs, d / slide), Math.max(0, (2 * d) / slide - Math.min(outMs, d / slide)));
+      // from a standstill, or next to one
+      const into = clamp((2 * d) / slide - outMs, 0, 0.3);
+      return this.add('field', at, spot, yaw, (2 * d) / slide - into, into);
     }
     const spare = slowest > 0 ? time - s - Math.max(run() / slowest, burstS(run())) : 0;
     if (spare > 0.05) this.stay('watch', facing, this.t + spare);
@@ -372,7 +374,7 @@ function catchMoment(ball: BattedBall): number {
 /** Seconds off the bat an outfielder needs to have a ball `d` metres from his place in his glove. */
 const outfieldNeedS = (d: number) => {
   const run = Math.max(0, d - FIELD_AHEAD_M - 0.6);
-  return REACT_AIR + GATHER.ground.s + Math.max(burstS(run), run / SPRINT + 0.35);
+  return REACT_AIR + GATHER.ground.s + Math.max(burstS(run), run / SPRINT + 0.6);
 };
 /** The outfielder who gets to a hit first, and when: after its first bounce, once it is low enough to pick up. */
 function cutOff(ball: BattedBall, double: boolean): { id: FielderId; t: number } {
@@ -415,7 +417,7 @@ function pursuit(ball: BattedBall): { id: FielderId; t: number; at: V3; late: nu
     let best = { id, t: 0, at: NEVER, late: Infinity };
     for (let i = Math.ceil(0.7 / step); i < ball.path.length; i++) {
       const at = ball.path[i];
-      if (Math.hypot(at[0], at[1]) > 45) break;
+      if (Math.hypot(at[0], at[1]) > 49) break;
       if (at[2] > 2.6) continue;
       const late = infieldNeedS(dist(FIELDER_HOME[id], at)) - i * step;
       if (late < best.late) best = { id, t: i * step, at, late };
@@ -496,7 +498,7 @@ export function planFieldingPlay(contact: Contact, outcome: HitOutcome): Fieldin
     play.throwTo = [mitt[0], mitt[1], TAKE_Z];
     play.throwEndT = start + throwS(dist(from, mitt), THROW_MS[zone]);
     // set, and facing the throw, before it is on its way if he can be
-    cover(receiver, spot, from, play.throwEndT - 0.1, SPRINT);
+    cover(receiver, spot, from, play.throwEndT - 0.3, SPRINT);
     play.catches.push(play.throwEndT);
   };
 
@@ -623,8 +625,8 @@ export function planFieldingPlay(contact: Contact, outcome: HitOutcome): Fieldin
       const side = Math.sign(uy * (FIELDER_HOME[near][0] - bx) - ux * (FIELDER_HOME[near][1] - by)) || 1;
       help(near, [bx + side * uy * 2.4, by - side * ux * 2.4], SPRINT, play.throwStartT, play.pickup, 'cover');
     }
-    cover('1B', BASES.first, play.pickup);
-    cover('3B', BASES.third, play.pickup);
+    cover('1B', BASES.first, play.pickup, play.throwEndT);
+    cover('3B', BASES.third, play.pickup, play.throwEndT);
     backUp(play.pickup, play.throwEndT);
     return finish(id, play.throwEndT + 0.45);
   }
@@ -633,8 +635,10 @@ export function planFieldingPlay(contact: Contact, outcome: HitOutcome): Fieldin
     const end = battedAt(ball, ball.durationS);
     const id = nearest(OUTFIELDERS, end);
     done.add(id);
-    // back to the wall, and nothing to do there but look up
-    tracks[id].go(inPark([end[0], end[1]], PARK.wallR - 1.8), SPRINT, ball.hangS - 0.25).stay('watch', end);
+    // back to the wall, or as near it as he gets with time to pull up, and nothing to do there but look up
+    const by = ball.hangS - 0.05;
+    const pace = SPRINT * (1 - 0.35 / Math.max(1, by - tracks[id].t));
+    tracks[id].goToward(inPark([end[0], end[1]], PARK.wallR - 1.8), pace, by).stay('watch', end);
     backUp(inPark([end[0], end[1]], PARK.wallR - 8), ball.hangS);
     for (const f of INFIELDERS) tracks[f].stay('watch', end);
     return finish(id, ball.durationS + 0.4);
@@ -759,15 +763,16 @@ const armAt: V3 = [0, 0, 0];
 /**
  * The arm of a throw: the ball comes to the chest, the hands break, and the arm swings it down past the hip at its
  * length, back, and up behind the ear with the elbow high, then whips it forward to the release. Every point (metres
- * ahead of him, to his right, and up) is reached between two shares of the time from the glove to the release.
+ * ahead of him, to his right, and up) is reached between two shares of the time from the glove to the whip.
  */
 const CHEST_BY = 0.42;
 const ARM: readonly (readonly [number, number, number, number, number])[] = [
   [0.4, 0.55, 0.04, 0.3, 0.88],
   [0.52, 0.68, -0.42, 0.42, 1.1],
-  [0.65, 0.86, -0.4, 0.34, 1.72],
+  [0.6, 1, -0.26, 0.34, 1.78],
 ];
-const RELEASE_FROM = 0.84;
+/** The whip from the cocked arm to the release (s): as long as the way the hand has for it lets it gather speed all along. */
+const WHIP_S = 0.04;
 /** About where his throwing shoulder is, that the arm swings round (metres ahead, to his right, up). */
 const SHOULDER = [-0.12, 0.18, 1.36] as const;
 const pivot: V3 = [0, 0, 0];
@@ -789,7 +794,7 @@ function swing(v: V3, w: V3, k: number) {
   const len = lv + (lw - lv) * k;
   for (let i = 0; i < 3; i++) v[i] = (a * v[i] + b * w[i]) * len;
 }
-/** When the throwing hand has the ball out of the glove: shares of the same time. */
+/** When the throwing hand has the ball out of the glove: shares of the time from the glove to the release. */
 const HAND_TAKES = [0.3, 0.46] as const;
 
 /**
@@ -807,6 +812,42 @@ function throwPosAt(play: FieldingPlay, t: number, pos: V3): V3 {
   pos[2] = a[2] + ((b[2] - a[2]) * s) / T + 0.5 * (GRAVITY_MS2 - THROW_LIFT * (d / T) ** 2) * s * (T - s);
   return pos;
 }
+
+/** The velocity a throw leaves the hand at (m/s): the slope of `throwPosAt` at its start. */
+function throwVelocity(play: FieldingPlay, out: V3): V3 {
+  const { throwFrom: a, throwTo: b } = play;
+  const T = play.throwEndT - play.throwStartT;
+  const d = dist(a, b);
+  const rate = (d > 1e-6 ? Math.expm1(THROW_DRAG * d) / (THROW_DRAG * d) : 1) / T;
+  out[0] = (b[0] - a[0]) * rate;
+  out[1] = (b[1] - a[1]) * rate;
+  out[2] = (b[2] - a[2]) / T + 0.5 * (GRAVITY_MS2 - THROW_LIFT * (d / T) ** 2) * T;
+  return out;
+}
+
+/** The ball in the hands of the man who throws it, `a` seconds after he got it, up to the arm cocked behind the ear. */
+function windUpAt(play: FieldingPlay, a: number, pos: V3) {
+  const T = play.throwStartT - play.pickupT;
+  place(play.legs[play.fielder], play.pickupT + a, holder);
+  beside(holder.pos, holder.yawRad, 0.34, -0.1, CHEST_Z, chest);
+  // from the glove to the chest, back past the hip and up behind the ear
+  mix(pos, play.pickup, chest, smooth(a, 0, T * CHEST_BY));
+  const by = T - WHIP_S;
+  if (a <= by * ARM[0][0]) return;
+  // round the shoulder from there on
+  beside(holder.pos, holder.yawRad, SHOULDER[0], SHOULDER[1], SHOULDER[2], pivot);
+  for (let i = 0; i < 3; i++) rel[i] = pos[i] - pivot[i];
+  for (const [from, to, ahead, right, z] of ARM) {
+    beside(holder.pos, holder.yawRad, ahead, right, z, armAt);
+    for (let i = 0; i < 3; i++) armAt[i] -= pivot[i];
+    swing(rel, armAt, smooth(a, by * from, by * to));
+  }
+  for (let i = 0; i < 3; i++) pos[i] = pivot[i] + rel[i];
+}
+
+const cocked: V3 = [0, 0, 0];
+const cockedBefore: V3 = [0, 0, 0];
+const leaves: V3 = [0, 0, 0];
 
 /** Where the ball is `t` seconds off the bat: in the air, in the glove, in the throw, in the next glove. */
 export function playBallAt(play: FieldingPlay, t: number, out: PlayBall = createPlayBall()): PlayBall {
@@ -833,22 +874,24 @@ export function playBallAt(play: FieldingPlay, t: number, out: PlayBall = create
   if (received) return mix(pos, play.throwTo, chest, smooth(t - play.throwEndT, 0.14, 0.8)), out;
   const a = t - play.pickupT;
   if (play.throwStartT === Infinity) return mix(pos, play.pickup, chest, smooth(a, 0.08, 0.5)), out;
-  // from the glove to the chest, back past the hip, up behind the ear and out to the release
   const T = play.throwStartT - play.pickupT;
-  mix(pos, play.pickup, chest, smooth(a, 0, T * CHEST_BY));
-  if (a <= T * ARM[0][0]) return out;
-  // round the shoulder from there on
-  beside(holder.pos, holder.yawRad, SHOULDER[0], SHOULDER[1], SHOULDER[2], pivot);
-  for (let i = 0; i < 3; i++) rel[i] = pos[i] - pivot[i];
-  for (const [from, to, ahead, right, z] of ARM) {
-    beside(holder.pos, holder.yawRad, ahead, right, z, armAt);
-    for (let i = 0; i < 3; i++) armAt[i] -= pivot[i];
-    swing(rel, armAt, smooth(a, T * from, T * to));
+  if (a <= T - WHIP_S) {
+    windUpAt(play, a, pos);
+    return out;
   }
-  // the whip gathers speed into the release, where the throw takes over
-  for (let i = 0; i < 3; i++) armAt[i] = play.throwFrom[i] - pivot[i];
-  swing(rel, armAt, clamp((a - T * RELEASE_FROM) / (T * (1 - RELEASE_FROM)), 0, 1) ** 2);
-  for (let i = 0; i < 3; i++) pos[i] = pivot[i] + rel[i];
+  // the whip gathers speed all the way into the release: there the hand moves exactly as the throw leaves it, as fast and
+  // the same way
+  const h = 1e-3;
+  windUpAt(play, T - WHIP_S - h, cockedBefore);
+  windUpAt(play, T - WHIP_S, cocked);
+  throwVelocity(play, leaves);
+  const k = (a - (T - WHIP_S)) / WHIP_S;
+  const k2 = k * k;
+  const k3 = k2 * k;
+  for (let i = 0; i < 3; i++) {
+    pos[i] = (2 * k3 - 3 * k2 + 1) * cocked[i] + ((k3 - 2 * k2 + k) * WHIP_S * (cocked[i] - cockedBefore[i])) / h
+      + (3 * k2 - 2 * k3) * play.throwFrom[i] + (k3 - k2) * WHIP_S * leaves[i];
+  }
   return out;
 }
 
@@ -881,10 +924,9 @@ export function fielderStateAt(
     out.hand = throwing;
     out.glove = 1 - throwing;
   }
-  // a ball over his head, at the wall: up for it, and down again
+  // a ball over his head, at the wall: up for it, and down again, as gravity has it
   if (first && play.pickup[2] > REACH_Z) {
-    const up = clamp(1 - Math.abs(t - play.pickupT) / 0.36, 0, 1);
-    out.lift = (play.pickup[2] - REACH_Z) * up * (2 - up);
+    out.lift = Math.max(0, play.pickup[2] - REACH_Z - 0.5 * GRAVITY_MS2 * (t - play.pickupT) ** 2);
   }
   return out;
 }

@@ -12,6 +12,7 @@ import {
 import { createFielderState, createPlayBall, fielderStateAt, fieldingPlayOf, playBallAt, type FieldingPlay } from '../sim/fielding';
 import { BALL_RADIUS_M, sampleAtTime, STRIKE_ZONE, Y_PLATE } from '../sim/physics';
 import { resolveSeam, toRelease, type PitcherInput, type PitcherBaseProfile, type PitchSimulationResult } from '../sim/pitchModel';
+import { topspinShare } from '../sim/releaseKinematics';
 import {
   BATTED_PACE, battedShowMs, bullpenClock, selectBreakPreview, selectCourseSecret, selectGhostPreview, usePitchStore,
   type BattingOutcome, type BattingSwing, type BullpenPhase, type BullpenRole, type PracticeSwing,
@@ -1319,7 +1320,7 @@ export const BullpenCanvas3D: React.FC = () => {
         thrownInput = live.result.input;
         release = releaseOfPitch(live.result);
       }
-      rig.update(pitcherU, release, thrownInput.alpha, thrownInput.lefty, dt, now / 1000, calm ? 0 : 1);
+      rig.update(pitcherU, release, thrownInput.alpha, thrownInput.lefty, dt, now / 1000, calm ? 0 : 1, topspinShare(thrownInput.psi));
 
       // --- clock of the flight: from the moment the ball left the hand
       const age = live ? Math.max(0, (clock - st.bullpenLaunchAt) / 1000) : 0;

@@ -72,6 +72,9 @@ export const battedRevealMs = (r: SwingResult): number => {
   return play ? Math.min(battedShowMs(r), (playRevealS(play) * 1000) / BATTED_PACE) : 0;
 };
 
+/** How fast a pitch really is as it gets to the plate (km/h): the end of its flight, not the pace it is shown at. */
+const plateKmh = (r: PitchSimulationResult) => Math.hypot(...r.trajectory[r.trajectory.length - 1].v) * 3.6;
+
 /** A swing under way: judged when it starts, told when the bat gets there. */
 export interface BattingSwing {
   /** bullpenClock() at the tap, and when the bat crosses the plate on its own time */
@@ -933,6 +936,7 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
       timingDeltaMs: contactAt - s.battingArriveAt,
       batterLefty: pitch.result.input.lefty,
       style: s.battingStyle,
+      pitchKmh: plateKmh(pitch.result),
     });
     set({
       battingSwing: { at, contactAt, cursor: s.battingCursor, style: s.battingStyle, result },

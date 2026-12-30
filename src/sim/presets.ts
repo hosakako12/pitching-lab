@@ -176,7 +176,7 @@ export const PITCHER_PRESETS: PitcherPreset[] = [
   {
     id: 'high_spin_artisan',
     labelJa: '高回転スピン特化型',
-    tagJa: '高BU・ホップ直球',
+    tagJa: '高BU・伸びる直球',
     descriptionJa: '高いBauer Units素質と指の弾きで2600rpm超。高めの伸びとカーブの落差が武器。',
     physique: {
       name: '匠（高回転スピン型）',
@@ -423,7 +423,7 @@ export interface LabMission {
 export const LAB_MISSIONS: LabMission[] = [
   {
     id: 'high_ivb_fb',
-    titleJa: 'ホップする直球（IVB +42cm以上）',
+    titleJa: '沈みにくい直球（IVB +42cm以上）',
     targetDescJa: '4シームで IVB +42cm以上 ＆ ストライクを 3球',
     hintJa: 'Tiltを12:30〜1:00、ジャイロ角を15°以下（高効率）にし、高出力で投げよう。',
     requiredCount: 3,

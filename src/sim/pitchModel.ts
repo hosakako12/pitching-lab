@@ -719,7 +719,7 @@ function buildCausalInsight(params: {
     return `トップスピン成分(${Math.round(release.eff * 100)}%)が下向きマグヌス力を生み、重力以上に急降下します`;
   }
   if (ivbCm >= 38) {
-    return `高効率バックスピン(${Math.round(release.eff * 100)}%)で上向きマグヌス力が強く、重力に逆らいホップします`;
+    return `高効率バックスピン(${Math.round(release.eff * 100)}%)の上向きマグヌス力が落下を抑え、沈みにくく伸びがあります`;
   }
   if (input.alpha <= 5) {
     return `低い腕の角度(${Math.round(input.alpha)}°)が回転軸を横に寝かせ、横変化(HB ${hbCm >= 0 ? '+' : ''}${Math.round(hbCm)}cm)が強調されます`;
@@ -1067,7 +1067,7 @@ export const PITCH_GRIP_VARIANTS: Readonly<Record<string, readonly PitchGripVari
     {
       id: 'fourSeam_highSpin',
       nameJa: '浅め高回転',
-      noteJa: '指先の浅め＋中指圧で回転増・ホップとノビを強調',
+      noteJa: '指先の浅め＋中指圧で回転増・沈みにくさと伸びを強調',
       input: { psi: 4, tau: -4, gripStyle: 'shallow', seam: 'four', press: 0.45, effort: 1.0, grip: 0.70 },
     },
     {

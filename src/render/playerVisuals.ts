@@ -190,6 +190,28 @@ export function armHinge(near: THREE.Vector3, far: THREE.Vector3, chestQ: THREE.
   return out.copy(anat).applyAxisAngle(near, phi * w);
 }
 
+const inX = new THREE.Vector3();
+const inY = new THREE.Vector3();
+const inZ = new THREE.Vector3();
+const inFar = new THREE.Vector3();
+const inEuler = new THREE.Euler();
+/**
+ * Where the ball in the throwing hand is: on the forearm's own line with the wrist straight (`hand`, from the `elbow`),
+ * and round the wrist with the hand as that lays back and snaps through. The same turn the hand itself is drawn with.
+ */
+export function ballInThrowingHand(j: BodyJoints, wrist: WristSnap, out: THREE.Vector3): THREE.Vector3 {
+  inFar.subVectors(j.handR, j.elbowR);
+  const held = inFar.length() - WRIST.glove;
+  inFar.normalize();
+  armHinge(inX.subVectors(j.elbowR, j.shoulderR).normalize(), inFar, j.chestQ, -1, inZ);
+  inY.copy(inFar).negate();
+  inX.copy(inZ).addScaledVector(inY, -inZ.dot(inY)).normalize();
+  inZ.crossVectors(inX, inY);
+  out.set(0, -held, 0).applyEuler(inEuler.set(wrist.flex * RAD, -wrist.pronate * RAD, 0, 'YXZ'));
+  const { x, y, z } = out;
+  return out.copy(j.elbowR).addScaledVector(inFar, WRIST.glove).addScaledVector(inX, x).addScaledVector(inY, y).addScaledVector(inZ, z);
+}
+
 /** Writes the bones of one body as rows of matrices. */
 class BoneWriter {
   private readonly out: Float32Array;

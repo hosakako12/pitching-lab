@@ -569,7 +569,7 @@ export function computeReleaseFrame(
     Math.abs(res.hbCm) > Math.abs(res.ivbCm)
       ? `${res.hbCm > 0 ? (input.lefty ? '左' : '右') : input.lefty ? '右' : '左'}へ ${Math.abs(Math.round(res.hbCm))}cm 曲がる`
       : res.ivbCm >= 25
-        ? `ホップ成分 +${Math.round(res.ivbCm)}cm で浮き上がる`
+        ? `伸び成分 +${Math.round(res.ivbCm)}cm で沈みにくい`
         : `縦に ${Math.round(res.ivbCm)}cm 鋭く落ちる`;
 
   const explanationJa = `${lastFinger.nameJa}が最後(0.0ms)まで残り${pullDirJa} → ${breakSummaryJa}`;

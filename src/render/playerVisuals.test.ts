@@ -202,8 +202,9 @@ describe('the arms keep their roll', () => {
             const b = limb(side, part);
             const now = axes(body, b);
             const was = before.get(b);
-            // the roll of the bone about its own length: its x axis, at about 1/250 s of the motion apart
-            if (was) expect(deg(now[0].angleTo(was[0])), `${what} ${side}${part} frame ${i}`).toBeLessThan(25);
+            // the roll of the bone about its own length: its x axis, at about 1/250 s of the motion apart. The upper arm
+            // of a pitcher turns in at some 7000 deg/s into the release, 28 degrees of it
+            if (was) expect(deg(now[0].angleTo(was[0])), `${what} ${side}${part} frame ${i}`).toBeLessThan(28);
             before.set(b, now);
           }
         }

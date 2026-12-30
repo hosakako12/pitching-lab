@@ -112,10 +112,10 @@ export function battingBreakW(w: number, readW: number): number {
 export const PARK = { wallR: 120, wallH: 3.6, standsR: 121, standsDepth: 13, standsH: 9 } as const;
 
 /** Where the fielders stand: spray angle (deg, + right field) and distance from the plate (m). 3B, SS, 2B, 1B; LF, CF, RF. */
-export const INFIELD: ReadonlyArray<readonly [number, number]> = [[-35, 32.5], [-13, 39.5], [13, 39.5], [35, 32.5]];
+export const INFIELD: ReadonlyArray<readonly [number, number]> = [[-31, 36.5], [-10.5, 46], [10.5, 46], [31, 36]];
 export const OUTFIELD: ReadonlyArray<readonly [number, number]> = [[-27, 88], [0, 96], [27, 88]];
 /** A ball is the infielders' as far out as this, and down to this height off the ground (m). */
-const INFIELD_OUT_R = 47;
+const INFIELD_OUT_R = 51;
 const GROUND_Z = 1.2;
 /** A line drive is caught between these heights (m). */
 const LINER_Z = [0.3, 2.15] as const;
@@ -156,9 +156,19 @@ function through(knots: ReadonlyArray<readonly [number, number]>, x: number): nu
   return knots[knots.length - 1][1];
 }
 
-/** Drag, and the lift of the backspin a rising ball leaves the bat with. A topped ball gets none. */
+/**
+ * Drag, the lift of the backspin a rising ball leaves the bat with, the sink of the topspin of one hit into the ground,
+ * and the sideways lift of a ball hit to either side: a pulled one hooks, one the other way slices, both to the lines.
+ */
 const CD = 0.34;
-const CL = 0.2;
+const CL = 0.23;
+const CL_TOP = -0.09;
+const CL_SIDE = 0.05;
+/** How a ball comes off the grass: how much of its fall it bounces back with, and how much the ground drags at it. */
+const BOUNCE = 0.42;
+const GRASS_MU = 0.4;
+/** What the grass takes off a ball that rolls (m/s^2). */
+const ROLL_MS2 = 5;
 const DT = 1 / 240;
 /** Points of a path are this far apart (s). */
 const STEP = 1 / 60;
@@ -196,7 +206,8 @@ export function simulateBattedBall(params: {
   const cl = Math.cos(launchDeg * RAD);
   const p: V3 = [from[0], from[1], Math.max(BALL_RADIUS_M, from[2])];
   const v: V3 = [v0 * cl * Math.sin(sprayDeg * RAD), v0 * cl * Math.cos(sprayDeg * RAD), v0 * Math.sin(launchDeg * RAD)];
-  const lift = CL * clamp((launchDeg - 4) / 16, 0, 1);
+  const lift = CL * clamp((launchDeg - 4) / 16, 0, 1) + CL_TOP * clamp((4 - launchDeg) / 12, 0, 1);
+  const side = CL_SIDE * Math.sin(sprayDeg * RAD);
 
   const path: V3[] = [[...p]];
   let t = 0;
@@ -214,15 +225,17 @@ export function simulateBattedBall(params: {
     const flat = Math.hypot(v[0], v[1]);
     const drag = DRAG_K * CD * speed;
     // backspin about the horizontal axis across the flight: lift at right angles to it, up
+    // (and sidespin about the upright one: level, and at right angles to it, + to the right)
     const up = landed ? 0 : DRAG_K * lift * speed;
-    const ax = -drag * v[0] - (flat > 1e-6 ? (up * v[2] * v[0]) / flat : 0);
-    const ay = -drag * v[1] - (flat > 1e-6 ? (up * v[2] * v[1]) / flat : 0);
+    const out = landed ? 0 : DRAG_K * side * speed;
+    const ax = -drag * v[0] - (flat > 1e-6 ? (up * v[2] * v[0]) / flat : 0) + out * v[1];
+    const ay = -drag * v[1] - (flat > 1e-6 ? (up * v[2] * v[1]) / flat : 0) - out * v[0];
     const az = -drag * v[2] + up * flat - GRAVITY_MS2;
     v[0] += ax * DT;
     v[1] += ay * DT;
     if (rolling) {
       // grass takes the pace off a rolling ball
-      const k = Math.max(0, 1 - (3.6 * DT) / Math.max(flat, 1e-6));
+      const k = Math.max(0, 1 - (ROLL_MS2 * DT) / Math.max(flat, 1e-6));
       v[0] *= k;
       v[1] *= k;
       v[2] = 0;
@@ -242,9 +255,9 @@ export function simulateBattedBall(params: {
         hitWall = true;
         const nx = p[0] / r;
         const ny = p[1] / r;
-        const out = v[0] * nx + v[1] * ny;
-        v[0] = (v[0] - 1.3 * out * nx) * 0.7;
-        v[1] = (v[1] - 1.3 * out * ny) * 0.7;
+        const into = v[0] * nx + v[1] * ny;
+        v[0] = (v[0] - 1.3 * into * nx) * 0.7;
+        v[1] = (v[1] - 1.3 * into * ny) * 0.7;
         p[0] = nx * (PARK.wallR - 0.01);
         p[1] = ny * (PARK.wallR - 0.01);
         if (!landed) {
@@ -268,9 +281,12 @@ export function simulateBattedBall(params: {
         hangS = t;
         carryM = r;
       }
-      v[2] = -v[2] * 0.42;
-      v[0] *= 0.82;
-      v[1] *= 0.82;
+      // the grass drags at it as long as it skids: by its grip and the push of the bounce, no more than has it rolling
+      const along = Math.hypot(v[0], v[1]);
+      const lost = Math.min(GRASS_MU * (1 + BOUNCE) * -v[2], (2 / 7) * along);
+      v[0] *= 1 - lost / Math.max(along, 1e-6);
+      v[1] *= 1 - lost / Math.max(along, 1e-6);
+      v[2] = -v[2] * BOUNCE;
       if (v[2] < 0.7) rolling = true;
     }
     if (t >= next - 1e-9) {
@@ -291,6 +307,22 @@ export function battedAt(ball: BattedBall, t: number): V3 {
   const f = k - i;
   const [a, b] = [path[i], path[i + 1]];
   return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f];
+}
+
+/** From the plate to first and to third (m): a ball on the ground is fair or foul as it goes by there. */
+const BASE_M = 27.43;
+/**
+ * Whether a ball is fair, by where it goes and not by how it left the bat: where it leaves the park or first comes down
+ * beyond the bases, or else where it goes by them on the ground, or lies still short of them.
+ */
+export function isFair(ball: BattedBall): boolean {
+  const { path, hangS, overWall } = ball;
+  const down = Math.min(path.length - 1, Math.floor(hangS / STEP));
+  let i = overWall ? path.findIndex(([x, y]) => Math.hypot(x, y) >= PARK.wallR) : down;
+  if (i < 0) i = path.length - 1;
+  while (i < path.length - 1 && Math.hypot(path[i][0], path[i][1]) < BASE_M) i++;
+  const [x, y] = path[i];
+  return y > 0 && Math.abs(x) <= y + BALL_RADIUS_M;
 }
 
 /** The same ball, fielded `t` seconds off the bat. */
@@ -389,6 +421,12 @@ const LAUNCH: ReadonlyArray<readonly [number, number]> = [
 ];
 /** Timing error (ms) -> degrees off centre. */
 const SPRAY: ReadonlyArray<readonly [number, number]> = [[0, 0], [TIMING.just, 11], [TIMING.near, 35], [FOUL_MS, 41], [TIMING.far, 70]];
+/** The barrel comes up at the ball at about this angle (deg), and every degree a ball leaves below it is so many off its middle. */
+const ATTACK_DEG = 10;
+const TOPPED = 1.5;
+/** The pitch those exit speeds are for, over the plate (km/h), and how much of any more or less of it a ball met clean gives back. */
+const PITCH_KMH = 137;
+const PITCH_SHARE = 0.2;
 const EXIT: ReadonlyArray<readonly [number, number]> = [[0, 85], [0.35, 115], [0.5, 130], [0.84, 152], [0.845, 155], [1, 166]];
 const TIMING_Q: ReadonlyArray<readonly [number, number]> = [[0, 1], [TIMING.just, 0.97], [TIMING.near, 0.62], [TIMING.far, 0.25]];
 
@@ -402,11 +440,15 @@ export function contactQuality(dist: number, deltaMs: number, style: SwingStyle 
   return place * through(TIMING_Q, Math.abs(deltaMs));
 }
 
+/** The highest a fielder gets his glove: his reach, and a leap of three quarters of a metre (m). */
+const LEAP_Z = 2.8;
+
 /** What the fielders make of a ball in play. Decided by where it goes, never by chance. */
-function fieldBall(ball: BattedBall, launchDeg: number, sprayDeg: number): { outcome: HitOutcome; ball: BattedBall } {
+function fieldBall(ball: BattedBall, launchDeg: number): { outcome: HitOutcome; ball: BattedBall } {
   if (ball.overWall) return { outcome: 'hr', ball };
   const at = (deg: number, r: number) => [r * Math.sin(deg * RAD), r * Math.cos(deg * RAD)];
-  const [lx, ly] = at(sprayDeg, ball.carryM);
+  // where it comes down, or meets the wall
+  const [lx, ly, lz] = battedAt(ball, ball.hangS);
   const from = (list: typeof OUTFIELD) => Math.min(...list.map(([deg, r]) => {
     const [fx, fy] = at(deg, r);
     return Math.hypot(lx - fx, ly - fy);
@@ -424,7 +466,9 @@ function fieldBall(ball: BattedBall, launchDeg: number, sprayDeg: number): { out
   }
   // in the air: a fielder needs a moment to read it, then runs
   const inReach = (list: typeof OUTFIELD, speed: number) => from(list) < speed * Math.max(0, ball.hangS - 0.9) + 1.5;
-  if (inReach(OUTFIELD, 6.5) || inReach(INFIELD, 5.5)) return { outcome: 'flyout', ball: fieldedAt(ball, ball.hangS) };
+  // high off the wall, over the best leap there is: nobody has that one, it is off the padding
+  const over = lz > LEAP_Z;
+  if (!over && (inReach(OUTFIELD, 6.5) || inReach(INFIELD, 5.5))) return { outcome: 'flyout', ball: fieldedAt(ball, ball.hangS) };
   return { outcome: ball.carryM > 84 ? 'double' : 'single', ball };
 }
 
@@ -440,8 +484,10 @@ export function evaluateSwing(params: {
   /** the batter stands on the first-base side: pulls to right field */
   batterLefty?: boolean;
   style?: SwingStyle;
+  /** how fast the pitch really is as it gets to the plate (km/h) */
+  pitchKmh?: number;
 }): SwingResult {
-  const { cursor, ballAtSwing, timingDeltaMs, batterLefty = false, style = 'power' } = params;
+  const { cursor, ballAtSwing, timingDeltaMs, batterLefty = false, style = 'power', pitchKmh = PITCH_KMH } = params;
   const { ring, core, exit } = SWING_STYLES[style];
   const dx = ballAtSwing[0] - cursor[0];
   const dz = ballAtSwing[1] - cursor[1];
@@ -452,8 +498,11 @@ export function evaluateSwing(params: {
   if (!(Math.abs(timingDeltaMs) <= TIMING.far) || !(dist <= reachOf(style))) return { ...base, outcome: 'whiff', contact: null };
 
   const quality = contactQuality(dist, timingDeltaMs, style);
-  const exitKmh = through(EXIT, quality) * exit;
   const launchDeg = through(LAUNCH, dz);
+  // over the top of the ball, off the sweet spot, the bat glances off it: only what goes through its middle drives it
+  const sweetM = CORE_RADIUS_M * core;
+  const glance = Math.cos(TOPPED * Math.min(0, launchDeg - ATTACK_DEG) * clamp((dist - sweetM) / (0.25 * sweetM), 0, 1) * RAD);
+  const exitKmh = Math.max(EXIT[0][1], through(EXIT, quality) * exit * glance + PITCH_SHARE * quality * (pitchKmh - PITCH_KMH));
   const pull = batterLefty ? 1 : -1;
   // early pulls; an inside pitch is pulled a little more, an outside one a little less
   const inside = clamp(ballAtSwing[0] * pull, -0.4, 0.4);
@@ -463,13 +512,13 @@ export function evaluateSwing(params: {
   const sprayDeg = pull * pulled + 0; // no negative zero
 
   const flown = simulateBattedBall({ from: [ballAtSwing[0], Y_PLATE, ballAtSwing[1]], exitKmh, launchDeg, sprayDeg });
-  const { outcome, ball } = foul
+  const { outcome, ball } = foul || !isFair(flown)
     ? { outcome: 'foul' as const, ball: flown }
-    : fieldBall(flown, launchDeg, sprayDeg);
+    : fieldBall(flown, launchDeg);
   return {
     ...base,
     outcome,
-    contact: { quality, sweet: dist <= CORE_RADIUS_M * core, exitKmh, launchDeg, sprayDeg, ball },
+    contact: { quality, sweet: dist <= sweetM, exitKmh, launchDeg, sprayDeg, ball },
   };
 }
 

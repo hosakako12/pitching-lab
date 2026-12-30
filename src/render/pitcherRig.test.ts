@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { WINDUP_MS } from '../sim/bullpen';
+import { RELEASE_FLEX } from '../sim/releaseKinematics';
 import { PITCH_RECIPES, toRelease } from '../sim/pitchModel';
 import { MOUND, moundHeight, RUBBER_Z } from './bullpenField';
 import {
@@ -17,6 +18,7 @@ const poserFor = (alpha: number, lefty: boolean) => {
 };
 const MOMENTS = Array.from({ length: 32 }, (_, i) => (i / 31) * DELIVERY.finish);
 const SLOTS = [-20, 0, 20, 40, 70, 75];
+const RAD = Math.PI / 180;
 /** How far a joint is bent from straight (deg). */
 const bend = (a: THREE.Vector3, joint: THREE.Vector3, b: THREE.Vector3) =>
   THREE.MathUtils.radToDeg(joint.clone().sub(a).angleTo(b.clone().sub(joint)));
@@ -25,8 +27,14 @@ describe('PitcherPoser', () => {
   it.each([-20, 10, 40, 65, 75])('puts the ball exactly at the simulated release at u = 1 (slot %d°, both hands)', (alpha) => {
     for (const lefty of [false, true]) {
       const release = releaseFor(alpha, lefty);
-      const j = poserFor(alpha, lefty).pose(DELIVERY.release, 0, 0);
-      expect(fromRig(j.handR, lefty).distanceTo(release)).toBeLessThan(0.01);
+      for (const top of [0, 0.5, 1]) {
+        const p = new PitcherPoser();
+        p.setRelease(toRig(release, lefty), alpha, top);
+        p.pose(DELIVERY.release, 0, 0);
+        expect(fromRig(p.ball, lefty).distanceTo(release), `share of a curveball ${top}`).toBeLessThan(0.002);
+        // the wrist of the clip up close at that moment
+        expect(p.wrist.flex).toBeCloseTo(RELEASE_FLEX[0] + (RELEASE_FLEX[1] - RELEASE_FLEX[0]) * top, 6);
+      }
     }
   });
 
@@ -170,8 +178,8 @@ describe('PitcherPoser', () => {
       let most = last;
       for (let u = 0.01; u <= DELIVERY.finish; u += 0.01) {
         const now = pitchOf(p.pose(u, 0, 0).chestQ);
-        // no sudden fold: under 2 degrees a hundredth of the delivery (the old trunk folded 49 degrees in a fifth of it)
-        expect(Math.abs(now - last), `slot ${alpha} at ${u.toFixed(2)}`).toBeLessThan(2);
+        // no sudden fold: a trunk flexes at some 300 deg/s at the most, 3.5 degrees a hundredth of the delivery
+        expect(Math.abs(now - last), `slot ${alpha} at ${u.toFixed(2)}`).toBeLessThan(3.5);
         most = Math.max(most, now);
         last = now;
       }
@@ -301,13 +309,85 @@ describe('PitcherPoser', () => {
     });
 
     it('whips the ball through the release: fast there, and never stalling on the way', () => {
-      /** speed of the hand (m/s) */
+      /** speed of the ball in the hand (m/s) */
       const speed = (u: number) => {
-        const a = p.pose(u - 0.005, 0, 0).handR.clone();
-        return a.distanceTo(p.pose(u + 0.005, 0, 0).handR) / ((0.01 * WINDUP_MS) / 1000);
+        p.pose(u - 0.001, 0, 0);
+        const a = p.ball.clone();
+        p.pose(u + 0.001, 0, 0);
+        return a.distanceTo(p.ball) / ((0.002 * WINDUP_MS) / 1000);
       };
       expect(speed(DELIVERY.release)).toBeGreaterThan(1.5 * speed(DELIVERY.strike));
-      for (let u = 0.95; u <= 1.04; u += 0.01) expect(speed(u)).toBeGreaterThan(6);
+      let top = 0;
+      // out of the lay-back, through the release and into the follow-through
+      for (let u = LAYBACK + 0.006; u <= 1.04; u += 0.004) {
+        expect(speed(u), `at ${u.toFixed(3)}`).toBeGreaterThan(6);
+        if (u <= DELIVERY.release) top = Math.max(top, speed(u));
+      }
+      // it does not brake with the ball still in it
+      expect(speed(DELIVERY.release - 0.001)).toBeGreaterThan(0.8 * top);
+      expect(top).toBeLessThan(41);
+    });
+
+    it('works from the ground up: hips, trunk, elbow, wrist, each at its fastest after the one before', () => {
+      const yaw = (q: THREE.Quaternion) => new THREE.Euler().setFromQuaternion(q, 'YXZ').y;
+      const h = 0.001;
+      const at = (u: number) => {
+        const j = p.pose(u, 0, 0);
+        return [yaw(j.pelvisQ), yaw(j.chestQ), -bend(j.shoulderR, j.elbowR, j.handR) * RAD, p.wrist.flex * RAD];
+      };
+      const peaks = [0, 0, 0, 0].map(() => ({ v: 0, u: 0 }));
+      for (let u = 0.7; u <= DELIVERY.release - h; u += h) {
+        const [a, b] = [at(u - h), at(u + h)];
+        peaks.forEach((k, i) => {
+          const v = (b[i] - a[i]) / RAD / ((2 * h * WINDUP_MS) / 1000);
+          if (v > k.v) Object.assign(k, { v, u });
+        });
+      }
+      for (let i = 1; i < 4; i++) expect(peaks[i].u, `${i}`).toBeGreaterThan(peaks[i - 1].u + 0.005);
+      // hips after the foot is down, and every joint as fast as a man's (deg/s)
+      expect(peaks[0].u).toBeGreaterThan(DELIVERY.strike);
+      const range = [[600, 900], [900, 1250], [2000, 3000], [3000, 4500]];
+      peaks.forEach((k, i) => {
+        expect(k.v, `${i}`).toBeGreaterThan(range[i][0]);
+        expect(k.v, `${i}`).toBeLessThan(range[i][1]);
+      });
+    });
+
+    it('rides down the mound into the foot strike at speed, and stops against the front leg, not in the air', () => {
+      const h = 0.002;
+      const z = (u: number) => p.pose(u, 0, 0).pelvis.z;
+      const v = (u: number) => (z(u + h) - z(u - h)) / ((2 * h * WINDUP_MS) / 1000);
+      expect(v(DELIVERY.strike)).toBeGreaterThan(1.2);
+      let air = 0;
+      let ground = 0;
+      for (let u = 0.76; u <= DELIVERY.release; u += h) {
+        const brake = (v(u - h) - v(u + h)) / ((2 * h * WINDUP_MS) / 1000);
+        if (u < DELIVERY.strike - 2 * h) air = Math.max(air, brake);
+        else if (u > DELIVERY.strike + 2 * h) ground = Math.max(ground, brake);
+      }
+      // with nothing under the front foot there is next to nothing to brake him
+      expect(air).toBeLessThan(6);
+      expect(ground).toBeGreaterThan(12);
+      expect(ground).toBeLessThan(35);
+    });
+
+    it('raises the upper arm to about the line of the shoulders whatever the slot: the trunk makes the rest', () => {
+      const j = p.pose(DELIVERY.release, 0, 0);
+      const up = j.elbowR.clone().sub(j.shoulderR).applyQuaternion(j.chestQ.clone().invert());
+      const abduction = up.angleTo(new THREE.Vector3(0, -1, 0)) / RAD;
+      expect(abduction).toBeGreaterThan(90);
+      expect(abduction).toBeLessThan(alpha > 70 ? 110 : 105);
+    });
+
+    it('keeps the ball in the fingers: round the wrist with the hand, never adrift of it', () => {
+      const wrist = new THREE.Vector3();
+      for (let u = 0; u <= DELIVERY.release; u += 0.01) {
+        const j = p.pose(u, 0, 0);
+        wrist.subVectors(j.handR, j.elbowR).setLength(0.275).add(j.elbowR);
+        expect(p.ball.distanceTo(wrist), `at ${u.toFixed(2)}`).toBeCloseTo(SEG.fore - 0.275, 6);
+        const off = p.ball.clone().sub(wrist).angleTo(j.handR.clone().sub(wrist)) / RAD;
+        expect(off, `at ${u.toFixed(2)}`).toBeCloseTo(Math.abs(p.wrist.flex), 4);
+      }
     });
 
     it('moves every joint without a jump at 60 fps', () => {

@@ -83,12 +83,13 @@ const blend = (fast: Array<[number, number]>, top: Array<[number, number]>) => {
   return (t: number, share: number) => a(t) + (b(t) - a(t)) * share;
 };
 /**
- * Wrist flexion (deg): the ball's inertia holds the hand laid back, then it unhinges in the last 4 ms.
+ * Wrist flexion (deg): the ball's inertia holds the hand laid back, then it unhinges over the last 12 ms, no faster than
+ * a wrist can (some 4000 deg/s), and is slowed down once the ball has gone.
  * On a curveball it is already past straight at release: the fingers have come over the top of the ball.
  */
 const wristFlex = blend(
-  [[-15, -54], [-9, -62], [-5, -59], [-3, -47], [-1.5, -32], [0, RELEASE_FLEX[0]], [2, -6], [5, 9], [9, 29], [15, 48]],
-  [[-15, -40], [-9, -44], [-5, -36], [-3, -22], [-1.5, -6], [0, RELEASE_FLEX[1]], [2, 13], [5, 18], [9, 32], [15, 52]],
+  [[-15, -62], [-12, -61], [-9, -53], [-5, -37.5], [-3, -29.7], [-1.5, -23.8], [0, RELEASE_FLEX[0]], [2, -10], [5, 3], [9, 20], [15, 42]],
+  [[-15, -46], [-12, -36.5], [-9, -25], [-5, -9.5], [-3, -1.7], [-1.5, 4.2], [0, RELEASE_FLEX[1]], [2, 13], [5, 18], [9, 32], [15, 52]],
 );
 /** Forearm pitch (deg): deep layback -> whipped through vertical -> down into the follow-through. */
 const forearmPitch = blend(
@@ -98,7 +99,7 @@ const forearmPitch = blend(
 /** Elbow travel toward home (m, visually compressed). */
 const elbowDrive = pchip([[-15, -0.090], [-6, -0.030], [0, 0], [6, 0.009], [15, 0.018]]);
 /** The body adds what velocity the arm curves lack over the last ms, and the arm brakes once the ball is gone. */
-const DRIFT_IN = 2.5;
+const DRIFT_IN = 4.4;
 const DRIFT_OUT = 0.8;
 /**
  * Forearm rotation relative to release (deg): every pitch pronates through the finish.
@@ -613,7 +614,7 @@ const AT_END = AT_RELEASE + T_MAX / STEP;
 /** The grip is locked until ROLL_T, then the ball climbs CLIMB metres and turns HOLD_ROLL onto the distal pads. */
 const ROLL_T = -2.2;
 const CLIMB = 0.006;
-const HOLD_ROLL = 16 * RAD;
+const HOLD_ROLL = 26 * RAD;
 const FOREARM = 0.25;
 const FINGER_SKIN = 0.0009;
 /** A finger that has let go glides this far off the leather while the ball is still in the hand. */
@@ -1059,7 +1060,7 @@ export function describeRelease(clip: ReleaseClip, res: PitchSimulationResult): 
   const h = Math.abs(Math.round(res.hbCm));
   const v = Math.round(res.ivbCm);
   const effect =
-    h <= 1 && Math.abs(v) <= 1 ? 'ほとんど曲がらない' : h > Math.abs(v) ? `${side}へ ${h} cm 曲がる` : v >= 0 ? `${v} cm ホップする` : `${-v} cm 沈む`;
+    h <= 1 && Math.abs(v) <= 1 ? 'ほとんど曲がらない' : h > Math.abs(v) ? `${side}へ ${h} cm 曲がる` : v >= 0 ? `${v} cm 沈みにくい` : `${-v} cm 沈む`;
   return { cause: `${FINGER_JA[clip.last.id]}が最後に縫い目を${dir.map((p) => p[1]).join('・')}へ切る`, effect };
 }
 

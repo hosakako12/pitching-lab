@@ -132,6 +132,28 @@ describe('BatterPoser', () => {
     }
   });
 
+  it('fires from the ground up: hips, then chest, then bat, the chest already braking as the bat gets there', () => {
+    const c = 120;
+    const yaw = (q: THREE.Quaternion) => euler(q).y;
+    const at = (ms: number) => {
+      const j = p.pose(swingMoment(ms, c), 0, 0.78, 0, 0);
+      return { hips: yaw(j.pelvisQ), chest: yaw(j.chestQ), bat: j.tip.clone().sub(j.knob).normalize() };
+    };
+    const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
+    const speed = (ms: number) => {
+      const [a, b] = [at(ms - 1), at(ms + 1)];
+      return [wrap(b.hips - a.hips), wrap(b.chest - a.chest), a.bat.angleTo(b.bat)].map((d) => deg(d) / 0.002);
+    };
+    const peak = [0, 1, 2].map(() => ({ v: 0, ms: 0 }));
+    for (let ms = 2; ms <= c; ms++) speed(ms).forEach((v, i) => { if (v > peak[i].v) peak[i] = { v, ms }; });
+    expect(peak[0].ms).toBeLessThan(peak[1].ms - 5);
+    expect(peak[1].ms).toBeLessThan(peak[2].ms - 5);
+    // the chest at its fastest some 20 to 45 ms before the ball, and well down from that as it is met
+    expect(c - peak[1].ms).toBeGreaterThan(20);
+    expect(c - peak[1].ms).toBeLessThan(45);
+    expect(speed(c - 1)[1]).toBeLessThan(0.75 * peak[1].v);
+  });
+
   it('meets the ball with the front arm long, the rear elbow in the slot, the front leg a wall and the back foot on its toe', () => {
     for (const [x, z] of [[0, 0.78], [-0.2, 0.5], [0.2, 1.05]]) {
       const j = p.pose(SWING.contact, x, z, 0, 0);
