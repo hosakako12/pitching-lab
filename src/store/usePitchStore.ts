@@ -3,8 +3,10 @@ import { quantizeMs } from '../render/flightTrack';
 import { T_MIN } from '../render/releaseClip';
 import {
   DEFAULT_PROFILE,
+  matchingVariant,
   PITCH_RECIPES,
   simulateBreakingPitch,
+  variantsForRecipe,
   type CompareMode,
   type GripStyleId,
   type PitchSimulationResult,
@@ -254,6 +256,8 @@ interface PitchStoreState {
   // Actions
   setInputPartial: (patch: Partial<PitcherInput>, triggerThrow?: boolean) => void;
   applyRecipe: (recipeId: string) => void;
+  /** Applies one of a pitch type's curated grip variations, keeping arm slot, handedness and baseRecipeId */
+  applyVariant: (recipeId: string, variantId: string) => void;
   /** Back to the recipe the setup was built from, keeping the arm slot and the hand */
   resetToBaseRecipe: () => void;
   setSeam: (seam: SeamGripId) => void;
@@ -507,6 +511,43 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
         : { throwId: s.throwId + 1, history: [nextRes, ...s.history].slice(0, 24) }),
       ...retime(s, nextRes),
     });
+  },
+
+  applyVariant: (recipeId, variantId) => {
+    const variant = variantsForRecipe(recipeId).find((v) => v.id === variantId);
+    if (!variant) return;
+    const s = get();
+    const nextInput: PitcherInput = {
+      ...variant.input,
+      alpha: s.input.alpha,
+      lefty: s.input.lefty,
+    };
+    const nextRes = computeResult(
+      nextInput,
+      s.profile,
+      launchMode(s),
+      s.targetX,
+      s.targetZ,
+      s.disableSswPreview,
+    );
+    const inLab = s.cameraView !== 'bullpen';
+    if (inLab) clearTimeout(readTimer);
+    set({
+      input: nextInput,
+      currentResult: nextRes,
+      baseRecipeId: recipeId,
+      ...(inLab
+        ? {
+            throwId: s.throwId + 1,
+            history: [nextRes, ...s.history].slice(0, 24),
+            moveReadout: true,
+          }
+        : {}),
+      ...retime(s, nextRes),
+    });
+    if (inLab) {
+      readTimer = setTimeout(() => set({ moveReadout: false }), READ_HOLD_MS);
+    }
   },
 
   resetToBaseRecipe: () => {
@@ -1083,9 +1124,14 @@ const baseInput = (s: Pick<PitchStoreState, 'input' | 'baseRecipeId' | 'pinnedIn
   return sameSetup(pin, s.input) ? null : pin;
 };
 
-/** Name of the pinned pitch, e.g. スイーパー, or スイーパー改 once the hand had changed the recipe. */
-export const selectPinName = (s: Pick<PitchStoreState, 'pinnedInput' | 'pinnedRecipeId'>): string | null =>
-  s.pinnedInput && `${findRecipe(s.pinnedRecipeId)?.shortJa ?? ''}${differsFromRecipe(s.pinnedInput, s.pinnedRecipeId) ? '改' : ''}`;
+/** Name of the pinned pitch, e.g. スイーパー, スプリット・高速SFF, or スイーパー改 once custom-tweaked. */
+export const selectPinName = (s: Pick<PitchStoreState, 'pinnedInput' | 'pinnedRecipeId'>): string | null => {
+  if (!s.pinnedInput) return null;
+  const short = findRecipe(s.pinnedRecipeId)?.shortJa ?? '';
+  if (!differsFromRecipe(s.pinnedInput, s.pinnedRecipeId)) return short;
+  const v = matchingVariant(s.pinnedRecipeId, s.pinnedInput);
+  return v ? `${short}・${v.nameJa}` : `${short}改`;
+};
 
 const baseMemo = memo<PitchSimulationResult | null>();
 /** The pitch to compare with, thrown in the same mode at the same spot; null when it is the one on hand. */

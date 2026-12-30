@@ -474,6 +474,34 @@ button:focus-visible, [tabindex='0']:focus-visible, input:focus-visible {
 }
 
 .grips { display: flex; flex-direction: column; justify-content: space-between; gap: 4px; }
+.grip-variants {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: -2px calc(-1 * var(--gutter)) 2px;
+  padding: 0 var(--gutter);
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+.grip-variants::-webkit-scrollbar { display: none; }
+.grip-variants button {
+  flex: none;
+  padding: 3px 10px;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--t2);
+  background: rgba(255, 255, 255, 0.055);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 999px;
+  transition: background 0.18s, border-color 0.18s, color 0.18s;
+}
+.grip-variants button.on {
+  color: var(--t1);
+  background: rgba(255, 90, 60, 0.16);
+  border-color: rgba(255, 90, 60, 0.52);
+  font-weight: 500;
+}
 .grip-row {
   display: flex;
   gap: 4px;
@@ -622,7 +650,7 @@ input[type='range']::-moz-range-thumb { width: 20px; height: 20px; border: 0; bo
 .sheet-foot { display: flex; justify-content: space-between; gap: 12px; }
 
 @media (hover: hover) {
-  .icon:hover, .angles button:hover, .modes button:not(.on):hover, .pitches button:hover, .tabs button:hover, .grip:hover, .options button:hover { color: var(--t1); }
+  .icon:hover, .angles button:hover, .modes button:not(.on):hover, .pitches button:hover, .tabs button:hover, .grip:hover, .grip-variants button:hover, .options button:hover { color: var(--t1); }
   .grip:hover svg { opacity: 0.8; }
   .grip.on:hover svg { opacity: 1; }
 }
@@ -669,6 +697,11 @@ input[type='range']::-moz-range-thumb { width: 20px; height: 20px; border: 0; bo
   .pitches button { padding-block: 8px; }
   .panel { margin-top: 6px; }
   .controls { padding-bottom: max(6px, var(--safe-b)); }
+  .grips { gap: 2px; }
+  .grip-variants { margin: -2px calc(-1 * var(--gutter)) 0; }
+  .grip-variants button { padding: 2px 8px; font-size: 10.5px; line-height: 14px; }
+  .grip svg { margin-bottom: 1px; }
+  .lever { height: 38px; }
 }
 @media (max-width: 374px) {
   :root { --gutter: 16px; }
@@ -803,7 +836,8 @@ input[type='range']::-moz-range-thumb { width: 20px; height: 20px; border: 0; bo
   .controls { flex: 1 0 auto; padding-top: 16px; padding-bottom: 24px; border-top: 1px solid var(--line); }
   .tabs button { padding: 9px 0; font-size: 13px; }
   .panel { flex: 1 0 auto; max-height: 360px; margin-top: 20px; }
-  .grips { justify-content: flex-start; gap: 20px; }
+  .grips { justify-content: flex-start; gap: 16px; }
+  .grip-variants { flex-wrap: wrap; overflow: visible; margin: 0; padding: 0; }
   .grip-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px 0; margin: 0; padding: 0; overflow: visible; }
   .grip-row.five { grid-template-columns: repeat(5, 1fr); margin: 0; padding: 0; }
   .grip-row .grip { width: auto; }

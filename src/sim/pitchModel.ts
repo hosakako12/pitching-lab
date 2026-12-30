@@ -1036,5 +1036,241 @@ export const PITCH_RECIPES: PitchRecipePreset[] = [
   },
 ];
 
+export interface PitchGripVariant {
+  id: string;
+  nameJa: string;
+  noteJa: string;
+  input: Omit<PitcherInput, 'alpha' | 'lefty'>;
+}
+
+const recipeBase = (id: string): Omit<PitcherInput, 'alpha' | 'lefty'> => {
+  const { alpha: _, ...rest } = PITCH_RECIPES.find((r) => r.id === id)!.input;
+  return rest;
+};
+
+/**
+ * Multiple authentic pro grip variations for each of the nine pitch types.
+ * Variant 0 of every pitch is always its exact canonical recipe (zero regression).
+ */
+export const PITCH_GRIP_VARIANTS: Readonly<Record<string, readonly PitchGripVariant[]>> = {
+  fourSeam: [
+    {
+      id: 'fourSeam_std',
+      nameJa: '標準',
+      noteJa: '王道の4シーム横掛け。純粋な高効率バックスピン',
+      input: recipeBase('fourSeam'),
+    },
+    {
+      id: 'fourSeam_highSpin',
+      nameJa: '浅め高回転',
+      noteJa: '指先の浅め＋中指圧で回転増・ホップとノビを強調',
+      input: { psi: 4, tau: -4, gripStyle: 'shallow', seam: 'four', press: 0.45, effort: 1.0, grip: 0.70 },
+    },
+    {
+      id: 'fourSeam_run',
+      nameJa: 'シュート気味',
+      noteJa: '深め2シーム＋人差し指圧で腕側へ食い込む重い直球',
+      input: { psi: -6, tau: 8, gripStyle: 'deep', seam: 'two', seamMm: -1.8, press: -0.55, effort: 1.0, grip: 0.70 },
+    },
+    {
+      id: 'fourSeam_cut',
+      nameJa: 'カット気味',
+      noteJa: '外寄せ縫い目＋中指圧で直球軌道からわずかにグラブ側へ',
+      input: { psi: 20, tau: -10, gripStyle: 'standard', seam: 'slider', seamMm: 2.2, press: 0.6, effort: 1.0, grip: 0.70 },
+    },
+  ],
+  sinker: [
+    {
+      id: 'sinker_std',
+      nameJa: 'SSW標準',
+      noteJa: '深め＋人差し指シームで腕側へ大きく沈む王道シンカー',
+      input: recipeBase('sinker'),
+    },
+    {
+      id: 'sinker_twoSeam',
+      nameJa: '高速2シーム',
+      noteJa: '標準の深さで球速を保ち、打者の手元で鋭くシュート',
+      input: { psi: -8, tau: 14, gripStyle: 'standard', seam: 'two', press: -0.4, effort: 1.0, grip: 0.70 },
+    },
+    {
+      id: 'sinker_turbo',
+      nameJa: 'ターボ沈み',
+      noteJa: '浅め＋強い人差し指圧と縫い目ずらしで急激に沈める',
+      input: { psi: -20, tau: 26, gripStyle: 'shallow', seam: 'index', seamMm: -2.5, press: -0.75, effort: 1.0, grip: 0.70 },
+    },
+  ],
+  cutter: [
+    {
+      id: 'cutter_std',
+      nameJa: '標準カット',
+      noteJa: '手首を立てて外寄せ縫い目を切る高速カットボール',
+      input: recipeBase('cutter'),
+    },
+    {
+      id: 'cutter_ssw',
+      nameJa: '横ズレSSW',
+      noteJa: '浅め＋中指シームで横変化の幅を大きく広げる',
+      input: { psi: 76, tau: -20, gripStyle: 'shallow', seam: 'middle', seamMm: 2.4, press: 0.55, effort: 1.0, grip: 0.70 },
+    },
+    {
+      id: 'cutter_heavy',
+      nameJa: '重い深め',
+      noteJa: '深めに握って回転を少し抑え、小さく沈みながら詰まらせる',
+      input: { psi: 62, tau: -24, gripStyle: 'deep', seam: 'slider', seamMm: -1.5, press: 0.3, effort: 1.0, grip: 0.70 },
+    },
+  ],
+  gyroSlider: [
+    {
+      id: 'gyro_std',
+      nameJa: '高速ジャイロ',
+      noteJa: '弾丸回転で揚力を消し、直球軌道から鋭く落ちる',
+      input: recipeBase('gyroSlider'),
+    },
+    {
+      id: 'gyro_vert',
+      nameJa: '縦スラ',
+      noteJa: '深め4シーム＋手首を立て気味にして縦の落差を強調',
+      input: { psi: 102, tau: -12, gripStyle: 'deep', seam: 'four', press: 0.55, effort: 1.0, grip: 0.70 },
+    },
+    {
+      id: 'gyro_sharp',
+      nameJa: '横キレ',
+      noteJa: '浅め＋中指シームでジャイロに横滑り成分を足す',
+      input: { psi: 96, tau: 18, gripStyle: 'shallow', seam: 'middle', seamMm: 2.0, press: 0.5, effort: 1.0, grip: 0.70 },
+    },
+  ],
+  sweeper: [
+    {
+      id: 'sweeper_std',
+      nameJa: '特大SSW',
+      noteJa: '浅め＋中指シームでグラブ側へ大きく滑らせる定番',
+      input: recipeBase('sweeper'),
+    },
+    {
+      id: 'sweeper_spike',
+      nameJa: 'スパイク',
+      noteJa: '人差し指を立てて球速を上げ、鋭く小さく横へ曲げる',
+      input: { psi: 100, tau: 12, gripStyle: 'spike', seam: 'slider', seamMm: 2.6, effort: 1.0, grip: 0.70 },
+    },
+    {
+      id: 'sweeper_twoSeam',
+      nameJa: '2シーム系',
+      noteJa: '2シームずらし＋中指圧で少し浮き気味に長く滑る',
+      input: { psi: 112, tau: 24, gripStyle: 'standard', seam: 'two', seamMm: 3.0, press: 0.65, effort: 1.0, grip: 0.70 },
+    },
+  ],
+  curveball: [
+    {
+      id: 'curve_std',
+      nameJa: '王道12-6',
+      noteJa: '4シーム掛けで真縦に大きく割れるオーソドックスなカーブ',
+      input: recipeBase('curveball'),
+    },
+    {
+      id: 'curve_slurve',
+      nameJa: 'スラーブ',
+      noteJa: '浅め2シーム＋やや横寝かせで斜めに大きく曲がる',
+      input: { psi: 120, tau: 18, gripStyle: 'shallow', seam: 'two', seamMm: 2.0, press: 0.5, effort: 0.98, grip: 0.70 },
+    },
+    {
+      id: 'curve_slow',
+      nameJa: 'スローカーブ',
+      noteJa: '深めに握って腕の振りを抜き、大きな緩急と落差を作る',
+      input: { psi: 134, tau: 0, gripStyle: 'deep', seam: 'four', press: 0.35, effort: 0.78, grip: 0.66 },
+    },
+  ],
+  knuckleCurve: [
+    {
+      id: 'nc_std',
+      nameJa: '王道スパイク',
+      noteJa: '人差し指を立てて4シームを強く縦に切り下ろす',
+      input: recipeBase('knuckleCurve'),
+    },
+    {
+      id: 'nc_slurve',
+      nameJa: '斜め強変化',
+      noteJa: '中指シーム＋ずらしで横変化も大きい斜め軌道に',
+      input: { psi: 120, tau: 12, gripStyle: 'spike', seam: 'middle', seamMm: 2.2, effort: 1.0, grip: 0.70 },
+    },
+    {
+      id: 'nc_power',
+      nameJa: 'パワーカーブ',
+      noteJa: '外寄せ縫い目で球速を保ち、打者の手元で鋭く落とす',
+      input: { psi: 124, tau: -10, gripStyle: 'spike', seam: 'slider', seamMm: 1.5, effort: 1.0, grip: 0.72 },
+    },
+  ],
+  changeup: [
+    {
+      id: 'ch_std',
+      nameJa: 'OKサークル',
+      noteJa: '王道のOK握りで減速しながら腕側へ逃げ落ちる',
+      input: recipeBase('changeup'),
+    },
+    {
+      id: 'ch_three',
+      nameJa: '3本包み',
+      noteJa: '3本指で大きく減速させ、真っすぐ手前から沈める',
+      input: { psi: -10, tau: 14, gripStyle: 'threeFinger', seam: 'two', press: -0.3, effort: 1.0, grip: 0.64 },
+    },
+    {
+      id: 'ch_vulcan',
+      nameJa: 'バルカン',
+      noteJa: '挟み＋人差し指シームで回転を殺して鋭く抜け落ちる',
+      input: { psi: -16, tau: 18, gripStyle: 'split', seam: 'index', seamMm: -1.8, press: -0.4, effort: 0.94, grip: 0.62 },
+    },
+    {
+      id: 'ch_kick',
+      nameJa: 'キック系',
+      noteJa: 'スパイク＋強回内＋人差し指シームで鋭く沈む現代型',
+      input: { psi: -22, tau: 24, gripStyle: 'spike', seam: 'index', seamMm: -2.4, effort: 0.96, grip: 0.64 },
+    },
+  ],
+  splitter: [
+    {
+      id: 'sp_std',
+      nameJa: '定番スプリット',
+      noteJa: '2本指で挟んで回転を殺し、ホーム手前から急落',
+      input: recipeBase('splitter'),
+    },
+    {
+      id: 'sp_sff',
+      nameJa: '高速SFF',
+      noteJa: '浅めに緩く握り、直球に近い球速から鋭く落とす',
+      input: { psi: -16, tau: 16, gripStyle: 'shallow', seam: 'two', seamMm: -2.0, press: -0.5, effort: 1.0, grip: 0.60 },
+    },
+    {
+      id: 'sp_fork',
+      nameJa: '深めフォーク',
+      noteJa: 'さらに抜いて回転を徹底的に殺し、落差を最大化',
+      input: { psi: -24, tau: 24, gripStyle: 'split', seam: 'two', seamMm: -2.5, effort: 0.94, grip: 0.56 },
+    },
+    {
+      id: 'sp_fade',
+      nameJa: '逃げ落ち',
+      noteJa: '人差し指シーム＋強い人差し指圧で腕側へ逃げながら落ちる',
+      input: { psi: -26, tau: 26, gripStyle: 'split', seam: 'index', seamMm: -2.8, press: -0.65, effort: 1.0, grip: 0.64 },
+    },
+  ],
+};
+
+/** Grip variations available for a given recipe id. */
+export const variantsForRecipe = (recipeId: string): readonly PitchGripVariant[] =>
+  PITCH_GRIP_VARIANTS[recipeId] ?? [];
+
+/** Variant currently held for `recipeId` (ignoring arm slot & handedness), or null when custom-tweaked. */
+export function matchingVariant(recipeId: string, input: PitcherInput): PitchGripVariant | null {
+  for (const v of variantsForRecipe(recipeId)) {
+    const t = v.input;
+    if (
+      t.psi === input.psi && t.tau === input.tau && t.seam === input.seam && t.effort === input.effort &&
+      t.grip === input.grip && resolveGripStyle(t) === resolveGripStyle(input) &&
+      (t.seamMm ?? 0) === (input.seamMm ?? 0) && (t.press ?? 0) === (input.press ?? 0)
+    ) {
+      return v;
+    }
+  }
+  return null;
+}
+
 // Keep v3Dot referenced cleanly if needed
 void v3Dot;
