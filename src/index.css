@@ -1986,4 +1986,341 @@ input[type='range']::-moz-range-thumb { width: 20px; height: 20px; border: 0; bo
 }
 @media (prefers-reduced-motion: reduce) {
   .career-toast { animation: none; }
+  .pvp-dot.waiting, .pvp-live-dot { animation: none; }
+}
+
+/* ============================================================================
+   Live P2P Real-Time Duel (WebRTC / Trystero)
+   ============================================================================ */
+
+.pvp-nav-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 32px;
+  margin-top: 6px;
+  margin-right: 4px;
+  padding: 0 10px 0 8px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.12);
+  box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.34);
+  font-size: 12px;
+  font-weight: 600;
+  color: #bae6fd;
+  transition: background 0.18s;
+}
+.pvp-nav-btn:hover { background: rgba(56, 189, 248, 0.22); }
+.pvp-nav-btn.live {
+  background: rgba(34, 197, 94, 0.18);
+  box-shadow: inset 0 0 0 1px rgba(34, 197, 94, 0.5);
+  color: #bbf7d0;
+}
+.pvp-nav-btn.waiting {
+  background: rgba(245, 158, 11, 0.16);
+  box-shadow: inset 0 0 0 1px rgba(245, 158, 11, 0.45);
+  color: #fde68a;
+}
+.pvp-live-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #22c55e;
+  box-shadow: 0 0 8px rgba(34, 197, 94, 0.9);
+  animation: pvp-pulse 1.6s ease-in-out infinite;
+}
+.pvp-nav-btn.waiting .pvp-live-dot {
+  background: #f59e0b;
+  box-shadow: 0 0 8px rgba(245, 158, 11, 0.9);
+}
+@media (max-width: 430px) {
+  .pvp-nav-btn { padding: 0; width: 32px; justify-content: center; }
+  .pvp-nav-btn span { display: none; }
+  .pvp-nav-btn .pvp-live-dot { position: absolute; top: 3px; right: 3px; }
+}
+
+.menu-badge.pvp-badge.connected {
+  background: rgba(34, 197, 94, 0.2);
+  color: #86efac;
+}
+.menu-badge.pvp-badge.waiting {
+  background: rgba(245, 158, 11, 0.2);
+  color: #fde68a;
+}
+
+/* LivePvpModal */
+.pvp-create-box {
+  margin-top: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.pvp-hint {
+  font-size: 11px;
+  color: var(--t3);
+  text-align: center;
+}
+.pvp-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 16px 0 12px;
+  font-size: 11px;
+  color: var(--t3);
+}
+.pvp-divider::before,
+.pvp-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--line);
+}
+.pvp-join-row {
+  display: flex;
+  gap: 8px;
+  align-items: stretch;
+}
+.pvp-code-input {
+  flex: 1;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.07);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+  color: var(--t1);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  text-align: center;
+}
+.pvp-code-input:focus {
+  outline: none;
+  box-shadow: inset 0 0 0 1.5px rgba(56, 189, 248, 0.7);
+}
+.pvp-error {
+  margin-top: 8px;
+  font-size: 12px;
+  color: #fda4af;
+}
+
+.pvp-status-card {
+  margin-top: 10px;
+  padding: 13px 14px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.05);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12);
+}
+.pvp-status-card.connected {
+  background: linear-gradient(145deg, rgba(34, 197, 94, 0.14), rgba(56, 189, 248, 0.08));
+  box-shadow: inset 0 0 0 1px rgba(34, 197, 94, 0.42);
+}
+.pvp-status-card.waiting {
+  background: linear-gradient(145deg, rgba(245, 158, 11, 0.12), rgba(255, 255, 255, 0.04));
+  box-shadow: inset 0 0 0 1px rgba(245, 158, 11, 0.36);
+}
+.pvp-status-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.pvp-conn-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--t1);
+}
+.pvp-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+.pvp-dot.connected {
+  background: #22c55e;
+  box-shadow: 0 0 10px rgba(34, 197, 94, 0.9);
+}
+.pvp-dot.waiting {
+  background: #f59e0b;
+  box-shadow: 0 0 10px rgba(245, 158, 11, 0.85);
+  animation: pvp-pulse 1.4s ease-in-out infinite;
+}
+.pvp-role-tag {
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--t1);
+}
+.pvp-room-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+}
+.pvp-room-row small {
+  display: block;
+  font-size: 10.5px;
+  color: var(--t3);
+}
+.pvp-room-code {
+  display: block;
+  margin-top: 2px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 22px;
+  font-weight: 800;
+  letter-spacing: 0.18em;
+  color: var(--t1);
+}
+.pvp-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.12);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.18);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--t1);
+}
+.pvp-copy-btn:hover { background: rgba(255, 255, 255, 0.18); }
+
+.pvp-fallback-url {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.pvp-fallback-url small { font-size: 11px; color: var(--t2); }
+.pvp-fallback-url input {
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.35);
+  color: #bae6fd;
+  font-size: 11.5px;
+}
+
+.pvp-peer-card {
+  margin: 12px 0;
+  padding: 11px 13px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.04);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.09);
+}
+.pvp-peer-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--t1);
+}
+.pvp-peer-info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+}
+.pvp-peer-wait { font-size: 12px; color: var(--t2); }
+.pvp-peer-perks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 8px;
+}
+
+.pvp-actions {
+  margin-top: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.pvp-actions-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.pvp-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 40px;
+  padding: 0 14px;
+  border-radius: 11px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--t1);
+  transition: background 0.16s, transform 0.12s;
+}
+.pvp-btn.primary {
+  background: linear-gradient(135deg, #0284c7, #2563eb);
+  box-shadow: 0 6px 18px rgba(37, 99, 235, 0.35);
+  color: #fff;
+}
+.pvp-btn.primary:hover { filter: brightness(1.08); }
+.pvp-btn.secondary {
+  background: rgba(255, 255, 255, 0.09);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.15);
+}
+.pvp-btn.secondary:hover { background: rgba(255, 255, 255, 0.15); }
+.pvp-btn.danger {
+  background: rgba(239, 68, 68, 0.14);
+  box-shadow: inset 0 0 0 1px rgba(239, 68, 68, 0.36);
+  color: #fca5a5;
+}
+.pvp-btn.danger:hover { background: rgba(239, 68, 68, 0.24); }
+
+/* Live P2P HUD Pill & Peer Callout in Bullpen */
+.pvp-hud-pill {
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 6px;
+  padding: 4px 11px;
+  border-radius: 999px;
+  background: rgba(14, 18, 26, 0.78);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  box-shadow: inset 0 0 0 1px rgba(34, 197, 94, 0.45), 0 4px 14px rgba(0, 0, 0, 0.35);
+  font-size: 11.5px;
+  color: #dcfce7;
+  pointer-events: auto;
+}
+.pvp-hud-pill.waiting {
+  box-shadow: inset 0 0 0 1px rgba(245, 158, 11, 0.48), 0 4px 14px rgba(0, 0, 0, 0.35);
+  color: #fef3c7;
+}
+.pvp-hud-tag {
+  font-weight: 800;
+  letter-spacing: 0.04em;
+}
+.pvp-hud-detail {
+  color: var(--t2);
+  font-weight: 500;
+}
+.pvp-pitch-scorebug {
+  margin-bottom: 6px;
+}
+.callout.pvp-peer {
+  border-color: rgba(56, 189, 248, 0.48);
+  background: rgba(12, 22, 36, 0.88);
+}
+
+@keyframes pvp-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.85); }
 }

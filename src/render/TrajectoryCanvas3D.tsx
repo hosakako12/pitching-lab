@@ -1,4 +1,5 @@
 import React, { useEffect, useRef } from 'react';
+import CameraControls from 'camera-controls';
 import * as THREE from 'three';
 import { stadiumAudio } from '../audio/pitchAudio';
 import { STRIKE_ZONE, Y_DECISION, Y_PLATE, sampleAtTime, sampleAtY } from '../sim/physics';
@@ -13,6 +14,8 @@ import { useGlStage } from './glStage';
 import { createContactUniforms, Ribbon } from './shaders';
 import { resample, toThree, worldSpin } from './statcastScene';
 import { createBackdrop, createSoftboxEnvironment, createStudioPost } from './studio';
+
+CameraControls.install({ THREE });
 
 const BALL_SCALE = 0.075;
 /** Half width of the two paths (m) */
@@ -94,6 +97,7 @@ export const TrajectoryCanvas3D: React.FC = () => {
       const h = Math.max(1, el.clientHeight);
       viewHeight = h;
       camera.aspect = w / h;
+      camera.updateProjectionMatrix();
       renderer.setSize(w, h);
       post.resize(w, h, dpr);
       (backdrop.material as THREE.ShaderMaterial).uniforms.uAspect.value = w / h;
@@ -106,6 +110,38 @@ export const TrajectoryCanvas3D: React.FC = () => {
     ro.observe(el);
     resize();
 
+    const controls = new CameraControls(camera, el);
+    controls.smoothTime = 0.18;
+    controls.draggingSmoothTime = 0.08;
+    controls.dollySpeed = 0.7;
+    controls.azimuthRotateSpeed = 0.7;
+    controls.polarRotateSpeed = 0.7;
+    controls.minDistance = 2.5;
+    controls.maxDistance = 85;
+    controls.minPolarAngle = 0.12;
+    controls.maxPolarAngle = Math.PI * 0.62;
+    controls.mouseButtons.right = CameraControls.ACTION.NONE;
+    controls.touches.two = CameraControls.ACTION.TOUCH_DOLLY_ROTATE;
+    controls.touches.three = CameraControls.ACTION.NONE;
+
+    let userControlled = false;
+    let forceShot = false;
+    const onControlStart = () => {
+      userControlled = true;
+    };
+    const onWheel = () => {
+      userControlled = true;
+    };
+    const onDblClick = () => {
+      const wasUser = userControlled;
+      userControlled = false;
+      forceShot = true;
+      if (!wasUser) usePitchStore.getState().throwCurrentPitch(false);
+    };
+    controls.addEventListener('controlstart', onControlStart);
+    el.addEventListener('wheel', onWheel, { passive: true });
+    el.addEventListener('dblclick', onDblClick);
+
     const director = new PitchDirector();
     let built: PitchSimulationResult | null = null;
     let builtRef: PitchSimulationResult | null = null;
@@ -115,7 +151,11 @@ export const TrajectoryCanvas3D: React.FC = () => {
     let omega = 0;
     let shot!: FlightShot;
     let shotFor = '';
-    const cam = { pos: new THREE.Vector3(), look: new THREE.Vector3(), fov: 0 };
+    let initialized = false;
+    let camFov = 0;
+    let lastView = usePitchStore.getState().cameraView;
+    let lastLefty = usePitchStore.getState().currentResult.input.lefty;
+    const camTarget = new THREE.Vector3();
     let raf = 0;
     let last = performance.now();
 
@@ -179,25 +219,53 @@ export const TrajectoryCanvas3D: React.FC = () => {
       ball.group.quaternion.setFromAxisAngle(axis, f.isCinematic ? omega * t * 0.25 : now * 0.0012).multiply(q0);
       trail.mesh.material.uniforms.uHead.value = f.isCinematic ? t / T : 1;
 
+      if (st.cameraView !== lastView || res.input.lefty !== lastLefty) {
+        lastView = st.cameraView;
+        lastLefty = res.input.lefty;
+        userControlled = false;
+        forceShot = true;
+      }
       const want = [st.cameraView, res.input.lefty, res.input.alpha, camera.aspect, viewHeight].join();
-      if (want !== shotFor) {
+      const shotChanged = want !== shotFor;
+      if (shotChanged) {
         shotFor = want;
         shot = fitFlightShot(st.cameraView, res.input.lefty, toThree(res.trajectory[0].p), camera.aspect, viewHeight);
       }
-      const k = cam.fov === 0 ? 1 : 1 - Math.exp(-dt * 6);
-      cam.pos.lerp(shot.pos, k);
-      cam.look.lerp(shot.look, k);
-      cam.fov += (shot.fov - cam.fov) * k;
-      camera.position.copy(cam.pos);
-      camera.fov = cam.fov;
-      camera.updateProjectionMatrix();
-      camera.lookAt(cam.look);
+      if (!initialized) {
+        initialized = true;
+        forceShot = false;
+        camFov = shot.fov;
+        camera.fov = camFov;
+        camera.updateProjectionMatrix();
+        void controls.setLookAt(
+          shot.pos.x, shot.pos.y, shot.pos.z,
+          shot.look.x, shot.look.y, shot.look.z,
+          false,
+        );
+        controls.update(0);
+      } else {
+        if (forceShot || (shotChanged && !userControlled)) {
+          forceShot = false;
+          void controls.setLookAt(
+            shot.pos.x, shot.pos.y, shot.pos.z,
+            shot.look.x, shot.look.y, shot.look.z,
+            true,
+          );
+        }
+        if (Math.abs(shot.fov - camFov) > 1e-4) {
+          camFov += (shot.fov - camFov) * (1 - Math.exp(-dt * 6));
+          camera.fov = camFov;
+          camera.updateProjectionMatrix();
+        }
+        controls.update(dt);
+      }
       dot.quaternion.copy(camera.quaternion);
 
       // seen from far away the lines and the ball keep a readable size
-      const px = (2 * Math.tan((cam.fov * Math.PI) / 360)) / viewHeight;
-      const away = cam.pos.distanceTo(cam.look);
-      const least = (p: THREE.Vector3, radius: number) => Math.max(1, (BALL_PX * px * cam.pos.distanceTo(p)) / radius);
+      controls.getTarget(camTarget, false);
+      const px = (2 * Math.tan((camera.fov * Math.PI) / 360)) / viewHeight;
+      const away = Math.max(0.5, camera.position.distanceTo(camTarget));
+      const least = (p: THREE.Vector3, radius: number) => Math.max(1, (BALL_PX * px * camera.position.distanceTo(p)) / radius);
       trail.mesh.material.uniforms.uPx.value = Math.max(0, TRAIL_PX * px - TRAIL_M / away);
       compared.mesh.material.uniforms.uPx.value = ghost.mesh.material.uniforms.uPx.value = Math.max(0, GHOST_PX * px - GHOST_M / away);
       ball.group.scale.setScalar(least(ball.group.position, BALL_SCALE));
@@ -209,6 +277,10 @@ export const TrajectoryCanvas3D: React.FC = () => {
     return () => {
       cancelAnimationFrame(raf);
       ro.disconnect();
+      controls.removeEventListener('controlstart', onControlStart);
+      el.removeEventListener('wheel', onWheel);
+      el.removeEventListener('dblclick', onDblClick);
+      controls.dispose();
       gl.forget(scene);
       stadiumAudio.stopPitch();
       trail.dispose();
@@ -232,7 +304,7 @@ export const TrajectoryCanvas3D: React.FC = () => {
 
   return (
     <>
-      <div ref={ref} className="canvas-root still" aria-label="弾道の3Dビュー" role="img" onDoubleClick={() => usePitchStore.getState().throwCurrentPitch(false)} />
+      <div ref={ref} className="canvas-root" aria-label="弾道の3Dビュー" role="img" />
       <GlNotice state={state} onRetry={rebuild} />
     </>
   );

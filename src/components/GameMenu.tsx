@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Award, Home, Menu, ScatterChart, SlidersHorizontal, Swords, X } from 'lucide-react';
+import { Award, Home, Menu, Radio, ScatterChart, SlidersHorizontal, Swords, X } from 'lucide-react';
 import { uiTick } from '../audio/uiTick';
 import { SWING_STYLES } from '../sim/batting';
 import { findRecipe } from '../sim/bullpen';
@@ -210,6 +210,7 @@ const Drawer: React.FC = () => {
   const challengeMode = usePitchStore((s) => s.battingPitchMode === 'challenge');
   const careerLevel = usePitchStore((s) => s.career.level);
   const careerSp = usePitchStore((s) => s.career.sp);
+  const pvpStatus = usePitchStore((s) => s.pvp.status);
   const box = useRef<HTMLDivElement>(null);
   // read while rendering: once the page is inert the opener has already lost its focus
   const [opener] = useState(() => (typeof document === 'undefined' ? null : document.activeElement));
@@ -220,11 +221,12 @@ const Drawer: React.FC = () => {
     };
   }, [opener]);
   // a sheet opened from here takes the menu's place, so the pitcher never gets a moment to throw in between
-  const openSheet = (which: 'map' | 'profile' | 'challenge' | 'career') => {
+  const openSheet = (which: 'map' | 'profile' | 'challenge' | 'career' | 'pvp') => {
     const st = usePitchStore.getState();
     if (which === 'map') st.setShowMovementMap(true);
     else if (which === 'profile') st.setShowProfileSheet(true);
     else if (which === 'career') st.setShowCareerSheet(true);
+    else if (which === 'pvp') st.setShowPvpModal(true);
     else st.setShowChallengeSheet(true);
     st.setMenuOpen(false);
   };
@@ -278,6 +280,15 @@ const Drawer: React.FC = () => {
         <section className="menu-group" aria-label="その他">
           <h3>その他</h3>
           <div className="menu-links">
+            <button type="button" className="menu-link" onClick={() => openSheet('pvp')}>
+              <Radio size={17} strokeWidth={1.6} aria-hidden="true" />
+              <span>リアタイ通信対戦（P2P）</span>
+              {pvpStatus !== 'idle' && (
+                <span className={`menu-badge pvp-badge ${pvpStatus}`}>
+                  {pvpStatus === 'connected' ? 'LIVE' : '待機中'}
+                </span>
+              )}
+            </button>
             <button type="button" className="menu-link" onClick={() => openSheet('career')}>
               <Award size={17} strokeWidth={1.6} aria-hidden="true" />
               <span>マイ選手・育成</span>

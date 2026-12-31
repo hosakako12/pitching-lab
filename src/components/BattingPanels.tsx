@@ -1,16 +1,31 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { averageJa, OUTCOME_JA, TIMING_JA } from '../sim/batting';
 import type { DuelState } from '../sim/duel';
 import { AB_NAMES, selectAbPair, selectAbStats, usePitchStore, type BattingOutcome } from '../store/usePitchStore';
+import { popElement } from './uiMotion';
 
 /** Title of the view while the pitcher keeps the pitch to himself: nothing about it until it is over. */
 export const RandomPitchTitle: React.FC = () => {
   const last = usePitchStore((s) => s.battingLast);
   const mode = usePitchStore((s) => s.battingPitchMode);
   const challenge = usePitchStore((s) => s.activeChallenge ?? s.myArsenal);
+  const pvp = usePitchStore((s) => s.pvp);
   const ab = mode === 'ab';
   const isChallenge = mode === 'challenge';
+  const isPvp = pvp.status !== 'idle';
   if (!last) {
+    if (isPvp) {
+      return (
+        <>
+          <h1>LIVE P2P · {pvp.peerName ?? '対戦相手'}</h1>
+          <p>
+            {pvp.status === 'connected'
+              ? '相手の投球を待機中 · 球種は打ったあとに表示'
+              : `ルーム ${pvp.roomCode} · 相手の接続を待機中`}
+          </p>
+        </>
+      );
+    }
     return (
       <>
         <h1>{isChallenge ? `挑戦状: ${challenge.name}` : ab ? 'A/B対決' : 'ランダム'}</h1>
@@ -37,7 +52,7 @@ export const RandomPitchTitle: React.FC = () => {
 };
 
 /** Compact ProSpi A-style BSO count + mini base diamond + score HUD for serious matches. */
-const DuelScorebug: React.FC<{ duel: DuelState }> = ({ duel }) => {
+export const DuelScorebug: React.FC<{ duel: DuelState }> = ({ duel }) => {
   const [b1, b2, b3] = duel.bases;
   return (
     <div className="scorebug" aria-label="試合状況">
@@ -140,12 +155,25 @@ export const BattingCallout: React.FC = () => {
   const last = usePitchStore((s) => s.battingLast);
   const duelEvent = usePitchStore((s) => s.duelState?.lastEventJa ?? null);
   const duelOver = usePitchStore((s) => s.duelState?.over ?? false);
-  if (phase !== 'result' || !last || duelOver) return null;
+  const calloutRef = useRef<HTMLDivElement>(null);
+
+  const visible = phase === 'result' && last !== null && !duelOver;
+  const bigHit = Boolean(last && (last.result.outcome === 'hr' || last.result.contact?.sweet));
+
+  useEffect(() => {
+    if (!visible || !last) return;
+    const anim = popElement(calloutRef.current, bigHit
+      ? { scaleFrom: 0.76, yFrom: 14, duration: 480, bounce: 0.48 }
+      : { scaleFrom: 0.9, yFrom: 8, duration: 360, bounce: 0.3 });
+    return () => anim.cancel();
+  }, [visible, last, bigHit]);
+
+  if (!visible || !last) return null;
   const { outcome, timing, contact } = last.result;
   const detail = flightOf(last) ?? missOf(last);
   const headline = duelEvent ?? OUTCOME_JA[outcome];
   return (
-    <div key={last.n} className={`callout bat ${outcome}`} role="status">
+    <div ref={calloutRef} key={last.n} className={`callout bat ${outcome}`} role="status">
       <span className="call">
         {headline}
         {timing && <em>{TIMING_JA[timing]}</em>}

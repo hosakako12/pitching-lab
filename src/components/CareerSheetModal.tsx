@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Award, Check, Plus, RotateCcw, Sparkles, Trash2 } from 'lucide-react';
 import { uiTick } from '../audio/uiTick';
 import {
@@ -17,6 +17,7 @@ import {
 import { PITCH_RECIPES } from '../sim/pitchModel';
 import { usePitchStore } from '../store/usePitchStore';
 import { Sheet } from './Sheet';
+import { countUpText, popElement, pulseUpgrade, type MotionHandle } from './uiMotion';
 
 const STAT_META: Readonly<Record<CareerStatKey, { labelJa: string; side: 'pitcher' | 'batter'; effect: (v: number) => string }>> = {
   velocity: { labelJa: '球速', side: 'pitcher', effect: (v) => `+${(v * 1.2).toFixed(1)} km/h` },
@@ -69,6 +70,23 @@ export const CareerSheetModal: React.FC = () => {
   const resetCareerStats = usePitchStore((s) => s.resetCareerStats);
   const resetCareerAll = usePitchStore((s) => s.resetCareerAll);
   const [confirmReset, setConfirmReset] = useState(false);
+  const statRowRefs = useRef<Partial<Record<CareerStatKey, HTMLDivElement | null>>>({});
+  const activePulses = useRef<MotionHandle[]>([]);
+  const totalXpRef = useRef<HTMLSpanElement>(null);
+
+  useEffect(() => {
+    if (!show) return;
+    const h = countUpText(totalXpRef.current, career.totalXp, (v) => `累計 ${v} XP`, 520);
+    return () => h.cancel();
+  }, [show, career.totalXp]);
+
+  useEffect(() => {
+    const pulses = activePulses.current;
+    return () => {
+      for (const p of pulses) p.cancel();
+      pulses.length = 0;
+    };
+  }, [show]);
 
   if (!show) return null;
 
@@ -115,7 +133,7 @@ export const CareerSheetModal: React.FC = () => {
           <i style={{ width: `${xpPct}%`, background: rank.color }} />
         </div>
         <div className="career-xp-meta">
-          <span>累計 {career.totalXp} XP</span>
+          <span ref={totalXpRef}>累計 {career.totalXp} XP</span>
           <span>{isMax ? 'MAX LEVEL' : `次まであと ${Math.max(0, nextReq - career.xp)} XP`}</span>
         </div>
       </div>
@@ -144,7 +162,13 @@ export const CareerSheetModal: React.FC = () => {
             const meta = STAT_META[key];
             const canSpend = career.sp > 0 && val < CAREER_STAT_MAX;
             return (
-              <div key={key} className="career-stat-row">
+              <div
+                key={key}
+                ref={(el) => {
+                  statRowRefs.current[key] = el;
+                }}
+                className="career-stat-row"
+              >
                 <span className="career-stat-name">{meta.labelJa}</span>
                 <span className={`career-grade g-${grade}`}>{grade}</span>
                 <div className="career-stat-mid">
@@ -164,6 +188,8 @@ export const CareerSheetModal: React.FC = () => {
                   onClick={() => {
                     uiTick('toggle');
                     spendCareerPoint(key);
+                    const handle = pulseUpgrade(statRowRefs.current[key] ?? null);
+                    activePulses.current.push(handle);
                   }}
                 >
                   <Plus size={13} strokeWidth={2.4} aria-hidden="true" />1
@@ -296,11 +322,33 @@ export const CareerSheetModal: React.FC = () => {
 /** Non-blocking HUD toast shown briefly when XP / Level-Up / Perk Unlock / Mission Complete triggers. */
 export const CareerToast: React.FC = () => {
   const toast = usePitchStore((s) => s.careerToast);
+  const toastRef = useRef<HTMLDivElement>(null);
+  const xpRef = useRef<HTMLSpanElement>(null);
+
+  useEffect(() => {
+    if (!toast) return;
+    const major = toast.leveledUp || toast.newPerks.length > 0;
+    const handles: MotionHandle[] = [
+      popElement(
+        toastRef.current,
+        major
+          ? { scaleFrom: 0.8, yFrom: -10, duration: 480, bounce: 0.48 }
+          : { scaleFrom: 0.92, yFrom: -8, duration: 360, bounce: 0.3 },
+      ),
+    ];
+    if (toast.xp > 0) {
+      handles.push(countUpText(xpRef.current, toast.xp, (v) => `+${v} XP`, 500));
+    }
+    return () => {
+      for (const h of handles) h.cancel();
+    };
+  }, [toast]);
+
   if (!toast) return null;
   return (
-    <div key={toast.id} className={`career-toast${toast.leveledUp || toast.newPerks.length > 0 ? ' major' : ''}`} role="status" aria-live="polite">
+    <div ref={toastRef} key={toast.id} className={`career-toast${toast.leveledUp || toast.newPerks.length > 0 ? ' major' : ''}`} role="status" aria-live="polite">
       <div className="career-toast-row">
-        {toast.xp > 0 && <span className="career-toast-xp">+{toast.xp} XP</span>}
+        {toast.xp > 0 && <span ref={xpRef} className="career-toast-xp">+{toast.xp} XP</span>}
         {toast.leveledUp && <span className="career-toast-lv">LEVEL UP! Lv.{toast.level}</span>}
       </div>
       {toast.newPerks.length > 0 && (

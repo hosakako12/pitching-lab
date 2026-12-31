@@ -1,4 +1,5 @@
 import React, { useEffect, useRef } from 'react';
+import CameraControls from 'camera-controls';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { BALL_RADIUS_M } from '../sim/physics';
@@ -32,6 +33,8 @@ import {
 import { PixelBudget } from './pixelBudget';
 import { createContactUniforms, createSkinMaterial, HairArrow, Ribbon } from './shaders';
 import { createBackdrop, createSoftboxEnvironment, createStudioPost } from './studio';
+
+CameraControls.install({ THREE });
 
 const ACCENT = '#ff5a3c';
 /** Seconds the caught ball is held before the next loop, and the dip to black that hides the cut. */
@@ -207,31 +210,38 @@ export const ReleaseLabCanvas3D: React.FC = () => {
     ro.observe(container);
     resize();
 
-    // drag to orbit, double tap to return to the preset
-    const orbit = { yaw: 0, pitch: 0, ty: 0, tp: 0 };
-    let drag: { x: number; y: number } | null = null;
-    const down = (e: PointerEvent) => {
-      // a second finger must not make the view jump
-      if (!e.isPrimary) return;
-      drag = { x: e.clientX, y: e.clientY };
-      container.setPointerCapture(e.pointerId);
+    // smooth cinema orbit & pinch-to-zoom controls; double tap returns to the active preset
+    const controls = new CameraControls(camera, container);
+    controls.smoothTime = 0.16;
+    controls.draggingSmoothTime = 0.08;
+    controls.dollySpeed = 0.65;
+    controls.azimuthRotateSpeed = 0.7;
+    controls.polarRotateSpeed = 0.7;
+    controls.minDistance = 0.24;
+    controls.maxDistance = 1.45;
+    controls.minPolarAngle = 0.18;
+    controls.maxPolarAngle = Math.PI - 0.18;
+    controls.mouseButtons.right = CameraControls.ACTION.NONE;
+    controls.touches.two = CameraControls.ACTION.TOUCH_DOLLY_ROTATE;
+    controls.touches.three = CameraControls.ACTION.NONE;
+
+    let userControlled = false;
+    let resetRequested = false;
+    let hasSavedSpherical = false;
+    const savedSpherical = new THREE.Spherical();
+    const onControlStart = () => {
+      userControlled = true;
     };
-    const move = (e: PointerEvent) => {
-      if (!drag || !e.isPrimary) return;
-      orbit.ty -= (e.clientX - drag.x) * 0.42;
-      orbit.tp = THREE.MathUtils.clamp(orbit.tp + (e.clientY - drag.y) * 0.3, -70, 65);
-      drag = { x: e.clientX, y: e.clientY };
-    };
-    const up = (e: PointerEvent) => {
-      if (e.isPrimary) drag = null;
+    const onWheel = () => {
+      userControlled = true;
     };
     const reset = () => {
-      orbit.ty = orbit.tp = 0;
+      userControlled = false;
+      hasSavedSpherical = false;
+      resetRequested = true;
     };
-    container.addEventListener('pointerdown', down);
-    container.addEventListener('pointermove', move);
-    container.addEventListener('pointerup', up);
-    container.addEventListener('pointercancel', up);
+    controls.addEventListener('controlstart', onControlStart);
+    container.addEventListener('wheel', onWheel, { passive: true });
     container.addEventListener('dblclick', reset);
     // browsers only start audio from inside a gesture
     const unlock = () => {
@@ -260,6 +270,15 @@ export const ReleaseLabCanvas3D: React.FC = () => {
     const aimTarget = new THREE.Vector3();
     let first = true;
     let shown = clock;
+    let lastMirror = 1;
+    let wasInFlight = false;
+    let flightBlend = 1;
+    const flightStartPos = new THREE.Vector3();
+    const flightStartTarget = new THREE.Vector3();
+    const flightPos = new THREE.Vector3();
+    const flightTarget = new THREE.Vector3();
+    const camTarget = new THREE.Vector3();
+    const camDir = new THREE.Vector3();
 
     const v = new THREE.Vector3();
     const w = new THREE.Vector3();
@@ -369,31 +388,118 @@ export const ReleaseLabCanvas3D: React.FC = () => {
         angle = st.releaseCamAngle;
         reset();
       }
-      const k = first ? 1 : 1 - Math.exp(-dt * 6);
+      if (mirror !== lastMirror) {
+        lastMirror = mirror;
+        if (!first) reset();
+      }
+      const inFlight = t > T_MAX;
       const goal = RIGS[angle];
-      rig.yaw += (goal.yaw - rig.yaw) * k;
-      rig.pitch += (goal.pitch - rig.pitch) * k;
-      rig.aim += (goal.aim - rig.aim) * k;
-      rig.dist += (openDist(goal.dist, t) - rig.dist) * k;
       const goalFar = FLIGHT_RIGS[angle];
-      for (const p of ['yaw', 'pitch', 'dist', 'fov', 'leave', 'pan'] as const) far[p] += (goalFar[p] - far[p]) * k;
-      orbit.yaw += (orbit.ty - orbit.yaw) * (1 - Math.exp(-dt * 14));
-      orbit.pitch += (orbit.tp - orbit.pitch) * (1 - Math.exp(-dt * 14));
+      if (first || resetRequested) {
+        rig.yaw = goal.yaw;
+        rig.pitch = goal.pitch;
+        rig.aim = goal.aim;
+        rig.dist = openDist(goal.dist, t);
+        for (const p of ['yaw', 'pitch', 'dist', 'fov', 'leave', 'pan'] as const) far[p] = goalFar[p];
+      } else {
+        const k = 1 - Math.exp(-dt * 6);
+        rig.yaw += (goal.yaw - rig.yaw) * k;
+        rig.pitch += (goal.pitch - rig.pitch) * k;
+        rig.aim += (goal.aim - rig.aim) * k;
+        rig.dist += (openDist(goal.dist, t) - rig.dist) * k;
+        for (const p of ['yaw', 'pitch', 'dist', 'fov', 'leave', 'pan'] as const) far[p] += (goalFar[p] - far[p]) * k;
+      }
       // a new loop is a cut, not a pan back
       const cut = first || t < shown - 5;
       shown = t;
       aim.lerp(aimTarget, cut ? 1 : 1 - Math.exp(-dt * 14));
       take.set({
         t, flightMs: T, near: rig, far, aim, ball: ballAt, zone: stage.zoneCentre, aspect: camera.aspect, viewHeight, mirror,
-        orbitYaw: orbit.yaw, orbitPitch: orbit.pitch, settle: catchAge >= 0 ? 1 - Math.exp(-catchAge * 2.6) : 0,
+        settle: catchAge >= 0 ? 1 - Math.exp(-catchAge * 2.6) : 0,
       });
-      const { leave, reach, toCam } = take;
-      camera.position.copy(take.pos);
-      if (camera.fov !== take.fov) {
-        camera.fov = take.fov;
+      const { leave, reach } = take;
+      if (inFlight) {
+        controls.enabled = false;
+        if (!wasInFlight) {
+          if (userControlled) {
+            controls.getSpherical(savedSpherical, true);
+            hasSavedSpherical = true;
+            flightStartPos.copy(camera.position);
+            controls.getTarget(flightStartTarget, false);
+            flightBlend = 0;
+          } else {
+            flightBlend = 1;
+          }
+        } else if (resetRequested) {
+          flightStartPos.copy(camera.position);
+          controls.getTarget(flightStartTarget, false);
+          flightBlend = 0;
+        }
+        resetRequested = false;
+        if (flightBlend < 1) {
+          flightBlend = Math.min(1, flightBlend + (1 - flightBlend) * (1 - Math.exp(-dt * 10)));
+          if (flightBlend > 0.999) flightBlend = 1;
+          flightPos.lerpVectors(flightStartPos, take.pos, flightBlend);
+          flightTarget.lerpVectors(flightStartTarget, take.view, flightBlend);
+        } else {
+          flightPos.copy(take.pos);
+          flightTarget.copy(take.view);
+        }
+        void controls.setLookAt(
+          flightPos.x, flightPos.y, flightPos.z,
+          flightTarget.x, flightTarget.y, flightTarget.z,
+          false,
+        );
+        controls.update(0);
+      } else {
+        controls.enabled = true;
+        if (first) {
+          resetRequested = false;
+          void controls.setLookAt(
+            take.pos.x, take.pos.y, take.pos.z,
+            take.view.x, take.view.y, take.view.z,
+            false,
+          );
+          controls.update(0);
+        } else if (resetRequested) {
+          resetRequested = false;
+          void controls.setLookAt(
+            take.pos.x, take.pos.y, take.pos.z,
+            take.view.x, take.view.y, take.view.z,
+            true,
+          );
+          controls.update(dt);
+        } else if (wasInFlight) {
+          if (userControlled && hasSavedSpherical) {
+            void controls.moveTo(aim.x, aim.y, aim.z, !cut);
+            void controls.rotateTo(savedSpherical.theta, savedSpherical.phi, !cut);
+            void controls.dollyTo(savedSpherical.radius, !cut);
+          } else {
+            void controls.setLookAt(
+              take.pos.x, take.pos.y, take.pos.z,
+              take.view.x, take.view.y, take.view.z,
+              !cut,
+            );
+          }
+          controls.update(cut ? 0 : dt);
+        } else if (userControlled) {
+          void controls.moveTo(aim.x, aim.y, aim.z, false);
+          controls.update(dt);
+        } else {
+          void controls.setLookAt(
+            take.pos.x, take.pos.y, take.pos.z,
+            take.view.x, take.view.y, take.view.z,
+            !cut,
+          );
+          controls.update(cut ? 0 : dt);
+        }
+      }
+      wasInFlight = inFlight;
+      const targetFov = inFlight || !userControlled ? take.fov : FOV;
+      if (Math.abs(camera.fov - targetFov) > 1e-4) {
+        camera.fov = first || cut ? targetFov : camera.fov + (targetFov - camera.fov) * (1 - Math.exp(-dt * 10));
         camera.updateProjectionMatrix();
       }
-      camera.lookAt(take.view);
       camera.updateMatrixWorld();
       first = false;
 
@@ -411,6 +517,10 @@ export const ReleaseLabCanvas3D: React.FC = () => {
 
       // --- lights stay in studio positions relative to the lens
       right.setFromMatrixColumn(camera.matrixWorld, 0);
+      controls.getTarget(camTarget, false);
+      camDir.subVectors(camera.position, camTarget);
+      if (camDir.lengthSq() > 1e-8) camDir.normalize();
+      else camDir.copy(take.toCam);
       lit.copy(aim).lerp(ballAt, leave);
       // the shadow frame opens from hand size to mitt size
       const half = 0.2 + 0.1 * reach;
@@ -419,7 +529,7 @@ export const ReleaseLabCanvas3D: React.FC = () => {
         key.shadow.camera.updateProjectionMatrix();
       }
       const setLight = (l: THREE.DirectionalLight, x: number, y: number, z: number) => {
-        l.position.copy(lit).addScaledVector(right, x).addScaledVector(toCam, z);
+        l.position.copy(lit).addScaledVector(right, x).addScaledVector(camDir, z);
         l.position.y += y;
         l.target.position.copy(lit);
         l.target.updateMatrixWorld();
@@ -505,11 +615,10 @@ export const ReleaseLabCanvas3D: React.FC = () => {
       cancelAnimationFrame(raf);
       ro.disconnect();
       gl.forget(scene);
-      container.removeEventListener('pointerdown', down);
-      container.removeEventListener('pointermove', move);
-      container.removeEventListener('pointerup', up);
-      container.removeEventListener('pointercancel', up);
+      controls.removeEventListener('controlstart', onControlStart);
+      container.removeEventListener('wheel', onWheel);
       container.removeEventListener('dblclick', reset);
+      controls.dispose();
       window.removeEventListener('pointerup', unlock);
       stage.dispose();
       [...tipArcs, wristArc].forEach((r) => r.dispose());

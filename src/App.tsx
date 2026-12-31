@@ -1,5 +1,5 @@
 import { useEffect, useMemo } from 'react';
-import { Award, ScatterChart, SlidersHorizontal, Swords } from 'lucide-react';
+import { Award, Radio, ScatterChart, SlidersHorizontal, Swords } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { appModeOf, goToMode } from './components/appMode';
 import { BreakCompass } from './components/BreakCompass';
@@ -11,6 +11,7 @@ import { OWN_SPACE_AT_BAT, stopDisabled } from './components/disabledGuard';
 import { DuelResultCard, IncomingChallengeCard } from './components/DuelOverlays';
 import { signed } from './components/format';
 import { GameMenu, HomeButton, MenuButton } from './components/GameMenu';
+import { LivePvpModal } from './components/LivePvpModal';
 import { MovementPlotModal } from './components/MovementPlotModal';
 import { MoveReadout } from './components/MoveReadout';
 import { BatDock, PitchDock } from './components/PenDock';
@@ -18,6 +19,7 @@ import { PinButton } from './components/PinButton';
 import { PitchStrip, TunePanel } from './components/PitchDeck';
 import { ProfileSheetModal } from './components/ProfileSheetModal';
 import { ReleaseScrubberBar } from './components/ReleaseScrubberBar';
+import { readRoomFromSearch } from './net/p2pRoom';
 import { BullpenCanvas3D } from './render/BullpenCanvas3D';
 import { ReleaseLabCanvas3D } from './render/ReleaseLabCanvas3D';
 import { FlightTrack } from './render/flightTrack';
@@ -44,8 +46,9 @@ export default function App() {
   // 投げる and 打つ: the ballpark fills the whole screen, every control floats over it or waits in ☰
   const bullpen = mode === 'pitch' || mode === 'bat';
   const bat = mode === 'bat';
-  // the pitch is kept from the batter: a mix, a challenge arsenal, or either side of A/B対決
+  // the pitch is kept from the batter: live P2P, a mix, a challenge arsenal, or either side of A/B対決
   const random = bat && (
+    s.pvp.status !== 'idle' ||
     s.battingPitchMode === 'random' ||
     s.battingPitchMode === 'challenge' ||
     (s.battingPitchMode === 'ab' && (s.battingAb !== null || !!s.battingLast?.ab || selectAbPair(s) !== null))
@@ -53,7 +56,7 @@ export default function App() {
   const diff = selectComparison(s);
   // a thumb steering the meet cursor must not land on a switch that calls the pitch off
   const steering = selectAtBatLive(s);
-  const covered = s.showMovementMap || s.showProfileSheet || s.showChallengeSheet || s.showCareerSheet || s.menuOpen;
+  const covered = s.showMovementMap || s.showProfileSheet || s.showChallengeSheet || s.showCareerSheet || s.showPvpModal || s.menuOpen;
   const t = s.isDragging ? 0 : Math.min(s.releaseTimeMs, cur.flightTimeMs);
   const wrist = wristAngles(cur, t);
   const inFlight = t > T_MAX + 0.05;
@@ -62,15 +65,20 @@ export default function App() {
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
-      const incoming = readChallengeFromSearch(window.location.search);
-      if (incoming) usePitchStore.getState().receiveIncomingChallenge(incoming);
+      const roomCode = readRoomFromSearch(window.location.search);
+      if (roomCode) {
+        usePitchStore.getState().receivePvpInvite(roomCode);
+      } else {
+        const incoming = readChallengeFromSearch(window.location.search);
+        if (incoming) usePitchStore.getState().receiveIncomingChallenge(incoming);
+      }
     }
   }, []);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const st = usePitchStore.getState();
-      const modal = st.showMovementMap || st.showProfileSheet || st.showChallengeSheet || st.showCareerSheet;
+      const modal = st.showMovementMap || st.showProfileSheet || st.showChallengeSheet || st.showCareerSheet || st.showPvpModal;
       if (e.key === 'Escape') {
         // the top layer first: a sheet, then the menu, then the tuning sheet over the ballpark
         if (modal) {
@@ -78,6 +86,7 @@ export default function App() {
           st.setShowProfileSheet(false);
           st.setShowChallengeSheet(false);
           st.setShowCareerSheet(false);
+          st.setShowPvpModal(false);
         } else if (st.menuOpen) st.setMenuOpen(false);
         else if (st.tuneOpen && st.cameraView === 'bullpen' && st.bullpenRole === 'pitch') st.setTuneOpen(false);
         return;
@@ -150,6 +159,16 @@ export default function App() {
                 <>
                   <button
                     type="button"
+                    className={`pvp-nav-btn${s.pvp.status === 'connected' ? ' live' : s.pvp.status === 'waiting' ? ' waiting' : ''}`}
+                    onClick={() => s.setShowPvpModal(true)}
+                    aria-label="リアタイ通信対戦（P2P）"
+                  >
+                    <Radio size={15} strokeWidth={1.8} aria-hidden="true" />
+                    <span>リアタイ</span>
+                    {s.pvp.status !== 'idle' && <i className="pvp-live-dot" aria-hidden="true" />}
+                  </button>
+                  <button
+                    type="button"
                     className="career-nav-btn"
                     onClick={() => s.setShowCareerSheet(true)}
                     aria-label={`マイ選手・育成 Lv.${s.career.level}${s.career.sp > 0 ? ` 特訓ポイント${s.career.sp}` : ''}`}
@@ -177,7 +196,7 @@ export default function App() {
               {!bat && <BullpenLog />}
               {bat ? <BatDock /> : <PitchDock />}
               {bat && <IncomingChallengeCard />}
-              {bat && <DuelResultCard />}
+              {(bat || s.pvp.status !== 'idle') && <DuelResultCard />}
             </>
           ) : (
             <>
@@ -284,6 +303,7 @@ export default function App() {
       <ProfileSheetModal />
       <ChallengeSheetModal />
       <CareerSheetModal />
+      <LivePvpModal />
       <CareerToast />
     </div>
   );

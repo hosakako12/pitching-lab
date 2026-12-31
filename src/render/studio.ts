@@ -1,8 +1,15 @@
 import * as THREE from 'three';
-import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
-import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
-import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import {
+  BlendFunction,
+  BloomEffect,
+  EffectComposer,
+  EffectPass,
+  NoiseEffect,
+  RenderPass,
+  ToneMappingEffect,
+  ToneMappingMode,
+  VignetteEffect,
+} from 'postprocessing';
 
 /** Photographic studio: black void, one large softbox, a strip rim and a low bounce card. */
 export function createSoftboxEnvironment(renderer: THREE.WebGLRenderer): THREE.WebGLRenderTarget {
@@ -149,67 +156,68 @@ export interface StudioPost {
   dispose: () => void;
 }
 
-/** MSAA half-float render -> restrained bloom -> neutral tone map, vignette, fine grain. */
+/** MSAA half-float render -> dual-Kawase mipmap bloom -> Khronos PBR Neutral tone map, vignette, fine grain. */
 export function createStudioPost(
   renderer: THREE.WebGLRenderer,
   scene: THREE.Scene,
   camera: THREE.Camera,
   bloomStrength = 0.16,
 ): StudioPost {
-  const rt = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 });
-  const composer = new EffectComposer(renderer, rt);
-  const bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), bloomStrength, 0.5, 1.15);
-  const sizeBloom = bloom.setSize.bind(bloom);
-  bloom.setSize = (w: number, h: number) => sizeBloom(Math.max(1, w >> 1), Math.max(1, h >> 1));
-  const final = new ShaderPass(
-    new THREE.ShaderMaterial({
-      uniforms: { tDiffuse: { value: null }, uTime: { value: 0 }, uAspect: { value: 1 } },
-      vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0., 1.); }',
-      fragmentShader: /* glsl */ `
-        varying vec2 vUv; uniform sampler2D tDiffuse; uniform float uTime, uAspect;
-        float hash(vec2 p){ vec3 q = fract(vec3(p.xyx)*.1031); q += dot(q, q.yzx+33.33); return fract((q.x+q.y)*q.z); }
-        // Khronos PBR Neutral: keeps skin and thread hue honest instead of filmic orange
-        vec3 neutral(vec3 c){
-          float x = min(c.r, min(c.g, c.b));
-          float o = x < .08 ? x - 6.25*x*x : .04;
-          c -= o;
-          float p = max(c.r, max(c.g, c.b));
-          if (p < .76) return c;
-          float d = .24;
-          float np = 1. - d*d/(p + d - .76);
-          c *= np/p;
-          float g = 1. - 1./(.15*(p-np)+1.);
-          return mix(c, vec3(np), g);
-        }
-        void main(){
-          vec3 c = texture2D(tDiffuse, vUv).rgb;
-          vec2 d = (vUv - .5) * vec2(mix(1., uAspect, .5), 1.);
-          c *= 1. - .42*smoothstep(.30, .86, length(d));
-          c = neutral(c * 1.06);
-          c = mix(c*12.92, 1.055*pow(max(c, vec3(.0031308)), vec3(1./2.4)) - .055, step(.0031308, c));
-          c += (hash(gl_FragCoord.xy + fract(uTime)*917.) - .5) * .014;
-          gl_FragColor = vec4(c, 1.);
-        }`,
-    }),
+  const multisampling = renderer.capabilities?.isWebGL2 ? 4 : 0;
+  const composer = new EffectComposer(renderer, {
+    frameBufferType: THREE.HalfFloatType,
+    multisampling,
+  });
+
+  const renderPass = new RenderPass(scene, camera);
+  const bloomEffect = new BloomEffect({
+    mipmapBlur: true,
+    luminanceThreshold: 1.05,
+    luminanceSmoothing: 0.18,
+    intensity: Math.max(0.15, bloomStrength * 2.4),
+    radius: 0.62,
+  });
+  const toneMappingEffect = new ToneMappingEffect({
+    mode: ToneMappingMode.NEUTRAL,
+  });
+  const vignetteEffect = new VignetteEffect({
+    eskil: false,
+    offset: 0.24,
+    darkness: 0.44,
+  });
+  const noiseEffect = new NoiseEffect({
+    premultiply: true,
+    blendFunction: BlendFunction.SOFT_LIGHT,
+  });
+  noiseEffect.blendMode.opacity.value = 0.05;
+
+  const effectPass = new EffectPass(
+    camera,
+    bloomEffect,
+    toneMappingEffect,
+    vignetteEffect,
+    noiseEffect,
   );
-  composer.addPass(new RenderPass(scene, camera));
-  composer.addPass(bloom);
-  composer.addPass(final);
+
+  composer.addPass(renderPass);
+  composer.addPass(effectPass);
+
+  let lastTime = Number.NaN;
+
   return {
     resize: (w, h, dpr) => {
-      composer.setPixelRatio(dpr);
-      composer.setSize(Math.max(1, w), Math.max(1, h));
-      final.uniforms.uAspect.value = w / Math.max(1, h);
+      const width = Math.max(1, w);
+      const height = Math.max(1, h);
+      if (renderer.getPixelRatio() !== dpr) renderer.setPixelRatio(dpr);
+      composer.setSize(width, height, false);
     },
     render: (time) => {
-      final.uniforms.uTime.value = time;
-      composer.render();
+      const delta = Number.isNaN(lastTime) ? 1 / 60 : Math.max(0, Math.min(0.1, time - lastTime));
+      lastTime = time;
+      composer.render(delta);
     },
     dispose: () => {
-      bloom.dispose();
-      final.dispose();
       composer.dispose();
-      rt.dispose();
     },
   };
 }

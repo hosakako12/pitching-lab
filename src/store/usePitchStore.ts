@@ -21,11 +21,11 @@ import {
 } from '../sim/bullpen';
 import { screenFlight } from '../render/bullpenView';
 import {
-  addToStats, battingFlight, evaluateSwing, evaluateTake, isHit, NO_STATS, pickBattingCourse, pickRandomBattingPitch, SWING_LEAD_MS,
+  addToStats, battingFlight, evaluateSwing, evaluateTake, isHit, NO_STATS, OUTCOME_JA, pickBattingCourse, pickRandomBattingPitch, SWING_LEAD_MS,
   type BattingStats, type SwingResult, type SwingStyle,
 } from '../sim/batting';
 import {
-  careerBatterModifiers, careerPitcherModifiers, createCareerState, mergeCareerGrants, pitcherModifiersFrom,
+  careerBatterModifiers, careerPitcherModifiers, careerRankOf, createCareerState, mergeCareerGrants, PITCHER_PERK_IDS, pitcherModifiersFrom,
   recordBattingPlay, recordBullpenThrow, recordDuelFinished, resetCareerStats as resetCareerStatsPure,
   sanitizeCareerState, spendCareerPoint as spendCareerPointPure,
   type CareerGrant, type CareerState, type CareerStatKey, type PerkId,
@@ -39,6 +39,17 @@ import { fieldingPlayOf, playDurationS, playRevealS, PLAY_MAX_S } from '../sim/f
 import { sampleAtY, Y_DECISION } from '../sim/physics';
 import { SeededRng } from '../sim/rng';
 import { bounded, mergeInput, mergeProfile, TARGET_LIMITS } from '../sim/sanitize';
+import {
+  normalizeRoomCode,
+  P2pSession,
+  trysteroRoomFactory,
+  type PvpControlMsg,
+  type PvpHelloMsg,
+  type PvpOutcomeMsg,
+  type PvpPitchMsg,
+  type PvpRole,
+  type RoomFactory,
+} from '../net/p2pRoom';
 
 export type CameraView = 'pitcher' | 'release' | 'bullpen' | 'catcher' | 'side' | 'batter';
 /**
@@ -115,6 +126,62 @@ export interface BattingOutcome {
   result: SwingResult;
   /** A/B対決: which of the two it was */
   ab?: AbSide | null;
+}
+
+export type PvpStatus = 'idle' | 'waiting' | 'connected';
+
+export interface PvpState {
+  status: PvpStatus;
+  roomCode: string;
+  role: PvpRole;
+  format: DuelFormat;
+  peerName: string | null;
+  peerLevel: number | null;
+  peerRankJa: string | null;
+  peerPerks: PerkId[];
+  pitchSeq: number;
+  awaitingOutcomeSeq: number | null;
+  lastPeerBanner: string | null;
+  inviteRoomCode: string | null;
+}
+
+export const INITIAL_PVP: PvpState = {
+  status: 'idle',
+  roomCode: '',
+  role: 'pitch',
+  format: 'inning',
+  peerName: null,
+  peerLevel: null,
+  peerRankJa: null,
+  peerPerks: [],
+  pitchSeq: 0,
+  awaitingOutcomeSeq: null,
+  lastPeerBanner: null,
+  inviteRoomCode: null,
+};
+
+let p2pRoomFactory: RoomFactory = trysteroRoomFactory;
+let p2pSession = new P2pSession(p2pRoomFactory);
+let pvpActivePitchSeq: number | null = null;
+let pvpLastSentPitch: BullpenThrow | null = null;
+let pvpSavedAutoPitch: boolean | null = null;
+
+/** Injects a custom WebRTC/mock room factory (primarily for offline unit tests). */
+export function setP2pRoomFactory(factory: RoomFactory): void {
+  p2pSession.leave();
+  p2pRoomFactory = factory;
+  p2pSession = new P2pSession(p2pRoomFactory);
+  pvpActivePitchSeq = null;
+  pvpLastSentPitch = null;
+  pvpSavedAutoPitch = null;
+}
+
+/** Leaves any live P2P session and clears transient P2P refs (for cleanup/tests). */
+export function resetP2pSession(): void {
+  p2pSession.leave();
+  pvpActivePitchSeq = null;
+  pvpLastSentPitch = null;
+  pvpSavedAutoPitch = null;
 }
 
 /** Non-blocking HUD toast shown briefly after XP, level-up, perk unlock or daily mission completion. */
@@ -215,6 +282,8 @@ interface PitchStoreState {
   showProfileSheet: boolean;
   showChallengeSheet: boolean;
   showCareerSheet: boolean;
+  showPvpModal: boolean;
+  pvp: PvpState;
   career: CareerState;
   careerToast: CareerToast | null;
   lastDuelGrant: CareerGrant | null;
@@ -335,6 +404,14 @@ interface PitchStoreState {
   setShowProfileSheet: (show: boolean) => void;
   setShowChallengeSheet: (show: boolean) => void;
   setShowCareerSheet: (show: boolean) => void;
+  setShowPvpModal: (show: boolean) => void;
+  receivePvpInvite: (roomCode: string) => void;
+  openPvpRoom: (roomCode: string, role: PvpRole, format?: DuelFormat) => void;
+  leavePvpRoom: () => void;
+  swapPvpRoles: (fromRemote?: boolean) => void;
+  rematchPvp: (fromRemote?: boolean) => void;
+  setPvpFormat: (format: DuelFormat, fromRemote?: boolean) => void;
+  startIncomingPvpPitch: (msg: PvpPitchMsg) => void;
   spendCareerPoint: (stat: CareerStatKey) => void;
   resetCareerStats: () => void;
   resetCareerAll: () => void;
@@ -475,8 +552,8 @@ function saveCareer(career: CareerState) {
 }
 
 /** Whether a pitch started now goes where the batter is not told. */
-const hidesCourse = (s: Pick<PitchStoreState, 'battingPitchMode' | 'battingCourseRandom'>): boolean =>
-  s.battingPitchMode === 'random' || s.battingPitchMode === 'challenge' || s.battingCourseRandom;
+const hidesCourse = (s: Pick<PitchStoreState, 'battingPitchMode' | 'battingCourseRandom'> & { pvp?: Pick<PvpState, 'status'> }): boolean =>
+  s.pvp?.status === 'connected' || s.pvp?.status === 'waiting' || s.battingPitchMode === 'random' || s.battingPitchMode === 'challenge' || s.battingCourseRandom;
 
 /** Launch rule of the view on screen. At bat, the pitcher always hits his spot. */
 const launchMode = (s: Pick<PitchStoreState, 'cameraView' | 'compareMode' | 'bullpenAimMode' | 'bullpenRole'>): CompareMode =>
@@ -527,6 +604,8 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
   showProfileSheet: false,
   showChallengeSheet: false,
   showCareerSheet: false,
+  showPvpModal: false,
+  pvp: INITIAL_PVP,
   career: loadCareer(),
   careerToast: null,
   lastDuelGrant: null,
@@ -818,6 +897,300 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
   setShowProfileSheet: (showProfileSheet) => pausing(() => set({ showProfileSheet })),
   setShowChallengeSheet: (showChallengeSheet) => pausing(() => set({ showChallengeSheet })),
   setShowCareerSheet: (showCareerSheet) => pausing(() => set({ showCareerSheet })),
+  setShowPvpModal: (showPvpModal) => pausing(() => set({ showPvpModal })),
+  receivePvpInvite: (rawCode) => {
+    const code = normalizeRoomCode(rawCode);
+    if (!code) return;
+    pausing(() =>
+      set((s) => ({
+        showPvpModal: true,
+        pvp: { ...s.pvp, inviteRoomCode: code },
+      })),
+    );
+  },
+  openPvpRoom: (rawCode, role, format) => {
+    const code = normalizeRoomCode(rawCode);
+    if (!code) return;
+    const s = get();
+    const fmt: DuelFormat = format ?? s.pvp.format ?? 'inning';
+    const inBullpen = s.cameraView === 'bullpen';
+    const [targetX, targetZ] = inBullpen ? [s.targetX, s.targetZ] : s.parkedTarget;
+    const parkedTarget: [number, number] = inBullpen ? s.parkedTarget : [s.targetX, s.targetZ];
+
+    p2pSession.leave();
+    cancelBullpenTimer();
+    cancelAutoPitch();
+    pvpActivePitchSeq = null;
+    pvpLastSentPitch = null;
+    if (pvpSavedAutoPitch === null) pvpSavedAutoPitch = s.battingAutoPitch;
+
+    const next = {
+      cameraView: 'bullpen' as const,
+      bullpenRole: role,
+      targetX,
+      targetZ,
+      parkedTarget,
+      isDragging: false,
+      moveReadout: false,
+      bullpenPhase: 'aim' as const,
+      bullpenLock: null,
+      battingCursor: TARGET_HOME,
+      ...NO_PITCH,
+      battingAutoPitch: false,
+      battingAutoAt: 0,
+      battingMatchMode: fmt,
+      duelState: createDuelState(fmt),
+      duelPrevPitch: null,
+      lastDuelGrant: null,
+      incomingChallenge: null,
+      menuOpen: false,
+      pvp: {
+        status: 'waiting' as const,
+        roomCode: code,
+        role,
+        format: fmt,
+        peerName: null,
+        peerLevel: null,
+        peerRankJa: null,
+        peerPerks: [],
+        pitchSeq: 0,
+        awaitingOutcomeSeq: null,
+        lastPeerBanner: null,
+        inviteRoomCode: null,
+      },
+    };
+    const nextRes = recompute({ ...s, ...next });
+    set({ ...next, currentResult: nextRes, ...(s.releasePlaying ? {} : retime(s, nextRes)) });
+
+    p2pSession.join(code, {
+      onPeerJoin: () => {
+        const cur = get();
+        if (cur.pvp.status === 'idle') return;
+        set({
+          pvp: {
+            ...cur.pvp,
+            status: 'connected',
+            lastPeerBanner: cur.pvp.peerName ? `${cur.pvp.peerName} と接続しました` : '対戦相手が参加しました！',
+          },
+        });
+        sendLocalHello();
+      },
+      onPeerLeave: () => {
+        const cur = get();
+        if (cur.pvp.status === 'idle') return;
+        if (p2pSession.peerCount === 0) {
+          pvpActivePitchSeq = null;
+          set({
+            pvp: {
+              ...cur.pvp,
+              status: 'waiting',
+              peerName: null,
+              peerLevel: null,
+              peerRankJa: null,
+              peerPerks: [],
+              awaitingOutcomeSeq: null,
+              lastPeerBanner: '相手がルームから退出しました',
+            },
+          });
+        }
+      },
+      onHello: (msg: PvpHelloMsg) => {
+        const cur = get();
+        if (cur.pvp.status === 'idle') return;
+        set({
+          pvp: {
+            ...cur.pvp,
+            status: 'connected',
+            peerName: msg.name,
+            peerLevel: msg.level,
+            peerRankJa: msg.rankJa,
+            peerPerks: msg.perks,
+          },
+        });
+      },
+      onPitch: (msg: PvpPitchMsg) => {
+        get().startIncomingPvpPitch(msg);
+      },
+      onOutcome: (msg: PvpOutcomeMsg) => {
+        handleIncomingPvpOutcome(msg);
+      },
+      onControl: (msg: PvpControlMsg) => {
+        const cur = get();
+        if (cur.pvp.status === 'idle') return;
+        if (msg.type === 'swap') cur.swapPvpRoles(true);
+        else if (msg.type === 'rematch') cur.rematchPvp(true);
+        else if (msg.type === 'format' && msg.format) cur.setPvpFormat(msg.format, true);
+      },
+    });
+  },
+  leavePvpRoom: () => {
+    const s = get();
+    p2pSession.leave();
+    cancelBullpenTimer();
+    cancelAutoPitch();
+    pvpActivePitchSeq = null;
+    pvpLastSentPitch = null;
+    const restoredAuto = pvpSavedAutoPitch ?? true;
+    pvpSavedAutoPitch = null;
+    set({
+      pvp: INITIAL_PVP,
+      battingAutoPitch: restoredAuto,
+      battingAutoAt: 0,
+      battingMatchMode: 'free',
+      duelState: null,
+      duelPrevPitch: null,
+      lastDuelGrant: null,
+      bullpenPhase: 'aim',
+      bullpenLock: null,
+      battingCursor: TARGET_HOME,
+      ...NO_PITCH,
+    });
+    if (s.cameraView === 'bullpen' && s.bullpenRole === 'bat') {
+      syncAutoPitch(BATTING_FIRST_MS);
+    }
+  },
+  swapPvpRoles: (fromRemote = false) => {
+    const s = get();
+    if (s.pvp.status === 'idle') return;
+    const nextRole: PvpRole = s.pvp.role === 'pitch' ? 'bat' : 'pitch';
+    if (!fromRemote) {
+      p2pSession.sendControl({ type: 'swap' });
+    }
+    cancelBullpenTimer();
+    cancelAutoPitch();
+    pvpActivePitchSeq = null;
+    pvpLastSentPitch = null;
+    const next = {
+      cameraView: 'bullpen' as const,
+      bullpenRole: nextRole,
+      bullpenPhase: 'aim' as const,
+      bullpenLock: null,
+      isDragging: false,
+      moveReadout: false,
+      battingCursor: TARGET_HOME,
+      ...NO_PITCH,
+      battingMatchMode: s.pvp.format,
+      duelState: createDuelState(s.pvp.format),
+      duelPrevPitch: null,
+      lastDuelGrant: null,
+      pvp: {
+        ...s.pvp,
+        role: nextRole,
+        awaitingOutcomeSeq: null,
+        lastPeerBanner: nextRole === 'pitch' ? '攻守交代：あなたが投手！' : '攻守交代：あなたが打者！',
+      },
+    };
+    const nextRes = recompute({ ...s, ...next });
+    set({ ...next, currentResult: nextRes, ...(s.releasePlaying ? {} : retime(s, nextRes)) });
+    if (get().pvp.status === 'connected') sendLocalHello();
+  },
+  rematchPvp: (fromRemote = false) => {
+    const s = get();
+    if (s.pvp.status === 'idle') return;
+    if (!fromRemote) {
+      p2pSession.sendControl({ type: 'rematch' });
+    }
+    cancelBullpenTimer();
+    cancelAutoPitch();
+    pvpActivePitchSeq = null;
+    pvpLastSentPitch = null;
+    set({
+      bullpenPhase: 'aim',
+      bullpenLock: null,
+      battingCursor: TARGET_HOME,
+      ...NO_PITCH,
+      battingMatchMode: s.pvp.format,
+      duelState: createDuelState(s.pvp.format),
+      duelPrevPitch: null,
+      lastDuelGrant: null,
+      pvp: {
+        ...s.pvp,
+        awaitingOutcomeSeq: null,
+        lastPeerBanner: '再戦スタート！',
+      },
+    });
+  },
+  setPvpFormat: (format, fromRemote = false) => {
+    const s = get();
+    if (s.pvp.format === format && s.pvp.status === 'idle') return;
+    if (s.pvp.status === 'idle') {
+      set({ pvp: { ...s.pvp, format } });
+      return;
+    }
+    if (!fromRemote) {
+      p2pSession.sendControl({ type: 'format', format });
+    }
+    cancelBullpenTimer();
+    cancelAutoPitch();
+    pvpActivePitchSeq = null;
+    pvpLastSentPitch = null;
+    set({
+      bullpenPhase: 'aim',
+      bullpenLock: null,
+      battingCursor: TARGET_HOME,
+      ...NO_PITCH,
+      battingMatchMode: format,
+      duelState: createDuelState(format),
+      duelPrevPitch: null,
+      lastDuelGrant: null,
+      pvp: {
+        ...s.pvp,
+        format,
+        awaitingOutcomeSeq: null,
+        lastPeerBanner: format === 'atbat' ? 'ルール変更：1打席勝負' : 'ルール変更：1イニング勝負',
+      },
+    });
+  },
+  startIncomingPvpPitch: (msg) => {
+    const s = get();
+    if (s.pvp.status !== 'connected' || s.pvp.role !== 'bat') return;
+    if (s.cameraView !== 'bullpen' || s.bullpenRole !== 'bat') return;
+    if (s.duelState?.over) return;
+    if (s.bullpenPhase === 'delivery' || s.bullpenPhase === 'flight' || s.bullpenPhase === 'play') return;
+
+    const twoStrikes = (s.duelState?.strikes ?? 0) === 2;
+    const mods =
+      msg.creatorPerks.length > 0
+        ? pitcherModifiersFrom(msg.creatorPerks, { velocity: 0, spin: 0, command: 0 }, { recipeId: msg.baseRecipeId, twoStrikes })
+        : null;
+    const profile =
+      mods && (mods.vmaxBonusKmh !== 0 || mods.rpmBonus !== 0)
+        ? { vmax: msg.profile.vmax + mods.vmaxBonusKmh, rpm0: msg.profile.rpm0 + mods.rpmBonus }
+        : msg.profile;
+
+    const lock: BullpenLock = {
+      input: msg.input,
+      profile,
+      aimMode: msg.aimMode,
+      targetX: msg.targetX,
+      targetZ: msg.targetZ,
+      disableSsw: false,
+      scatter: msg.scatter,
+      scatterScale: mods?.scatterScale ?? 1,
+      seed: msg.seed,
+      baseRecipeId: msg.baseRecipeId,
+    };
+
+    cancelBullpenTimer();
+    cancelAutoPitch();
+    pvpActivePitchSeq = msg.seq;
+    const now = bullpenClock();
+    set({
+      battingAutoAt: 0,
+      bullpenPhase: 'delivery',
+      bullpenWindupAt: now,
+      bullpenLock: lock,
+      battingSecret: true,
+      ...NO_PITCH,
+      pvp: {
+        ...s.pvp,
+        pitchSeq: Math.max(s.pvp.pitchSeq, msg.seq),
+        lastPeerBanner: null,
+      },
+      ...(s.bullpenPhase === 'result' ? { battingCursor: TARGET_HOME } : {}),
+    });
+    schedule(WINDUP_MS, () => get().battingLaunch());
+  },
   spendCareerPoint: (stat) => {
     const s = get();
     const next = spendCareerPointPure(s.career, stat);
@@ -908,6 +1281,9 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
     const s = get();
     if (s.cameraView !== 'bullpen' || s.bullpenRole !== 'pitch') return;
     if (s.bullpenPhase === 'delivery' || s.bullpenPhase === 'flight') return;
+    if (s.pvp.status !== 'idle' && s.pvp.role === 'pitch') {
+      if (s.duelState?.over || s.pvp.awaitingOutcomeSeq !== null) return;
+    }
     set({ bullpenPhase: 'delivery', bullpenWindupAt: bullpenClock(), bullpenLock: lockOf(s) });
     schedule(WINDUP_MS, () => get().bullpenLaunch());
   },
@@ -916,7 +1292,9 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
     const s = get();
     const lock = s.bullpenLock;
     if (s.bullpenPhase !== 'delivery' || !lock || s.bullpenRole !== 'pitch') return;
-    const mods = careerPitcherModifiers(s.career, { recipeId: lock.baseRecipeId, twoStrikes: false });
+    const isPvpPitch = s.pvp.status === 'connected' && s.pvp.role === 'pitch';
+    const twoStrikes = isPvpPitch && (s.duelState?.strikes ?? 0) === 2;
+    const mods = careerPitcherModifiers(s.career, { recipeId: lock.baseRecipeId, twoStrikes });
     const profile =
       mods.vmaxBonusKmh === 0 && mods.rpmBonus === 0
         ? lock.profile
@@ -928,6 +1306,10 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
     });
     saveCareer(prog.state);
     const launchAt = s.bullpenWindupAt + WINDUP_MS;
+    const nextSeq = isPvpPitch ? s.pvp.pitchSeq + 1 : s.pvp.pitchSeq;
+    if (isPvpPitch) {
+      pvpLastSentPitch = thrown;
+    }
     set({
       bullpenThrows: addThrow(s.bullpenThrows, thrown),
       history: [thrown.result, ...s.history].slice(0, 24),
@@ -935,7 +1317,32 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
       bullpenLaunchAt: launchAt,
       bullpenLock: null,
       career: prog.state,
+      ...(isPvpPitch
+        ? {
+            pvp: {
+              ...s.pvp,
+              pitchSeq: nextSeq,
+              awaitingOutcomeSeq: nextSeq,
+              lastPeerBanner: null,
+            },
+          }
+        : {}),
     });
+    if (isPvpPitch) {
+      const unlockedPitcherPerks = s.career.perks.filter((id) => PITCHER_PERK_IDS.includes(id));
+      p2pSession.sendPitch({
+        seq: nextSeq,
+        input: lock.input,
+        profile: lock.profile,
+        aimMode: lock.aimMode,
+        targetX: lock.targetX,
+        targetZ: lock.targetZ,
+        scatter: lock.scatter,
+        seed: lock.seed,
+        baseRecipeId: lock.baseRecipeId,
+        creatorPerks: unlockedPitcherPerks,
+      });
+    }
     pushCareerToast(prog.grant);
     const caughtAt = launchAt + screenFlight(thrown.result.flightTimeMs) * 1000;
     schedule(caughtAt - bullpenClock(), () => {
@@ -1031,6 +1438,7 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
   startBattingPitch: (seed = Math.floor(Math.random() * 2 ** 32)) => {
     const s = get();
     if (s.cameraView !== 'bullpen' || s.bullpenRole !== 'bat') return;
+    if (s.pvp.status !== 'idle' && s.pvp.role === 'bat') return;
     if (s.duelState?.over || s.incomingChallenge !== null) return;
     if (s.bullpenPhase === 'delivery' || s.bullpenPhase === 'flight' || s.bullpenPhase === 'play') return;
     const now = bullpenClock();
@@ -1380,7 +1788,112 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
 
 /** Something is over the view, or the page is out of sight: the pitcher must not throw by himself meanwhile. */
 const autoPaused = (s: PitchStoreState): boolean =>
-  s.menuOpen || s.showMovementMap || s.showProfileSheet || s.showChallengeSheet || s.showCareerSheet || s.incomingChallenge !== null || s.pageHidden;
+  s.menuOpen || s.showMovementMap || s.showProfileSheet || s.showChallengeSheet || s.showCareerSheet || s.showPvpModal || s.incomingChallenge !== null || s.pageHidden;
+
+function sendLocalHello(): void {
+  const s = usePitchStore.getState();
+  if (s.pvp.status === 'idle') return;
+  p2pSession.sendHello({
+    name: s.myArsenal.name.trim() || 'プレイヤー',
+    level: s.career.level,
+    rankJa: careerRankOf(s.career.level).nameJa,
+    perks: s.career.perks,
+    role: s.pvp.role,
+  });
+}
+
+function formatPeerOutcomeBanner(msg: PvpOutcomeMsg): string {
+  if (msg.outcome === 'hr') {
+    const base = msg.lastEventJa ?? 'ホームラン!!';
+    return msg.carryM !== null ? `相手: ${base} ${Math.round(msg.carryM)}m` : `相手: ${base}`;
+  }
+  if (msg.lastEventJa) {
+    return msg.carryM !== null && (msg.outcome === 'single' || msg.outcome === 'double')
+      ? `相手: ${msg.lastEventJa} (${Math.round(msg.carryM)}m)`
+      : `相手: ${msg.lastEventJa}`;
+  }
+  switch (msg.outcome) {
+    case 'whiff':
+      return '相手: 空振り！';
+    case 'called_strike':
+      return '相手: 見逃しストライク';
+    case 'ball':
+      return '相手: ボール見逃し';
+    case 'foul':
+      return '相手: ファウル';
+    default:
+      return msg.carryM !== null
+        ? `相手: ${OUTCOME_JA[msg.outcome]} (${Math.round(msg.carryM)}m)`
+        : `相手: ${OUTCOME_JA[msg.outcome]}`;
+  }
+}
+
+function handleIncomingPvpOutcome(msg: PvpOutcomeMsg): void {
+  const s = usePitchStore.getState();
+  if (s.pvp.status !== 'connected' || s.pvp.role !== 'pitch') return;
+  if (s.pvp.awaitingOutcomeSeq === null || msg.seq !== s.pvp.awaitingOutcomeSeq) return;
+
+  const sent = pvpLastSentPitch;
+  pvpLastSentPitch = null;
+
+  let nextDuel: DuelState | null = s.duelState;
+  let duelGrantPatch: Partial<PitchStoreState> = {};
+  let nextCareer = s.career;
+
+  if (s.duelState && !s.duelState.over) {
+    const sswCm = sent ? Math.hypot(sent.result.hbSswCm, sent.result.ivbSswCm) : 0;
+    let tunnelDecisionCm: number | null = null;
+    if (sent && s.duelPrevPitch) {
+      const a = sampleAtY(sent.result.trajectory, Y_DECISION).p;
+      const b = sampleAtY(s.duelPrevPitch.trajectory, Y_DECISION).p;
+      tunnelDecisionCm = Math.hypot(a[0] - b[0], a[2] - b[2]) * 100;
+    }
+    const advanced = advanceDuel(s.duelState, msg.outcome, {
+      pitchLabelJa: sent?.result.pitchLabelJa ?? msg.pitchLabelJa,
+      recipeId: sent?.baseRecipeId ?? null,
+      kmh: sent?.result.release.kmh ?? msg.kmh,
+      rpm: sent?.result.release.rpm ?? 0,
+      hbCm: sent?.result.hbCm ?? 0,
+      ivbCm: sent?.result.ivbCm ?? 0,
+      sswCm,
+      tunnelDecisionCm,
+      swung: msg.outcome !== 'ball' && msg.outcome !== 'called_strike',
+      timingDeltaMs: null,
+      missCm: null,
+      outcome: msg.outcome,
+    });
+    // Sync authoritative count/bases/runs/over from batter peer so both scorebugs stay locked in step.
+    nextDuel = {
+      ...advanced,
+      balls: msg.balls,
+      strikes: msg.strikes,
+      outs: msg.outs,
+      bases: [msg.bases[0], msg.bases[1], msg.bases[2]],
+      runs: msg.runs,
+      over: msg.over,
+      lastEventJa: msg.lastEventJa ?? advanced.lastEventJa,
+    };
+
+    if (nextDuel.over) {
+      const afterDuel = recordDuelFinished(s.career, nextDuel);
+      nextCareer = afterDuel.state;
+      saveCareer(nextCareer);
+      duelGrantPatch = { lastDuelGrant: afterDuel.grant, career: nextCareer };
+      pushCareerToast(afterDuel.grant);
+    }
+  }
+
+  usePitchStore.setState({
+    duelState: nextDuel,
+    ...(sent ? { duelPrevPitch: sent.result } : {}),
+    ...duelGrantPatch,
+    pvp: {
+      ...s.pvp,
+      awaitingOutcomeSeq: null,
+      lastPeerBanner: formatPeerOutcomeBanner(msg),
+    },
+  });
+}
 
 function pushCareerToast(grant: CareerGrant) {
   if (grant.xpGained <= 0 && !grant.leveledUp && grant.newPerks.length === 0 && grant.completedMissions.length === 0) return;
@@ -1407,7 +1920,7 @@ function pushCareerToast(grant: CareerGrant) {
 /** Whether the pitcher may throw by himself now. */
 const autoReady = (s: PitchStoreState): boolean =>
   s.cameraView === 'bullpen' && s.bullpenRole === 'bat' && s.battingAutoPitch && s.bullpenPhase === 'aim'
-  && !s.duelState?.over && !autoPaused(s);
+  && s.pvp.status === 'idle' && !s.duelState?.over && !autoPaused(s);
 
 /** Stops the pitch the pitcher was about to throw by himself. */
 function cancelAutoPitch() {
@@ -1537,6 +2050,29 @@ function tellBatting() {
     ...duelPatch,
     ...duelGrantPatch,
   });
+  if (s.pvp.status === 'connected' && s.pvp.role === 'bat' && pvpActivePitchSeq !== null) {
+    const seq = pvpActivePitchSeq;
+    pvpActivePitchSeq = null;
+    const duel = nextDuel;
+    p2pSession.sendOutcome({
+      seq,
+      outcome: result.outcome,
+      timing: result.timing,
+      sweet: result.contact?.sweet ?? false,
+      exitKmh: result.contact ? Math.round(result.contact.exitKmh) : null,
+      launchDeg: result.contact ? Math.round(result.contact.launchDeg) : null,
+      carryM: result.contact ? Math.round(result.contact.ball.carryM) : null,
+      pitchLabelJa: pitch.result.pitchLabelJa,
+      kmh: Math.round(pitch.result.release.kmh),
+      balls: duel?.balls ?? 0,
+      strikes: duel?.strikes ?? 0,
+      outs: duel?.outs ?? 0,
+      bases: duel ? [duel.bases[0], duel.bases[1], duel.bases[2]] : [false, false, false],
+      runs: duel?.runs ?? 0,
+      over: duel?.over ?? false,
+      lastEventJa: duel?.lastEventJa ?? null,
+    });
+  }
   pushCareerToast(totalGrant);
   if (nextDuel?.over) cancelAutoPitch();
   // whatever of the play is still to be seen after it was told is seen out too
@@ -1575,7 +2111,7 @@ export const selectAtBatLive = (s: Pick<PitchStoreState, 'cameraView' | 'bullpen
  * to コース固定 meanwhile must not show where it is going.
  */
 export const selectCourseSecret = (
-  s: Pick<PitchStoreState, 'bullpenPhase' | 'battingSecret' | 'battingPitchMode' | 'battingCourseRandom'>,
+  s: Pick<PitchStoreState, 'bullpenPhase' | 'battingSecret' | 'battingPitchMode' | 'battingCourseRandom'> & { pvp?: Pick<PvpState, 'status'> },
 ): boolean => (s.bullpenPhase === 'delivery' || s.bullpenPhase === 'flight' || s.bullpenPhase === 'play' ? s.battingSecret : hidesCourse(s));
 
 type Derived = Pick<
