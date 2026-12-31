@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Home, Menu, ScatterChart, SlidersHorizontal, Swords, X } from 'lucide-react';
+import { Award, Home, Menu, ScatterChart, SlidersHorizontal, Swords, X } from 'lucide-react';
 import { uiTick } from '../audio/uiTick';
 import { SWING_STYLES } from '../sim/batting';
 import { findRecipe } from '../sim/bullpen';
@@ -49,6 +49,7 @@ export const MenuButton: React.FC = () => {
   const steering = usePitchStore(selectAtBatLive);
   const open = usePitchStore((s) => s.menuOpen);
   const setOpen = usePitchStore((s) => s.setMenuOpen);
+  const hasSp = usePitchStore((s) => s.career.sp > 0);
   return (
     <button
       type="button" className="menu-btn" aria-label="メニュー" aria-haspopup="dialog" aria-expanded={open}
@@ -59,6 +60,7 @@ export const MenuButton: React.FC = () => {
     >
       <Menu size={18} strokeWidth={1.8} aria-hidden="true" />
       <span>メニュー</span>
+      {hasSp && <i className="sp-dot menu-sp-dot" aria-hidden="true" />}
     </button>
   );
 };
@@ -206,6 +208,8 @@ const Drawer: React.FC = () => {
   };
   const random = usePitchStore((s) => s.battingPitchMode === 'random');
   const challengeMode = usePitchStore((s) => s.battingPitchMode === 'challenge');
+  const careerLevel = usePitchStore((s) => s.career.level);
+  const careerSp = usePitchStore((s) => s.career.sp);
   const box = useRef<HTMLDivElement>(null);
   // read while rendering: once the page is inert the opener has already lost its focus
   const [opener] = useState(() => (typeof document === 'undefined' ? null : document.activeElement));
@@ -216,10 +220,11 @@ const Drawer: React.FC = () => {
     };
   }, [opener]);
   // a sheet opened from here takes the menu's place, so the pitcher never gets a moment to throw in between
-  const openSheet = (which: 'map' | 'profile' | 'challenge') => {
+  const openSheet = (which: 'map' | 'profile' | 'challenge' | 'career') => {
     const st = usePitchStore.getState();
     if (which === 'map') st.setShowMovementMap(true);
     else if (which === 'profile') st.setShowProfileSheet(true);
+    else if (which === 'career') st.setShowCareerSheet(true);
     else st.setShowChallengeSheet(true);
     st.setMenuOpen(false);
   };
@@ -273,6 +278,14 @@ const Drawer: React.FC = () => {
         <section className="menu-group" aria-label="その他">
           <h3>その他</h3>
           <div className="menu-links">
+            <button type="button" className="menu-link" onClick={() => openSheet('career')}>
+              <Award size={17} strokeWidth={1.6} aria-hidden="true" />
+              <span>マイ選手・育成</span>
+              <span className="menu-badge">
+                Lv.{careerLevel}
+                {careerSp > 0 && <i className="sp-dot" aria-label={`未振り分け特訓ポイント${careerSp}`} />}
+              </span>
+            </button>
             <button type="button" className="menu-link" onClick={() => openSheet('challenge')}>
               <Swords size={17} strokeWidth={1.6} aria-hidden="true" />マイ投手・挑戦状
             </button>

@@ -1,4 +1,5 @@
 import { TARGET_BOUNDS } from './bullpen';
+import { CAREER_MAX_LEVEL, PITCHER_PERK_IDS, type PerkId } from './career';
 import type { DuelFormat, DuelState } from './duel';
 import { BALL_RADIUS_M, STRIKE_ZONE } from './physics';
 import {
@@ -29,6 +30,10 @@ export interface ChallengeArsenal {
   profile: PitcherBaseProfile;
   format: DuelFormat;
   pitches: ArsenalPitch[];
+  /** Optional creator career level (1..50) stamped onto shared challenges */
+  creatorLevel?: number;
+  /** Optional unlocked pitcher perks stamped onto shared challenges */
+  creatorPerks?: PerkId[];
 }
 
 export const ARSENAL_MIN = 2;
@@ -153,7 +158,32 @@ export function sanitizeChallenge(raw: unknown): ChallengeArsenal | null {
     rpm0: typeof rawProfile.rpm0 === 'number' ? Math.round(rawProfile.rpm0) : undefined,
   });
 
-  return { v: 1, name, lefty, profile, format, pitches };
+  const creatorLevel =
+    typeof obj.creatorLevel === 'number' && Number.isFinite(obj.creatorLevel)
+      ? Math.round(clamp(obj.creatorLevel, 1, CAREER_MAX_LEVEL))
+      : undefined;
+
+  let creatorPerks: PerkId[] | undefined;
+  if (Array.isArray(obj.creatorPerks)) {
+    const cleanPerks: PerkId[] = [];
+    for (const id of obj.creatorPerks) {
+      if (typeof id === 'string' && PITCHER_PERK_IDS.includes(id as PerkId) && !cleanPerks.includes(id as PerkId)) {
+        cleanPerks.push(id as PerkId);
+      }
+    }
+    if (cleanPerks.length > 0) creatorPerks = cleanPerks;
+  }
+
+  return {
+    v: 1,
+    name,
+    lefty,
+    profile,
+    format,
+    pitches,
+    ...(creatorLevel !== undefined ? { creatorLevel } : {}),
+    ...(creatorPerks !== undefined ? { creatorPerks } : {}),
+  };
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -208,7 +238,7 @@ export function encodeChallenge(c: ChallengeArsenal): string {
     return row;
   });
 
-  const payload = [
+  const payload: unknown[] = [
     1,
     safe.name === DEFAULT_CHALLENGE_NAME ? '' : safe.name,
     safe.lefty ? 1 : 0,
@@ -217,6 +247,15 @@ export function encodeChallenge(c: ChallengeArsenal): string {
     safe.format === 'atbat' ? 1 : 0,
     packedPitches,
   ];
+  let perkMask = 0;
+  if (safe.creatorPerks) {
+    for (let i = 0; i < PITCHER_PERK_IDS.length; i++) {
+      if (safe.creatorPerks.includes(PITCHER_PERK_IDS[i])) perkMask |= 1 << i;
+    }
+  }
+  if ((safe.creatorLevel !== undefined && safe.creatorLevel > 1) || perkMask !== 0) {
+    payload.push([safe.creatorLevel ?? 1, perkMask]);
+  }
   const bytes = new TextEncoder().encode(JSON.stringify(payload));
   return bytesToBase64Url(bytes);
 }
@@ -224,7 +263,7 @@ export function encodeChallenge(c: ChallengeArsenal): string {
 function unpackPayload(parsed: unknown): unknown {
   if (!Array.isArray(parsed)) return parsed;
   if (parsed.length < 7 || parsed[0] !== 1 || !Array.isArray(parsed[6])) return null;
-  const [, rawName, rawLefty, rawVmax, rawRpm0, rawFmt, rawPitches] = parsed;
+  const [, rawName, rawLefty, rawVmax, rawRpm0, rawFmt, rawPitches, rawMeta] = parsed;
   const pitches = rawPitches.map((row: unknown) => {
     if (!Array.isArray(row) || row.length < 9) return null;
     const [rIdx, label, alpha, psi, tau, sIdx, gIdx, effort, grip, seamMm, press] = row;
@@ -249,6 +288,20 @@ function unpackPayload(parsed: unknown): unknown {
       },
     };
   });
+  let creatorLevel: number | undefined;
+  let creatorPerks: PerkId[] | undefined;
+  if (Array.isArray(rawMeta) && rawMeta.length >= 2) {
+    const [lv, mask] = rawMeta;
+    if (typeof lv === 'number' && Number.isFinite(lv)) creatorLevel = lv;
+    if (typeof mask === 'number' && Number.isFinite(mask)) {
+      const m = Math.floor(mask);
+      const list: PerkId[] = [];
+      for (let i = 0; i < PITCHER_PERK_IDS.length; i++) {
+        if ((m & (1 << i)) !== 0) list.push(PITCHER_PERK_IDS[i]);
+      }
+      if (list.length > 0) creatorPerks = list;
+    }
+  }
   return {
     v: 1,
     name: typeof rawName === 'string' && rawName ? rawName : DEFAULT_CHALLENGE_NAME,
@@ -256,6 +309,8 @@ function unpackPayload(parsed: unknown): unknown {
     profile: { vmax: rawVmax, rpm0: rawRpm0 },
     format: rawFmt === 1 ? 'atbat' : 'inning',
     pitches,
+    ...(creatorLevel !== undefined ? { creatorLevel } : {}),
+    ...(creatorPerks !== undefined ? { creatorPerks } : {}),
   };
 }
 

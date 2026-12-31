@@ -5,6 +5,7 @@ import { TARGET_HOME } from '../sim/bullpen';
 import {
   ARSENAL_MAX, ARSENAL_MIN, buildChallengeUrl, CHALLENGE_NAME_MAX, type ChallengeArsenal,
 } from '../sim/challenge';
+import { careerRankOf, PERKS, PITCHER_PERK_IDS } from '../sim/career';
 import { DUEL_FORMAT_JA, type DuelFormat } from '../sim/duel';
 import { simulateBreakingPitch } from '../sim/pitchModel';
 import { usePitchStore } from '../store/usePitchStore';
@@ -22,6 +23,7 @@ export const ChallengeSheetModal: React.FC = () => {
   const myArsenal = usePitchStore((s) => s.myArsenal);
   const profile = usePitchStore((s) => s.profile);
   const lefty = usePitchStore((s) => s.input.lefty);
+  const career = usePitchStore((s) => s.career);
   const currentResult = usePitchStore((s) => s.currentResult);
   const addCurrentPitchToArsenal = usePitchStore((s) => s.addCurrentPitchToArsenal);
   const removeArsenalPitch = usePitchStore((s) => s.removeArsenalPitch);
@@ -32,10 +34,22 @@ export const ChallengeSheetModal: React.FC = () => {
   const [copied, setCopied] = useState(false);
   const [fallbackUrl, setFallbackUrl] = useState<string | null>(null);
 
-  // Sync live handedness & pitcher level so shared challenge matches the lab pitcher.
+  const unlockedPitcherPerks = useMemo(
+    () => career.perks.filter((id) => PITCHER_PERK_IDS.includes(id)),
+    [career.perks],
+  );
+  const rank = careerRankOf(career.level);
+
+  // Sync live handedness, pitcher level, career rank & pitcher perks so shared challenge matches the player.
   const liveArsenal: ChallengeArsenal = useMemo(
-    () => ({ ...myArsenal, lefty, profile }),
-    [myArsenal, lefty, profile],
+    () => ({
+      ...myArsenal,
+      lefty,
+      profile,
+      creatorLevel: career.level,
+      ...(unlockedPitcherPerks.length > 0 ? { creatorPerks: unlockedPitcherPerks } : {}),
+    }),
+    [myArsenal, lefty, profile, career.level, unlockedPitcherPerks],
   );
 
   const pitchStats = useMemo(
@@ -91,6 +105,18 @@ export const ChallengeSheetModal: React.FC = () => {
         <span>{lefty ? '左投' : '右投'}</span>
         <span>最速 {Math.round(profile.vmax)} km/h</span>
         <span>基準 {Math.round(profile.rpm0)} rpm</span>
+      </div>
+
+      <div className="challenge-stamp-pill" aria-label="挑戦状に刻印されるランクと特能">
+        <span className="stamp-label">刻印</span>
+        <span className="stamp-rank" style={{ color: rank.color }}>
+          {rank.nameJa} Lv.{career.level}
+        </span>
+        {unlockedPitcherPerks.map((id) => (
+          <span key={id} className={`perk-pill mini ${PERKS[id].tier} on`}>
+            {PERKS[id].nameJa}
+          </span>
+        ))}
       </div>
 
       <div className="field">

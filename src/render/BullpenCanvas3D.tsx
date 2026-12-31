@@ -9,6 +9,7 @@ import {
   AIM_MODE_COPY, arrivalHeight, insideSign, MAX_THROWS, sampleZoneBreak, TARGET_HOME, WINDUP_MS, zoneBreakPath,
   type BreakPreview, type BullpenThrow, type ZoneBreakPath,
 } from '../sim/bullpen';
+import { careerBatterModifiers } from '../sim/career';
 import { createFielderState, createPlayBall, fielderStateAt, fieldingPlayOf, playBallAt, type FieldingPlay } from '../sim/fielding';
 import { BALL_RADIUS_M, sampleAtTime, STRIKE_ZONE, Y_PLATE } from '../sim/physics';
 import { resolveSeam, toRelease, type PitcherInput, type PitcherBaseProfile, type PitchSimulationResult } from '../sim/pitchModel';
@@ -446,12 +447,13 @@ class MeetCursor {
   update(
     cursor: readonly [number, number], held: boolean, style: SwingStyle,
     last: BattingOutcome | null, fresh: boolean, spot: readonly [number, number] | null,
+    meetScale = 1,
   ) {
     const z = -Y_PLATE;
     const { ring, core } = SWING_STYLES[style];
-    this.glass.scale.setScalar(ring);
-    this.outer.mesh.scale.setScalar(ring);
-    this.core.mesh.scale.setScalar(core);
+    this.glass.scale.setScalar(ring * meetScale);
+    this.outer.mesh.scale.setScalar(ring * meetScale);
+    this.core.mesh.scale.setScalar(core * meetScale);
     this.live.position.set(cursor[0], cursor[1], z);
     // right after a swing only the place it was made at counts
     this.live.visible = !(fresh && last?.swing);
@@ -471,8 +473,8 @@ class MeetCursor {
     this.ball.mat.color.set(result.pitchColor);
     if (!swing) return;
     this.ghost.position.set(swing.cursor[0], swing.cursor[1], z);
-    this.ghostOuter.mesh.scale.setScalar(SWING_STYLES[swing.style].ring);
-    this.ghostCore.mesh.scale.setScalar(SWING_STYLES[swing.style].core);
+    this.ghostOuter.mesh.scale.setScalar(SWING_STYLES[swing.style].ring * meetScale);
+    this.ghostCore.mesh.scale.setScalar(SWING_STYLES[swing.style].core * meetScale);
     this.link.set([new THREE.Vector3(swing.cursor[0], swing.cursor[1], z), new THREE.Vector3(arrivalX, arrivalZ, z)]);
   }
 
@@ -1570,7 +1572,9 @@ export const BullpenCanvas3D: React.FC = () => {
       // --- at bat: the meet cursor, and the pitch and the swing to look back on once it is over
       if (bat) {
         const last = phaseNow === 'aim' || phaseNow === 'result' ? st.battingLast : null;
-        meet.update(st.battingCursor, !!drag, st.battingStyle, last, phaseNow === 'result', secret ? null : [st.targetX, st.targetZ]);
+        const runnersOn = st.duelState ? st.duelState.bases.some(Boolean) : false;
+        const { meetScale } = careerBatterModifiers(st.career, { runnersOn });
+        meet.update(st.battingCursor, !!drag, st.battingStyle, last, phaseNow === 'result', secret ? null : [st.targetX, st.targetZ], meetScale);
         const m = pitchTrail.mesh;
         m.visible = !!batFor && (phaseNow === 'flight' || phaseNow === 'play' || !!last);
         if (batFor) {

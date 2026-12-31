@@ -151,4 +151,51 @@ describe('challenge arsenal & URL codec', () => {
     expect(putaway.strikeRate).toBeLessThan(0.6);
     expect(putaway.repeatRate).toBeLessThan(0.2);
   });
+
+  it('round-trips creatorLevel and pitcher creatorPerks while preserving legacy 7-element v1 tokens', () => {
+    const stamped: ChallengeArsenal = {
+      ...defaultArsenal({ vmax: 156, rpm0: 2500 }, false),
+      name: 'プロ一軍エース',
+      creatorLevel: 18,
+      creatorPerks: ['nobi', 'kire', 'strikeout', 'command_ace'],
+    };
+
+    const token = encodeChallenge(stamped);
+    expect(token.length).toBeLessThan(260);
+    const decoded = decodeChallenge(token);
+    expect(decoded).toEqual(stamped);
+
+    // Batter perks or out-of-range creatorLevel are sanitized
+    const dirty = sanitizeChallenge({
+      ...stamped,
+      creatorLevel: 999,
+      creatorPerks: ['nobi', 'power_hitter', 'nobi', 'strikeout'],
+    });
+    expect(dirty?.creatorLevel).toBe(50);
+    expect(dirty?.creatorPerks).toEqual(['nobi', 'strikeout']);
+
+    // Backward compatibility: legacy 7-element packed array without creator metadata decodes cleanly
+    const legacyJson = JSON.stringify([
+      1,
+      'レガシー挑戦状',
+      0,
+      150,
+      2300,
+      0,
+      [
+        [0, '', 40, 10, 0, 0, 0, 1, 0.7],
+        [4, '', 40, 110, 22, 4, 0, 0.98, 0.7],
+      ],
+    ]);
+    const legacyBytes = new TextEncoder().encode(legacyJson);
+    let bin = '';
+    for (let i = 0; i < legacyBytes.length; i++) bin += String.fromCharCode(legacyBytes[i]);
+    const legacyToken = btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+
+    const legacyDecoded = decodeChallenge(legacyToken);
+    expect(legacyDecoded).not.toBeNull();
+    expect(legacyDecoded!.name).toBe('レガシー挑戦状');
+    expect(legacyDecoded!.creatorLevel).toBeUndefined();
+    expect(legacyDecoded!.creatorPerks).toBeUndefined();
+  });
 });

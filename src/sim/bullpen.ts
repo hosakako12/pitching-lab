@@ -134,15 +134,22 @@ export function throwBullpenPitch(params: {
   disableSsw?: boolean;
   /** Human command error; `seed` makes it repeatable */
   scatter?: boolean;
+  /** Multiplier on human command scatter (default 1; lower = tighter control) */
+  scatterScale?: number;
   seed?: number;
   prev?: BullpenThrow | null;
   /** Recipe the setup was built from */
   baseRecipeId?: string | null;
 }): BullpenThrow {
-  const { input, profile, aimMode = 'aim_zone', disableSsw, scatter = false, seed = 1, prev = null } = params;
+  const { input, profile, aimMode = 'aim_zone', disableSsw, scatter = false, scatterScale = 1, seed = 1, prev = null } = params;
   const baseRecipeId = params.baseRecipeId ?? null;
   const targetX = clamp(params.targetX, ...TARGET_BOUNDS.x);
   const targetZ = clamp(params.targetZ, ...TARGET_BOUNDS.z);
+  const rawErr = scatter ? launchError(input.grip, input.effort, seed) : undefined;
+  const scale = clamp(scatterScale, 0.25, 2);
+  const scaledErr = rawErr && scale !== 1
+    ? { yawDeg: rawErr.yawDeg * scale, pitchDeg: rawErr.pitchDeg * scale }
+    : rawErr;
   const result = simulateBreakingPitch({
     input,
     profile,
@@ -150,7 +157,7 @@ export function throwBullpenPitch(params: {
     targetX,
     targetZ,
     disableSsw,
-    launchError: scatter ? launchError(input.grip, input.effort, seed) : undefined,
+    launchError: scaledErr,
   });
 
   const bounced = result.plateZ < BALL_RADIUS_M;

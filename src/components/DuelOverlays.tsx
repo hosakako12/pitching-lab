@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
-import { Check, Copy, RotateCcw, Swords } from 'lucide-react';
+import { Award, Check, Copy, RotateCcw, Sparkles, Swords } from 'lucide-react';
 import { uiTick } from '../audio/uiTick';
+import { careerRankOf, PERKS } from '../sim/career';
 import { DUEL_FORMAT_JA, summarizeDuel } from '../sim/duel';
 import { toRelease } from '../sim/pitchModel';
 import { usePitchStore } from '../store/usePitchStore';
@@ -30,9 +31,33 @@ export const IncomingChallengeCard: React.FC = () => {
           挑戦状が届きました
         </span>
         <h2>{incoming.name}</h2>
+        {incoming.creatorLevel !== undefined && (
+          <div className="duel-creator-meta">
+            <span
+              className="career-rank-badge"
+              style={{
+                color: careerRankOf(incoming.creatorLevel).color,
+                borderColor: `${careerRankOf(incoming.creatorLevel).color}66`,
+                background: `${careerRankOf(incoming.creatorLevel).color}1c`,
+              }}
+            >
+              <Award size={11} strokeWidth={2.2} aria-hidden="true" />
+              {careerRankOf(incoming.creatorLevel).nameJa} Lv.{incoming.creatorLevel}
+            </span>
+          </div>
+        )}
         <p className="duel-sub">
           {incoming.lefty ? '左投' : '右投'} · 最速 {maxKmh} km/h · 持ち球 {incoming.pitches.length}球種 · {DUEL_FORMAT_JA[incoming.format]}
         </p>
+        {incoming.creatorPerks && incoming.creatorPerks.length > 0 && (
+          <div className="duel-perks" aria-label="挑戦者の投手特能">
+            {incoming.creatorPerks.map((id) => (
+              <span key={id} className={`perk-pill ${PERKS[id].tier} on`}>
+                {PERKS[id].nameJa}
+              </span>
+            ))}
+          </div>
+        )}
         <div className="duel-chips" aria-label="持ち球">
           {incoming.pitches.map((p, i) => (
             <span key={`${p.recipeId}-${i}`} className="duel-chip">{p.labelJa}</span>
@@ -71,8 +96,11 @@ export const DuelResultCard: React.FC = () => {
   const phase = usePitchStore((s) => s.bullpenPhase);
   const mode = usePitchStore((s) => s.battingPitchMode);
   const challenge = usePitchStore((s) => s.activeChallenge);
+  const career = usePitchStore((s) => s.career);
+  const lastDuelGrant = usePitchStore((s) => s.lastDuelGrant);
   const restartDuel = usePitchStore((s) => s.restartDuel);
   const setShowChallengeSheet = usePitchStore((s) => s.setShowChallengeSheet);
+  const setShowCareerSheet = usePitchStore((s) => s.setShowCareerSheet);
   const exitChallengeToFree = usePitchStore((s) => s.exitChallengeToFree);
   const [copied, setCopied] = useState(false);
 
@@ -141,6 +169,37 @@ export const DuelResultCard: React.FC = () => {
           </p>
         )}
 
+        {lastDuelGrant && (
+          <div className="duel-growth" aria-label="獲得経験値と成長">
+            <div className="duel-growth-top">
+              <span className="duel-growth-xp">+{lastDuelGrant.xpGained} XP</span>
+              {lastDuelGrant.leveledUp && (
+                <span className="duel-growth-lv">
+                  LEVEL UP! Lv.{lastDuelGrant.prevLevel} → Lv.{lastDuelGrant.newLevel}
+                  {lastDuelGrant.spGained > 0 ? ` (+${lastDuelGrant.spGained} 特訓P)` : ''}
+                </span>
+              )}
+              {!lastDuelGrant.leveledUp && lastDuelGrant.spGained > 0 && (
+                <span className="duel-growth-lv">+{lastDuelGrant.spGained} 特訓P</span>
+              )}
+            </div>
+            {lastDuelGrant.newPerks.length > 0 && (
+              <div className="duel-growth-perks">
+                {lastDuelGrant.newPerks.map((id) => (
+                  <span key={id} className={`perk-pill mini ${PERKS[id].tier} on`}>
+                    特能習得: {PERKS[id].nameJa}
+                  </span>
+                ))}
+              </div>
+            )}
+            {lastDuelGrant.completedMissions.length > 0 && (
+              <small className="duel-growth-mission">
+                ミッション達成: {lastDuelGrant.completedMissions.join(' / ')}
+              </small>
+            )}
+          </div>
+        )}
+
         <div className="duel-card-actions">
           <button
             type="button"
@@ -152,6 +211,17 @@ export const DuelResultCard: React.FC = () => {
           >
             <RotateCcw size={15} strokeWidth={2} aria-hidden="true" />
             <span>もう一度挑戦</span>
+          </button>
+          <button
+            type="button"
+            className={`duel-btn ${career.sp > 0 ? 'growth-cta' : 'secondary'}`}
+            onClick={() => {
+              uiTick('menu');
+              setShowCareerSheet(true);
+            }}
+          >
+            <Sparkles size={14} strokeWidth={2} aria-hidden="true" />
+            <span>マイ選手を育成{career.sp > 0 ? `（特訓P ${career.sp}）` : `（Lv.${career.level}）`}</span>
           </button>
           <div className="duel-btn-pair">
             <button type="button" className="duel-btn secondary" onClick={handleCopy}>

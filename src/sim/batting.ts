@@ -431,9 +431,9 @@ const EXIT: ReadonlyArray<readonly [number, number]> = [[0, 85], [0.35, 115], [0
 const TIMING_Q: ReadonlyArray<readonly [number, number]> = [[0, 1], [TIMING.just, 0.97], [TIMING.near, 0.62], [TIMING.far, 0.25]];
 
 /** How well the ball was met, 0..1. */
-export function contactQuality(dist: number, deltaMs: number, style: SwingStyle = 'power'): number {
-  const core = CORE_RADIUS_M * SWING_STYLES[style].core;
-  const reach = reachOf(style);
+export function contactQuality(dist: number, deltaMs: number, style: SwingStyle = 'power', meetScale = 1): number {
+  const core = CORE_RADIUS_M * SWING_STYLES[style].core * meetScale;
+  const reach = MEET_RADIUS_M * SWING_STYLES[style].ring * meetScale + BALL_RADIUS_M;
   const place = dist <= core
     ? 1 - 0.12 * (dist / core)
     : 0.88 * clamp((reach - dist) / (reach - core), 0, 1);
@@ -472,12 +472,13 @@ function fieldBall(ball: BattedBall, launchDeg: number): { outcome: HitOutcome; 
   return { outcome: ball.carryM > 84 ? 'double' : 'single', ball };
 }
 
-/**
- * One swing. `ballAtSwing` is where the pitch crosses the front of the plate, the same spot the view marks afterwards,
- * so that what is judged is what is shown. The timing decides the direction, the height of the cursor the launch angle,
- * and both together how hard the ball is hit.
- */
-export function evaluateSwing(params: {
+export interface BatterBonus {
+  meetScale?: number;
+  exitScale?: number;
+  timingGraceMs?: number;
+}
+
+export interface SwingEvaluationInput {
   cursor: readonly [number, number];
   ballAtSwing: readonly [number, number];
   timingDeltaMs: number;
@@ -486,28 +487,47 @@ export function evaluateSwing(params: {
   style?: SwingStyle;
   /** how fast the pitch really is as it gets to the plate (km/h) */
   pitchKmh?: number;
-}): SwingResult {
-  const { cursor, ballAtSwing, timingDeltaMs, batterLefty = false, style = 'power', pitchKmh = PITCH_KMH } = params;
+  /** Optional career growth bonuses; exact identity when omitted or { meetScale: 1, exitScale: 1, timingGraceMs: 0 }. */
+  batterBonus?: BatterBonus;
+}
+
+/**
+ * One swing. `ballAtSwing` is where the pitch crosses the front of the plate, the same spot the view marks afterwards,
+ * so that what is judged is what is shown. The timing decides the direction, the height of the cursor the launch angle,
+ * and both together how hard the ball is hit.
+ */
+export function evaluateSwing(params: SwingEvaluationInput): SwingResult {
+  const { cursor, ballAtSwing, timingDeltaMs, batterLefty = false, style = 'power', pitchKmh = PITCH_KMH, batterBonus } = params;
+  const meetScale = clamp(batterBonus?.meetScale ?? 1, 0.5, 2);
+  const exitScale = clamp(batterBonus?.exitScale ?? 1, 0.5, 2);
+  const timingGraceMs = clamp(batterBonus?.timingGraceMs ?? 0, 0, 20);
   const { ring, core, exit } = SWING_STYLES[style];
+  const ringScaled = ring * meetScale;
+  const coreScaled = core * meetScale;
+  const reach = meetScale === 1 ? reachOf(style) : MEET_RADIUS_M * ringScaled + BALL_RADIUS_M;
+  const effDelta = timingGraceMs === 0
+    ? timingDeltaMs
+    : Math.sign(timingDeltaMs) * Math.max(0, Math.abs(timingDeltaMs) - timingGraceMs);
   const dx = ballAtSwing[0] - cursor[0];
   const dz = ballAtSwing[1] - cursor[1];
   const dist = Math.hypot(dx, dz);
-  const timing = timingOf(timingDeltaMs);
+  const timing = timingOf(effDelta);
   const base = { timing, timingDeltaMs, missX: dx, missZ: dz };
   // written so that a value that is not a number misses
-  if (!(Math.abs(timingDeltaMs) <= TIMING.far) || !(dist <= reachOf(style))) return { ...base, outcome: 'whiff', contact: null };
+  if (!(Math.abs(effDelta) <= TIMING.far) || !(dist <= reach)) return { ...base, outcome: 'whiff', contact: null };
 
-  const quality = contactQuality(dist, timingDeltaMs, style);
+  const quality = contactQuality(dist, effDelta, style, meetScale);
   const launchDeg = through(LAUNCH, dz);
   // over the top of the ball, off the sweet spot, the bat glances off it: only what goes through its middle drives it
-  const sweetM = CORE_RADIUS_M * core;
+  const sweetM = CORE_RADIUS_M * coreScaled;
   const glance = Math.cos(TOPPED * Math.min(0, launchDeg - ATTACK_DEG) * clamp((dist - sweetM) / (0.25 * sweetM), 0, 1) * RAD);
-  const exitKmh = Math.max(EXIT[0][1], through(EXIT, quality) * exit * glance + PITCH_SHARE * quality * (pitchKmh - PITCH_KMH));
+  const rawExit = Math.max(EXIT[0][1], through(EXIT, quality) * exit * glance + PITCH_SHARE * quality * (pitchKmh - PITCH_KMH));
+  const exitKmh = exitScale === 1 ? rawExit : rawExit * exitScale;
   const pull = batterLefty ? 1 : -1;
   // early pulls; an inside pitch is pulled a little more, an outside one a little less
   const inside = clamp(ballAtSwing[0] * pull, -0.4, 0.4);
-  let pulled = -Math.sign(timingDeltaMs) * through(SPRAY, Math.abs(timingDeltaMs)) + 10 * inside;
-  const foul = Math.abs(timingDeltaMs) > FOUL_MS || dist > MEET_RADIUS_M * ring;
+  let pulled = -Math.sign(effDelta) * through(SPRAY, Math.abs(effDelta)) + 10 * inside;
+  const foul = Math.abs(effDelta) > FOUL_MS || dist > MEET_RADIUS_M * ringScaled;
   if (foul && Math.abs(pulled) < 50) pulled = (pulled < 0 || (pulled === 0 && dx * pull < 0) ? -1 : 1) * (50 + Math.abs(pulled) * 0.3);
   const sprayDeg = pull * pulled + 0; // no negative zero
 

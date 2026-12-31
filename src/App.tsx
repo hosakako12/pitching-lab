@@ -1,10 +1,11 @@
 import { useEffect, useMemo } from 'react';
-import { ScatterChart, SlidersHorizontal, Swords } from 'lucide-react';
+import { Award, ScatterChart, SlidersHorizontal, Swords } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { appModeOf, goToMode } from './components/appMode';
 import { BreakCompass } from './components/BreakCompass';
 import { RandomPitchTitle } from './components/BattingPanels';
 import { BullpenLog, RecipeDeltaStrip } from './components/BullpenPanels';
+import { CareerSheetModal, CareerToast } from './components/CareerSheetModal';
 import { ChallengeSheetModal } from './components/ChallengeSheetModal';
 import { OWN_SPACE_AT_BAT, stopDisabled } from './components/disabledGuard';
 import { DuelResultCard, IncomingChallengeCard } from './components/DuelOverlays';
@@ -52,7 +53,7 @@ export default function App() {
   const diff = selectComparison(s);
   // a thumb steering the meet cursor must not land on a switch that calls the pitch off
   const steering = selectAtBatLive(s);
-  const covered = s.showMovementMap || s.showProfileSheet || s.showChallengeSheet || s.menuOpen;
+  const covered = s.showMovementMap || s.showProfileSheet || s.showChallengeSheet || s.showCareerSheet || s.menuOpen;
   const t = s.isDragging ? 0 : Math.min(s.releaseTimeMs, cur.flightTimeMs);
   const wrist = wristAngles(cur, t);
   const inFlight = t > T_MAX + 0.05;
@@ -69,13 +70,14 @@ export default function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const st = usePitchStore.getState();
-      const modal = st.showMovementMap || st.showProfileSheet || st.showChallengeSheet;
+      const modal = st.showMovementMap || st.showProfileSheet || st.showChallengeSheet || st.showCareerSheet;
       if (e.key === 'Escape') {
         // the top layer first: a sheet, then the menu, then the tuning sheet over the ballpark
         if (modal) {
           st.setShowMovementMap(false);
           st.setShowProfileSheet(false);
           st.setShowChallengeSheet(false);
+          st.setShowCareerSheet(false);
         } else if (st.menuOpen) st.setMenuOpen(false);
         else if (st.tuneOpen && st.cameraView === 'bullpen' && st.bullpenRole === 'pitch') st.setTuneOpen(false);
         return;
@@ -146,6 +148,16 @@ export default function App() {
                 </>
               ) : (
                 <>
+                  <button
+                    type="button"
+                    className="career-nav-btn"
+                    onClick={() => s.setShowCareerSheet(true)}
+                    aria-label={`マイ選手・育成 Lv.${s.career.level}${s.career.sp > 0 ? ` 特訓ポイント${s.career.sp}` : ''}`}
+                  >
+                    <Award size={15} strokeWidth={1.8} aria-hidden="true" />
+                    <span>Lv.{s.career.level}</span>
+                    {s.career.sp > 0 && <i className="sp-dot" aria-hidden="true" />}
+                  </button>
                   <button type="button" className="icon" onClick={() => s.setShowChallengeSheet(true)} aria-label="マイ投手・挑戦状">
                     <Swords size={19} strokeWidth={1.5} />
                   </button>
@@ -271,6 +283,8 @@ export default function App() {
       <MovementPlotModal />
       <ProfileSheetModal />
       <ChallengeSheetModal />
+      <CareerSheetModal />
+      <CareerToast />
     </div>
   );
 }
