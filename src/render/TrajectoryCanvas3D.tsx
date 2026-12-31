@@ -6,6 +6,7 @@ import { resolveSeam, type PitchSimulationResult } from '../sim/pitchModel';
 import { selectBaseResult, usePitchStore } from '../store/usePitchStore';
 import { createBaseball } from './baseballMesh';
 import { PitchDirector } from './director';
+import { createFlightLab } from './flightLab';
 import { fitFlightShot, type FlightShot } from './flightView';
 import { GlNotice } from './GlNotice';
 import { useGlStage } from './glStage';
@@ -51,24 +52,21 @@ export const TrajectoryCanvas3D: React.FC = () => {
     scene.environmentIntensity = 0.8;
     const key = new THREE.DirectionalLight('#fff1e2', 2.4);
     key.position.set(-4, 8, -12);
-    scene.add(key);
+    // a cool light from high behind the plate: the seams and the relief of the leather read from all three cameras
+    const rim = new THREE.DirectionalLight('#bcd2ff', 1.7);
+    rim.position.set(3, 6, 10);
+    scene.add(key, rim);
     const camera = new THREE.PerspectiveCamera(20, 1, 0.1, 140);
 
-    // graduated ground line: one short tick per metre, a longer one every five
-    const pts: number[] = [0, 0, 0, 0, 0, -18];
-    for (let i = 0; i <= 18; i++) {
-      const w = i % 5 === 0 ? 0.5 : 0.16;
-      pts.push(-w, 0, -i, w, 0, -i);
-    }
-    const lineGeo = new THREE.BufferGeometry();
-    lineGeo.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
-    const ground = new THREE.LineSegments(lineGeo, new THREE.LineBasicMaterial({ color: '#8a929b', transparent: true, opacity: 0.34 }));
+    // the lane from the rubber to the plate with its metres, the rubber, the plate, the zone's glass, the decision plane
+    const lab = createFlightLab();
+    scene.add(lab.group);
     const { halfWidth: hw, zBottom: z0, zTop: z1 } = STRIKE_ZONE;
     const zone = new THREE.LineLoop(
       new THREE.BufferGeometry().setFromPoints([[-hw, z0], [hw, z0], [hw, z1], [-hw, z1]].map(([x, y]) => new THREE.Vector3(x, y, -Y_PLATE))),
       new THREE.LineBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.8 }),
     );
-    scene.add(ground, zone);
+    scene.add(zone);
 
     const trail = new Ribbon(N, '#ff5a3c', TRAIL_M, 0.95);
     const ghost = new Ribbon(N, '#c9d2da', GHOST_M, 0.34);
@@ -136,7 +134,7 @@ export const TrajectoryCanvas3D: React.FC = () => {
       const base = selectBaseResult(st);
       if (res !== built || base !== builtRef) {
         builtRef = base;
-        compared.mesh.visible = ties.visible = base !== null;
+        compared.mesh.visible = ties.visible = lab.decision.visible = base !== null;
         if (base) {
           const c = resample(base.trajectory, N);
           compared.update((i, _, out) => out.copy(c[i]));
@@ -216,10 +214,15 @@ export const TrajectoryCanvas3D: React.FC = () => {
       trail.dispose();
       ghost.dispose();
       compared.dispose();
-      for (const o of [ground, zone, gap, dot, ties]) {
+      for (const o of [zone, gap, dot, ties]) {
         o.geometry.dispose();
         o.material.dispose();
       }
+      lab.dispose();
+      backdrop.geometry.dispose();
+      (backdrop.material as THREE.Material).dispose();
+      key.dispose();
+      rim.dispose();
       ball.dispose();
       post.dispose();
       env.dispose();

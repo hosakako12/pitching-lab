@@ -515,6 +515,9 @@ export const ReleaseLabCanvas3D: React.FC = () => {
       [...tipArcs, wristArc].forEach((r) => r.dispose());
       [...pulls, axisA, axisB, force].forEach((a) => a.dispose());
       ball.dispose();
+      backdrop.geometry.dispose();
+      (backdrop.material as THREE.Material).dispose();
+      for (const l of [key, rim, fill]) l.dispose();
       post.dispose();
       env.dispose();
       gl.close();

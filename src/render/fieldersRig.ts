@@ -695,9 +695,17 @@ export class FieldersRig {
     this.ringMat = new THREE.ShaderMaterial({
       transparent: true, depthWrite: false, side: THREE.DoubleSide,
       uniforms: { uA: { value: 0 }, uK: { value: 0 } },
-      vertexShader: 'varying vec3 vP; void main(){ vP = position; gl_Position = projectionMatrix*modelViewMatrix*vec4(position,1.); }',
+      vertexShader: /* glsl */ `
+        varying vec3 vP; varying vec3 vN; varying vec3 vView;
+        void main(){
+          vP = position;
+          vec4 mv = modelViewMatrix * vec4(position, 1.);
+          vN = normalMatrix * normal;
+          vView = -mv.xyz;
+          gl_Position = projectionMatrix * mv;
+        }`,
       fragmentShader: /* glsl */ `
-        varying vec3 vP; uniform float uA, uK;
+        varying vec3 vP; varying vec3 vN; varying vec3 vView; uniform float uA, uK;
         void main(){
           float r = length(vP.xz);
           // the outer ring, a thinner one inside it, and the bullseye: it tightens and fills in as the ball comes down
@@ -705,8 +713,11 @@ export class FieldersRig {
           float inner = (smoothstep(.43, .47, r) * (1. - smoothstep(.51, .55, r))) * (.45 + .55 * uK);
           float bull = 1. - smoothstep(mix(.16, .1, uK), mix(.2, .13, uK), r);
           float disc = .14 * (1. - smoothstep(.9, 1., r));
-          float rim = pow(max(0., 1. - vP.y), 2.);
-          float a = vP.y > .001 ? rim * .75 : max(max(edge, inner), max(disc, bull * (.5 + .45 * uK)));
+          // the wall of light: soft where it turns away from the eye (no hard left and right edges), fading in off
+          // the grass and out toward its top, like a hologram standing on the turf
+          float facing = pow(abs(dot(normalize(vN), normalize(vView))), 1.2);
+          float rim = facing * smoothstep(0., .06, vP.y) * pow(max(0., 1. - vP.y), 2.2);
+          float a = vP.y > .001 ? rim * .9 : max(max(edge, inner), max(disc, bull * (.5 + .45 * uK)));
           // white, to gold as the ball comes down
           vec3 c = mix(vec3(.95, .95, .9), vec3(1., .74, .2), uK);
           gl_FragColor = vec4(c, a * uA);

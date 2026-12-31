@@ -539,3 +539,22 @@ describe('the view of a play', () => {
     }
   });
 });
+
+describe('the ring where a fly comes down', () => {
+  it('feathers its wall of light where it turns away from the eye, and fades it in off the grass and out at the top', () => {
+    const rig = new FieldersRig();
+    const [disc, wall] = rig.ring.children as THREE.Mesh[];
+    expect(disc.material).toBe(wall.material);
+    const m = wall.material as THREE.ShaderMaterial;
+    for (const v of ['vN', 'vView', 'vP']) {
+      expect(m.vertexShader).toMatch(new RegExp(`varying vec3 ${v};`));
+      expect(m.fragmentShader).toMatch(new RegExp(`varying vec3 ${v};`));
+    }
+    expect(m.fragmentShader).toContain('pow(abs(dot(normalize(vN), normalize(vView))), 1.2)');
+    expect(m.fragmentShader).toMatch(/smoothstep\(0\., \.06, vP\.y\)/);
+    // the wall has normals to feather with; the uniforms are numbers
+    expect(wall.geometry.attributes.normal).toBeDefined();
+    for (const u of Object.values(m.uniforms)) expect(Number.isFinite(u.value)).toBe(true);
+    rig.dispose();
+  });
+});

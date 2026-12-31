@@ -39,6 +39,87 @@ export function createSoftboxEnvironment(renderer: THREE.WebGLRenderer): THREE.W
   return rt;
 }
 
+/**
+ * What a player at the plate sees around him at a night game, as light: a dark sky dome with the glow of the park low
+ * on it, banks of floodlights high all round (the brightest over the outfield and behind the plate), dark stands, the
+ * green of the lit grass underneath and the warm clay right under his feet. Only for reflections: built in a scene of
+ * its own, blurred once into an environment map.
+ */
+export function stadiumEnvironmentScene(): { scene: THREE.Scene; dispose: () => void } {
+  const s = new THREE.Scene();
+  const geometries: THREE.BufferGeometry[] = [];
+  const materials: THREE.Material[] = [];
+  const add = (g: THREE.BufferGeometry, m: THREE.Material) => {
+    geometries.push(g);
+    materials.push(m);
+    const o = new THREE.Mesh(g, m);
+    s.add(o);
+    return o;
+  };
+  // the dome: night sky, glow of the park at the horizon, the stands as a dark band, then grass, then clay at the foot
+  add(new THREE.SphereGeometry(60, 48, 24), new THREE.ShaderMaterial({
+    side: THREE.BackSide,
+    depthWrite: false,
+    vertexShader: 'varying vec3 vD; void main(){ vD = normalize(position); gl_Position = projectionMatrix*modelViewMatrix*vec4(position,1.); }',
+    fragmentShader: /* glsl */ `
+      varying vec3 vD;
+      void main(){
+        float h = vD.y;
+        vec3 sky = mix(vec3(.05, .065, .11), vec3(.006, .009, .022), smoothstep(.05, .6, h));
+        sky += vec3(.09, .08, .065) * exp(-abs(h - .04) * 14.);
+        // the stands all round: dark, a little warm from the concourses
+        float stands = smoothstep(-.02, .0, h) * (1. - smoothstep(.12, .16, h));
+        sky = mix(sky, vec3(.03, .026, .024) + vec3(.06, .035, .015) * exp(-pow((h - .07) / .02, 2.)), stands);
+        // the lit grass, brighter toward the outfield where the banks pour their light
+        vec3 grass = vec3(.035, .11, .045) * (.7 + .5 * smoothstep(.2, -.8, vD.z));
+        // the clay right under the feet, warm
+        vec3 clay = vec3(.17, .09, .05);
+        vec3 ground = mix(grass, clay, smoothstep(-.72, -.92, h));
+        gl_FragColor = vec4(h > 0. ? sky : mix(sky, ground, smoothstep(.0, -.04, h)), 1.);
+      }`,
+  }));
+  // banks of floodlights: grids of bulbs, a few of them big and bright enough to draw a crisp highlight
+  const bank = (azimuth: number, elevation: number, w: number, h: number, k: number, tint: [number, number, number]) => {
+    const m = new THREE.ShaderMaterial({
+      side: THREE.DoubleSide,
+      uniforms: { c: { value: new THREE.Vector3(...tint).multiplyScalar(k) } },
+      vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix*modelViewMatrix*vec4(position,1.); }',
+      fragmentShader: /* glsl */ `
+        varying vec2 vUv; uniform vec3 c;
+        void main(){
+          vec2 q = fract(vUv * vec2(6., 3.)) - .5;
+          float bulb = 1. - smoothstep(.18, .42, length(q));
+          gl_FragColor = vec4(c * (.25 + .75 * bulb), 1.);
+        }`,
+    });
+    const o = add(new THREE.PlaneGeometry(w, h), m);
+    const r = 40;
+    o.position.set(r * Math.cos(elevation) * Math.sin(azimuth), r * Math.sin(elevation), -r * Math.cos(elevation) * Math.cos(azimuth));
+    o.lookAt(0, 0, 0);
+  };
+  // over the outfield (in front of the batter, -z), behind the plate and down both lines
+  for (const a of [-0.62, -0.36, -0.15, 0.15, 0.36, 0.62]) bank(a, 0.2, 5.2, 2.6, 9, [1, 0.97, 0.9]);
+  for (const a of [Math.PI - 0.5, Math.PI + 0.5]) bank(a, 0.42, 6, 3, 11, [1, 0.96, 0.88]);
+  for (const a of [Math.PI / 2 + 0.2, -Math.PI / 2 - 0.2, Math.PI / 2 - 0.5, -Math.PI / 2 + 0.5]) bank(a, 0.3, 5, 2.5, 8, [0.9, 0.95, 1]);
+  return {
+    scene: s,
+    dispose: () => {
+      for (const g of geometries) g.dispose();
+      for (const m of materials) m.dispose();
+    },
+  };
+}
+
+/** The night ballpark as an environment map, for the shine on helmets, bats, leather and cloth under the lights. */
+export function createStadiumEnvironment(renderer: THREE.WebGLRenderer): THREE.WebGLRenderTarget {
+  const { scene, dispose } = stadiumEnvironmentScene();
+  const pm = new THREE.PMREMGenerator(renderer);
+  const rt = pm.fromScene(scene, 0.012, 0.1, 120);
+  pm.dispose();
+  dispose();
+  return rt;
+}
+
 /** Graphite sweep: a barely lit wall with a soft pool of light behind the subject. */
 export function createBackdrop(): THREE.Mesh {
   const mat = new THREE.ShaderMaterial({

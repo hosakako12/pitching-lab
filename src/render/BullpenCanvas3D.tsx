@@ -40,7 +40,7 @@ import { DELIVERY, PitcherRig } from './pitcherRig';
 import { PixelBudget } from './pixelBudget';
 import { createContactUniforms, createMittMaterial, Ribbon } from './shaders';
 import { resample, toThree, worldSpin } from './statcastScene';
-import { createSoftboxEnvironment, createStudioPost } from './studio';
+import { createStadiumEnvironment, createStudioPost } from './studio';
 
 const s = THREE.MathUtils.smoothstep;
 const N = 90;
@@ -745,18 +745,22 @@ export const BullpenCanvas3D: React.FC = () => {
     // --- the ballpark at night: field, mound, outfield wall, stands and sky, lit by the banks of lights
     const field = createBullpenField();
     scene.add(field.group);
-    const env = createSoftboxEnvironment(renderer);
+    // the park itself, as light: floodlight banks all round, the night over them, the grass and the clay under them
+    const env = createStadiumEnvironment(renderer);
     scene.environment = env.texture;
     // enough for the shine of the helmet, the bat and the leather; the whites stay under the read-outs
-    scene.environmentIntensity = 0.38;
-    const sky = new THREE.HemisphereLight('#9fb4dc', '#26341f', 0.75);
-    // lights behind the camera on the pitcher's front, and a rim from the banks over the outfield
-    const key = new THREE.DirectionalLight('#fff3e4', 2.1);
+    scene.environmentIntensity = 0.5;
+    const sky = new THREE.HemisphereLight('#a6bbe4', '#2a3a20', 0.62);
+    // the banks behind the plate, warm white on the pitcher's front; the outfield towers, cool, along the players' edges
+    const key = new THREE.DirectionalLight('#fff1e0', 2.15);
     key.position.set(-9, 18, 30);
-    const rim = new THREE.DirectionalLight('#dfe8ff', 1.7);
-    rim.position.set(9, 16, -30);
+    const rim = new THREE.DirectionalLight('#cfdcff', 2.0);
+    rim.position.set(10, 15, -30);
+    // what the lit clay and grass throw back up: under the brim, the chin and the arms
+    const bounce = new THREE.DirectionalLight('#e8c9a6', 0.32);
+    bounce.position.set(0, -6, 8);
     const spot = new THREE.SpotLight('#fff0df', 11, 7, 0.24, 1, 2);
-    scene.add(sky, key, rim, spot, spot.target);
+    scene.add(sky, key, rim, bounce, spot, spot.target);
 
     // --- the pitcher on the mound and the batter in his box
     const rig = new PitcherRig();
@@ -1734,6 +1738,7 @@ export const BullpenCanvas3D: React.FC = () => {
       spot.dispose();
       key.dispose();
       rim.dispose();
+      bounce.dispose();
       sky.dispose();
       post.dispose();
       env.dispose();

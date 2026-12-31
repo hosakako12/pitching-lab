@@ -1157,14 +1157,25 @@ export class PlayerBody {
       bend(m, this.boneMap);
       return m;
     };
+    const physical = (map: THREE.Texture | null, finish: THREE.Texture, extra: THREE.MeshPhysicalMaterialParameters) => {
+      const m = new THREE.MeshPhysicalMaterial({
+        map, roughnessMap: finish, metalnessMap: finish, roughness: 1, metalness: 1,
+        clearcoat: 1, clearcoatMap: finish, clearcoatRoughness: 0.06, ...extra,
+      });
+      bend(m, this.boneMap);
+      return m;
+    };
     const relief = detail < 1 ? null : keep(paint(sheet / 2, sheet / 2, (g) => paintClothRelief(g, k / 2), { data: true }));
     const cloth = material(
       keep(paint(sheet, sheet, (g) => paintCloth(g, team, k), { anisotropy: 8 })), clothFinish, relief ? { bumpMap: relief, bumpScale: 1.6 } : {},
     );
     // the lettering is cut out of its sheet; its edge is as smooth as the picture's
-    const kit = material(
-      keep(paint(sheet, sheet, (g) => paintGear(g, team, k, hard), { anisotropy: 8 })), gearFinish, { alphaTest: 0.5, alphaToCoverage: true },
-    );
+    const gearMap = keep(paint(sheet, sheet, (g) => paintGear(g, team, k, hard), { anisotropy: 8 }));
+    // a batting helmet is lacquered polycarbonate: a clear coat over its paint (and the patent of the spikes), where the
+    // red of the finish sheet says so; caps stay matte cloth, and the fielders keep the cheaper material
+    const kit = hard && gearFinish
+      ? physical(gearMap, gearFinish, { alphaTest: 0.5, alphaToCoverage: true })
+      : material(gearMap, gearFinish, { alphaTest: 0.5, alphaToCoverage: true });
     const mesh = (geometry: THREE.BufferGeometry, m: THREE.Material) => {
       const out = new THREE.InstancedMesh(geometry, m, count);
       out.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -1237,8 +1248,10 @@ export function createBat(rows: ReadonlyArray<readonly [number, number]>): BatMo
   for (let i = 0; i < position.count; i++) uv.setY(i, position.getY(i) / length);
   const map = paint(256, 1024, (g) => paintBat(g, 256, 1024), { anisotropy: 8 });
   const finish = paint(16, 256, (g) => paintBatFinish(g, 16, 256), { data: true });
+  // the flame of the grain stands in the lacquer a little: the dark late wood is the low part of the relief
   const material = new THREE.MeshStandardMaterial({
     map, roughnessMap: finish, metalnessMap: finish, roughness: finish ? 1 : 0.4, metalness: finish ? 1 : 0, color: map ? '#ffffff' : '#b07a42',
+    bumpMap: map, bumpScale: map ? 0.35 : 1,
   });
   return {
     mesh: new THREE.Mesh(geometry, material),

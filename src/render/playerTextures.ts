@@ -233,6 +233,22 @@ export function paintCloth(g: G, team: Team, k: number) {
   soft(g, '#ffffff', 0.12, 836, 130, 60, 80);
   const [lx, ly, lw, lh] = CLOTH.leg;
   for (const x of [0, 512]) soft(g, '#2a2c38', 0.15, lx + x, ly + 150, 64, 200);
+  // the cloth in its own shade: under the collar, over and under the belt, the tops of the shoulders, behind the knee
+  const band = (y0: number, y1: number, alpha: number, down: boolean) => {
+    const gr = g.createLinearGradient(0, y0, 0, y1);
+    gr.addColorStop(0, `rgba(30, 32, 44, ${down ? alpha : 0})`);
+    gr.addColorStop(1, `rgba(30, 32, 44, ${down ? 0 : alpha})`);
+    g.fillStyle = gr;
+    g.fillRect(0, y0, SHEET, y1 - y0);
+  };
+  band(ty, ty + 46, 0.22, true);
+  band(th - 34, th, 0.2, false);
+  const [, hy0] = CLOTH.hips;
+  band(hy0, hy0 + 22, 0.24, true);
+  band(ly, ly + 26, 0.12, true);
+  for (const x of [0.75, 0.25]) for (const s2 of [-1, 1]) soft(g, '#2a2c38', 0.08, tx + tw * x + s2 * 150, ty + 40, 70, 34);
+  soft(g, '#2a2c38', 0.16, lx + lw * 0.75, ly + lh * 0.56, 70, 26);
+  soft(g, '#2a2c38', 0.16, lx + lw * 0.25 + 512, ly + lh * 0.56, 70, 26);
   folds(g, 1);
 
   // placket with its buttons, and the seams of the raglan sleeves
@@ -324,6 +340,15 @@ export function paintClothRelief(g: G, k: number) {
   g.scale(k, k);
   g.fillStyle = '#808080';
   g.fillRect(0, 0, SHEET, SHEET);
+  // the twill of heavy uniform cloth: too fine to see, but it breaks up the highlights
+  if (k >= 0.5) {
+    g.globalAlpha = 0.05;
+    g.fillStyle = '#000000';
+    for (let i = 0; i < SHEET; i += 4) g.fillRect(i, 0, 1.4, SHEET);
+    g.fillStyle = '#ffffff';
+    for (let i = 2; i < SHEET; i += 4) g.fillRect(0, i, SHEET, 1.4);
+    g.globalAlpha = 1;
+  }
   folds(g, 1.5);
   const [, by, bw, bh] = CLOTH.belt;
   g.fillStyle = '#707070';
@@ -398,6 +423,13 @@ function paintHead(g: G) {
   }
   // beard shadow
   spot('#4b3a35', 0.2, 0, -0.08, 0.04, 0.024);
+  for (const s of [-1, 1]) {
+    // the jaw turning under, the bowl of the ear and the shade behind it, the side of the neck
+    spot('#5a2f20', 0.24, s * 0.066, -0.078, 0.02, 0.012);
+    spot('#6d3c28', 0.3, s * 0.08, -0.012, 0.008, 0.02);
+    spot('#d9a07a', 0.22, s * 0.083, -0.006, 0.004, 0.014);
+    spot('#4a2519', 0.22, s * 0.086, -0.04, 0.012, 0.03);
+  }
 
   for (const s of [-1, 1]) {
     // the eye: a narrow almond under a heavy lid, no white rim around the iris
@@ -457,6 +489,13 @@ function paintLeather(g: G) {
     for (let i = 0; i < 26; i++) {
       soft(g, i % 3 ? '#4c240c' : '#b9702f', 0.16, x + 20 + spread(i) * (w - 40), y + 20 + spread(i * 5 + 2) * (h - 40), 14 + 20 * spread(i * 3), 10 + 14 * spread(i * 7), i);
     }
+    // the pebble of the hide: tiny pits, dark, each with a lit rim
+    for (let i = 0; i < 900; i++) {
+      const px = x + spread(i * 3 + 1) * w;
+      const py = y + spread(i * 7 + 2) * h;
+      blob(g, '#2a1105', 0.22, px, py, 1.6, 1.3);
+      blob(g, '#c88a4c', 0.1, px + 1, py - 1, 1.1, 0.9);
+    }
     const cx = x + w / 2;
     const cy = y + h / 2;
     if (palm) soft(g, '#35180a', 0.6, cx + 4, cy + 16, 62, 58);
@@ -464,8 +503,9 @@ function paintLeather(g: G) {
     for (const a of [-0.56, -0.24, 0.05, 0.33]) {
       const from = palm ? 62 : 26;
       const p = [cx + Math.sin(a) * from, cy + 22 - Math.cos(a) * from, cx + Math.sin(a) * 138, cy + 22 - Math.cos(a) * 138];
-      line(g, '#2c1307', 6, 0.75, p);
-      line(g, '#c98a48', 1.6, 0.55, [p[0] + 5, p[1], p[2] + 5, p[3]]);
+      line(g, '#2c1307', 6, 0.85, p);
+      line(g, '#d99a58', 1.8, 0.7, [p[0] + 5, p[1], p[2] + 5, p[3]]);
+      line(g, '#d99a58', 1.8, 0.7, [p[0] - 5, p[1], p[2] - 5, p[3]]);
     }
     // the web between the thumb and the first finger: an H of leather with its laces
     const [wx, wy] = [cx + 82, cy - 62];
@@ -524,6 +564,16 @@ export function paintGear(g: G, team: Team, k: number, helmet: boolean) {
     line(g, '#e6c263', 3, 0.9, [cx + 0.6 * cw, cy + ch * 0.6, cx + 0.9 * cw, cy + ch * 0.6]);
     blob(g, '#c23a45', 0.7, cx + 0.5 * cw, cy + ch * 0.79, 20, 20);
     blob(g, '#0c0304', 1, cx + 0.5 * cw, cy + ch * 0.79, 15, 15);
+    // a lit edge beside each ridge, the deeper colour of the shell toward its rim, the rolled edge over the ear flap
+    for (const u of [0.13, 0.37]) line(g, '#ff8a90', 2, 0.22, [cx + u * cw + 4, cy, cx + u * cw + 4, cy + ch * 0.55]);
+    const deep = g.createLinearGradient(0, cy, 0, cy + ch);
+    deep.addColorStop(0, 'rgba(255, 255, 255, 0.06)');
+    deep.addColorStop(0.45, 'rgba(0, 0, 0, 0)');
+    deep.addColorStop(1, 'rgba(40, 0, 6, 0.3)');
+    g.fillStyle = deep;
+    g.fillRect(cx, cy, cw, ch);
+    line(g, '#2a0408', 3, 0.55, [cx, cy + ch * 0.96, cx + cw, cy + ch * 0.96]);
+    for (const u of [0.42, 0.58]) soft(g, '#1c0205', 0.25, cx + u * cw, cy + ch * 0.86, 26, 12);
   } else {
     // six panels: a seam with a stitch on either side, eyelets, and the sweat band along the rim
     for (let i = 0; i < 6; i++) {
@@ -605,19 +655,25 @@ export function paintGear(g: G, team: Team, k: number, helmet: boolean) {
   ROSTER.forEach((n, i) => sew(g, n, [rx + (i % 4) * 128, ry + Math.floor(i / 4) * 128, 128, 128], 100, team.letter, '#f4f3ee', team.letter));
 }
 
-/** Roughness (green) and metal (blue) of the gear. */
+/** Clear coat (red), roughness (green) and metal (blue) of the gear. */
 export function paintGearFinish(g: G, k: number, helmet: boolean) {
   g.scale(k, k);
-  const fill = (rough: number, metal: number, [x, y, w, h]: Region) => {
-    g.fillStyle = `rgb(0, ${Math.round(rough * 255)}, ${Math.round(metal * 255)})`;
+  const fill = (rough: number, metal: number, [x, y, w, h]: Region, coat = 0) => {
+    g.fillStyle = `rgb(${Math.round(coat * 255)}, ${Math.round(rough * 255)}, ${Math.round(metal * 255)})`;
     g.fillRect(x, y, w, h);
   };
   fill(0.8, 0, [0, 0, SHEET, SHEET]);
   fill(0.58, 0, GEAR.head);
   fill(0.58, 0, GEAR.skin);
-  fill(helmet ? 0.24 : 0.82, helmet ? 0.12 : 0, GEAR.crown);
-  fill(helmet ? 0.24 : 0.82, helmet ? 0.12 : 0, GEAR.visor);
-  fill(0.38, 0, GEAR.shoe);
+  fill(helmet ? 0.3 : 0.82, helmet ? 0.08 : 0, GEAR.crown, helmet ? 1 : 0);
+  fill(helmet ? 0.3 : 0.82, helmet ? 0.08 : 0, GEAR.visor, helmet ? 1 : 0);
+  if (helmet) {
+    // the vents and the ear hole are open, not lacquered
+    const [cx, cy, cw, ch] = GEAR.crown;
+    for (const u of [0.64, 0.7, 0.8, 0.86]) fill(0.9, 0, [cx + u * cw - 8, cy + ch * 0.42 - 18, 16, 36]);
+    fill(0.9, 0, [cx + 0.5 * cw - 16, cy + ch * 0.79 - 16, 32, 32]);
+  }
+  fill(0.38, 0, GEAR.shoe, 0.45);
   fill(0.55, 0, GEAR.sole);
   fill(0.46, 0, GEAR.palm);
   fill(0.5, 0, GEAR.back);
@@ -650,6 +706,30 @@ export function paintBat(g: G, w: number, h: number) {
     g.stroke();
   }
   g.globalAlpha = 1;
+  // the flame figure of the maple on the barrel: nested arches of dark late wood, sharp at their tips
+  for (let i = 0; i < 9; i++) {
+    const x = (spread(i * 17 + 3) * 0.9 + 0.05) * w;
+    const tip = h * (0.04 + 0.34 * spread(i * 5 + 1));
+    for (let j = 0; j < 4; j++) {
+      const half = 6 + j * 7;
+      g.globalAlpha = 0.16 - j * 0.03;
+      g.strokeStyle = '#4a220c';
+      g.lineWidth = 1.4;
+      g.beginPath();
+      g.moveTo(x - half, tip + 90 + j * 26);
+      g.quadraticCurveTo(x - half * 0.4, tip + j * 10, x, tip + j * 9);
+      g.quadraticCurveTo(x + half * 0.4, tip + j * 10, x + half, tip + 90 + j * 26);
+      g.stroke();
+    }
+  }
+  // the sheen of the lacquer along the barrel
+  const sheen = g.createLinearGradient(0, 0, w, 0);
+  sheen.addColorStop(0, 'rgba(255, 236, 200, 0)');
+  sheen.addColorStop(0.3, 'rgba(255, 236, 200, 0.07)');
+  sheen.addColorStop(0.36, 'rgba(255, 236, 200, 0)');
+  g.globalAlpha = 1;
+  g.fillStyle = sheen;
+  g.fillRect(0, 0, w, at(0.5));
   // the brand over the taper: a black band between two of silver
   g.fillStyle = '#101012';
   g.fillRect(0, at(0.56), w, h * 0.05);
@@ -674,7 +754,8 @@ export function paintBat(g: G, w: number, h: number) {
 }
 
 export function paintBatFinish(g: G, w: number, h: number) {
-  g.fillStyle = 'rgb(0, 82, 0)';
+  // satin lacquer on the wood, gloss on the brand, matte tape
+  g.fillStyle = 'rgb(0, 70, 0)';
   g.fillRect(0, 0, w, h);
   g.fillStyle = 'rgb(0, 70, 150)';
   g.fillRect(0, h * 0.44, w, h * 0.05);

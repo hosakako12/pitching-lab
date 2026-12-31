@@ -381,3 +381,23 @@ describe('drawing it', () => {
     expect(kept.size).toBe(0);
   });
 });
+
+describe('the finish of the gear', () => {
+  it('lacquers the batting helmet with a clear coat where its finish sheet says, and leaves caps matte', () => {
+    vi.stubGlobal('document', { createElement: () => ({ getContext: () => null }) });
+    const hard = batter();
+    const m = hard.gear.material as THREE.MeshPhysicalMaterial;
+    expect(m).toBeInstanceOf(THREE.MeshPhysicalMaterial);
+    expect(m.clearcoat).toBe(1);
+    expect(m.clearcoatMap).toBe(m.roughnessMap);
+    expect(m.clearcoatRoughness).toBeLessThan(0.15);
+    const cap = pitcher();
+    expect(cap.gear.material).not.toBeInstanceOf(THREE.MeshPhysicalMaterial);
+    // the bones still bend it
+    const shader = { vertexShader: THREE.ShaderLib.physical.vertexShader, fragmentShader: THREE.ShaderLib.physical.fragmentShader, uniforms: {} as Record<string, THREE.IUniform> };
+    compile(m, shader);
+    expect(shader.vertexShader).toContain('vec3 transformed = vec3(dot(row0');
+    hard.dispose();
+    cap.dispose();
+  });
+});
