@@ -1184,7 +1184,9 @@ export const BullpenCanvas3D: React.FC = () => {
       const clock = bullpenClock();
       const st = usePitchStore.getState();
       const res = st.currentResult;
-      const { lefty } = res.input;
+      const bat = st.bullpenRole === 'bat';
+      const challengeSet = bat && st.battingPitchMode === 'challenge' ? (st.activeChallenge ?? st.myArsenal) : null;
+      const lefty = challengeSet ? challengeSet.lefty : res.input.lefty;
       const phaseNow = st.bullpenPhase;
       const lock = st.bullpenLock;
       // keep it fluid on weaker phones, but never touch the picture while a ball is on its way
@@ -1198,7 +1200,6 @@ export const BullpenCanvas3D: React.FC = () => {
       }
 
       // --- the other side of the plate: whatever was in the air is gone
-      const bat = st.bullpenRole === 'bat';
       if (st.bullpenRole !== lastRole) {
         if (lastRole !== null) live = null;
         lastRole = st.bullpenRole;
@@ -1314,8 +1315,13 @@ export const BullpenCanvas3D: React.FC = () => {
         thrownInput = lock.input;
         release = releaseOf(lock.input, lock.profile);
       } else if (phaseNow === 'aim') {
-        thrownInput = res.input;
-        release = releaseOf(res.input, st.profile);
+        if (challengeSet && challengeSet.pitches.length > 0) {
+          thrownInput = { ...challengeSet.pitches[0].input, lefty: challengeSet.lefty };
+          release = releaseOf(thrownInput, challengeSet.profile);
+        } else {
+          thrownInput = res.input;
+          release = releaseOf(res.input, st.profile);
+        }
       } else if (live) {
         thrownInput = live.result.input;
         release = releaseOfPitch(live.result);

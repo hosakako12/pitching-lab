@@ -1,11 +1,13 @@
 import { useEffect, useMemo } from 'react';
-import { ScatterChart, SlidersHorizontal } from 'lucide-react';
+import { ScatterChart, SlidersHorizontal, Swords } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { appModeOf, goToMode } from './components/appMode';
 import { BreakCompass } from './components/BreakCompass';
 import { RandomPitchTitle } from './components/BattingPanels';
 import { BullpenLog, RecipeDeltaStrip } from './components/BullpenPanels';
+import { ChallengeSheetModal } from './components/ChallengeSheetModal';
 import { OWN_SPACE_AT_BAT, stopDisabled } from './components/disabledGuard';
+import { DuelResultCard, IncomingChallengeCard } from './components/DuelOverlays';
 import { signed } from './components/format';
 import { GameMenu, HomeButton, MenuButton } from './components/GameMenu';
 import { MovementPlotModal } from './components/MovementPlotModal';
@@ -20,6 +22,7 @@ import { ReleaseLabCanvas3D } from './render/ReleaseLabCanvas3D';
 import { FlightTrack } from './render/flightTrack';
 import { phaseLabel, T_MAX, wristAngles } from './render/releaseClip';
 import { TrajectoryCanvas3D } from './render/TrajectoryCanvas3D';
+import { readChallengeFromSearch } from './sim/challenge';
 import { selectAbPair, selectAtBatLive, selectComparison, usePitchStore, type CameraView, type ReleaseCameraAngle } from './store/usePitchStore';
 
 const RELEASE_VIEWS: Array<[ReleaseCameraAngle, string]> = [['behind', '一直線'], ['fingers', '指先'], ['side', '手首']];
@@ -40,13 +43,16 @@ export default function App() {
   // 投げる and 打つ: the ballpark fills the whole screen, every control floats over it or waits in ☰
   const bullpen = mode === 'pitch' || mode === 'bat';
   const bat = mode === 'bat';
-  // the pitch is kept from the batter: a mix, or either side of A/B対決
-  const random = bat && (s.battingPitchMode === 'random' ||
-    (s.battingPitchMode === 'ab' && (s.battingAb !== null || !!s.battingLast?.ab || selectAbPair(s) !== null)));
+  // the pitch is kept from the batter: a mix, a challenge arsenal, or either side of A/B対決
+  const random = bat && (
+    s.battingPitchMode === 'random' ||
+    s.battingPitchMode === 'challenge' ||
+    (s.battingPitchMode === 'ab' && (s.battingAb !== null || !!s.battingLast?.ab || selectAbPair(s) !== null))
+  );
   const diff = selectComparison(s);
   // a thumb steering the meet cursor must not land on a switch that calls the pitch off
   const steering = selectAtBatLive(s);
-  const covered = s.showMovementMap || s.showProfileSheet || s.menuOpen;
+  const covered = s.showMovementMap || s.showProfileSheet || s.showChallengeSheet || s.menuOpen;
   const t = s.isDragging ? 0 : Math.min(s.releaseTimeMs, cur.flightTimeMs);
   const wrist = wristAngles(cur, t);
   const inFlight = t > T_MAX + 0.05;
@@ -54,14 +60,22 @@ export default function App() {
   const track = useMemo(() => new FlightTrack(cur), [cur]);
 
   useEffect(() => {
+    if (typeof window !== 'undefined') {
+      const incoming = readChallengeFromSearch(window.location.search);
+      if (incoming) usePitchStore.getState().receiveIncomingChallenge(incoming);
+    }
+  }, []);
+
+  useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const st = usePitchStore.getState();
-      const modal = st.showMovementMap || st.showProfileSheet;
+      const modal = st.showMovementMap || st.showProfileSheet || st.showChallengeSheet;
       if (e.key === 'Escape') {
         // the top layer first: a sheet, then the menu, then the tuning sheet over the ballpark
         if (modal) {
           st.setShowMovementMap(false);
           st.setShowProfileSheet(false);
+          st.setShowChallengeSheet(false);
         } else if (st.menuOpen) st.setMenuOpen(false);
         else if (st.tuneOpen && st.cameraView === 'bullpen' && st.bullpenRole === 'pitch') st.setTuneOpen(false);
         return;
@@ -132,6 +146,9 @@ export default function App() {
                 </>
               ) : (
                 <>
+                  <button type="button" className="icon" onClick={() => s.setShowChallengeSheet(true)} aria-label="マイ投手・挑戦状">
+                    <Swords size={19} strokeWidth={1.5} />
+                  </button>
                   <button type="button" className="icon" onClick={() => s.setShowMovementMap(true)} aria-label="変化量">
                     <ScatterChart size={19} strokeWidth={1.5} />
                   </button>
@@ -147,6 +164,8 @@ export default function App() {
             <>
               {!bat && <BullpenLog />}
               {bat ? <BatDock /> : <PitchDock />}
+              {bat && <IncomingChallengeCard />}
+              {bat && <DuelResultCard />}
             </>
           ) : (
             <>
@@ -251,6 +270,7 @@ export default function App() {
       <GameMenu />
       <MovementPlotModal />
       <ProfileSheetModal />
+      <ChallengeSheetModal />
     </div>
   );
 }

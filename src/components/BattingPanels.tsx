@@ -1,16 +1,24 @@
 import React from 'react';
 import { averageJa, OUTCOME_JA, TIMING_JA } from '../sim/batting';
+import type { DuelState } from '../sim/duel';
 import { AB_NAMES, selectAbPair, selectAbStats, usePitchStore, type BattingOutcome } from '../store/usePitchStore';
 
 /** Title of the view while the pitcher keeps the pitch to himself: nothing about it until it is over. */
 export const RandomPitchTitle: React.FC = () => {
   const last = usePitchStore((s) => s.battingLast);
-  const ab = usePitchStore((s) => s.battingPitchMode === 'ab');
+  const mode = usePitchStore((s) => s.battingPitchMode);
+  const challenge = usePitchStore((s) => s.activeChallenge ?? s.myArsenal);
+  const ab = mode === 'ab';
+  const isChallenge = mode === 'challenge';
   if (!last) {
     return (
       <>
-        <h1>{ab ? 'A/B対決' : 'ランダム'}</h1>
-        <p>{ab ? 'どちらかは打ったあとに' : '球種は打ったあとに表示'}</p>
+        <h1>{isChallenge ? `挑戦状: ${challenge.name}` : ab ? 'A/B対決' : 'ランダム'}</h1>
+        <p>
+          {isChallenge
+            ? `${challenge.lefty ? '左投' : '右投'} · ${challenge.pitches.length}球種 · 打ったあとに表示`
+            : ab ? 'どちらかは打ったあとに' : '球種は打ったあとに表示'}
+        </p>
       </>
     );
   }
@@ -20,9 +28,55 @@ export const RandomPitchTitle: React.FC = () => {
       <h1>{last.ab ? `${last.ab} ${AB_NAMES[last.ab]}` : pitchLabelJa}</h1>
       <p>
         {release.kmh.toFixed(0)}<small>km/h</small>
-        {last.ab ? <span className="kind">{pitchLabelJa}</span> : <span className="rpm">{Math.round(release.rpm)}<small>rpm</small></span>}
+        {last.ab
+          ? <span className="kind">{pitchLabelJa}</span>
+          : <span className="rpm">{Math.round(release.rpm)}<small>rpm</small></span>}
       </p>
     </>
+  );
+};
+
+/** Compact ProSpi A-style BSO count + mini base diamond + score HUD for serious matches. */
+const DuelScorebug: React.FC<{ duel: DuelState }> = ({ duel }) => {
+  const [b1, b2, b3] = duel.bases;
+  return (
+    <div className="scorebug" aria-label="試合状況">
+      <div className="scorebug-left">
+        <span className="scorebug-tag">{duel.format === 'atbat' ? '1打席' : '1回'}</span>
+        <div className="bso" aria-label={`カウント ${duel.balls}ボール ${duel.strikes}ストライク ${duel.outs}アウト`}>
+          <div className="bso-row">
+            <b>B</b>
+            {[0, 1, 2].map((i) => <i key={i} className={i < duel.balls ? 'dot b on' : 'dot b'} />)}
+          </div>
+          <div className="bso-row">
+            <b>S</b>
+            {[0, 1].map((i) => <i key={i} className={i < duel.strikes ? 'dot s on' : 'dot s'} />)}
+          </div>
+          {duel.format === 'inning' && (
+            <div className="bso-row">
+              <b>O</b>
+              {[0, 1].map((i) => <i key={i} className={i < duel.outs ? 'dot o on' : 'dot o'} />)}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {duel.format === 'inning' && (
+        <svg className="diamond" viewBox="0 0 40 30" aria-label={`走者 ${b1 ? '1塁 ' : ''}${b2 ? '2塁 ' : ''}${b3 ? '3塁' : !b1 && !b2 ? 'なし' : ''}`}>
+          <rect x="16" y="3" width="8" height="8" transform="rotate(45 20 7)" className={b2 ? 'base on' : 'base'} />
+          <rect x="25" y="12" width="8" height="8" transform="rotate(45 29 16)" className={b1 ? 'base on' : 'base'} />
+          <rect x="7" y="12" width="8" height="8" transform="rotate(45 11 16)" className={b3 ? 'base on' : 'base'} />
+        </svg>
+      )}
+
+      <dl className="scorebug-nums">
+        {duel.format === 'inning' && (
+          <div><dt>得点</dt><dd>{duel.runs}</dd></div>
+        )}
+        <div><dt>安打</dt><dd>{duel.hits}</dd></div>
+        <div><dt>球数</dt><dd>{duel.pitches}</dd></div>
+      </dl>
+    </div>
   );
 };
 
@@ -43,9 +97,11 @@ const AbReadout: React.FC = () => {
 
 /** The session at bat, in the place of the read-out over the field. */
 export const BattingReadout: React.FC = () => {
+  const duel = usePitchStore((s) => s.duelState);
   const stats = usePitchStore((s) => s.battingStats);
   const mode = usePitchStore((s) => s.battingPitchMode);
   const pair = usePitchStore((s) => (s.bullpenPhase !== 'aim' && s.battingAb !== null) || selectAbPair(s) !== null);
+  if (duel) return <DuelScorebug duel={duel} />;
   if (mode === 'ab') return pair ? <AbReadout /> : <p className="ab-hint">ピン留めか握りを調整するとA/B対戦できます</p>;
   return (
     <>
@@ -82,13 +138,16 @@ function missOf({ result: { outcome, timing, missX, missZ } }: BattingOutcome): 
 export const BattingCallout: React.FC = () => {
   const phase = usePitchStore((s) => s.bullpenPhase);
   const last = usePitchStore((s) => s.battingLast);
-  if (phase !== 'result' || !last) return null;
+  const duelEvent = usePitchStore((s) => s.duelState?.lastEventJa ?? null);
+  const duelOver = usePitchStore((s) => s.duelState?.over ?? false);
+  if (phase !== 'result' || !last || duelOver) return null;
   const { outcome, timing, contact } = last.result;
   const detail = flightOf(last) ?? missOf(last);
+  const headline = duelEvent ?? OUTCOME_JA[outcome];
   return (
     <div key={last.n} className={`callout bat ${outcome}`} role="status">
       <span className="call">
-        {OUTCOME_JA[outcome]}
+        {headline}
         {timing && <em>{TIMING_JA[timing]}</em>}
         {contact?.sweet && <em>真芯</em>}
         {last.ab && <em className={`side ${last.ab}`}>{last.ab} {AB_NAMES[last.ab]}</em>}

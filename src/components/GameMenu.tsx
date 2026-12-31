@@ -1,16 +1,24 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Home, Menu, ScatterChart, SlidersHorizontal, X } from 'lucide-react';
+import { Home, Menu, ScatterChart, SlidersHorizontal, Swords, X } from 'lucide-react';
 import { uiTick } from '../audio/uiTick';
 import { SWING_STYLES } from '../sim/batting';
 import { findRecipe } from '../sim/bullpen';
 import type { CompareMode } from '../sim/pitchModel';
-import { selectAbPair, selectAtBatLive, selectPinName, usePitchStore, type BattingPitchMode } from '../store/usePitchStore';
+import {
+  selectAbPair, selectAtBatLive, selectPinName, usePitchStore,
+  type BattingMatchMode, type BattingPitchMode,
+} from '../store/usePitchStore';
 import { goToMode, useAppMode, type AppMode } from './appMode';
 import { stopDisabled } from './disabledGuard';
 import { PitchStrip, TunePanel } from './PitchDeck';
 
 const MODES: Array<[AppMode, string]> = [['release', '手元'], ['flight', '弾道'], ['pitch', '投げる'], ['bat', '打つ']];
-const PITCH_MODES: Array<[BattingPitchMode, string]> = [['fixed', '球種固定'], ['random', 'ランダム'], ['ab', 'A/B混ぜる']];
+const PITCH_MODES: Array<[BattingPitchMode, string]> = [
+  ['fixed', '球種固定'], ['random', 'ランダム'], ['ab', 'A/B混ぜる'], ['challenge', '挑戦状'],
+];
+const MATCH_MODES: Array<[BattingMatchMode, string]> = [
+  ['free', 'フリー打撃'], ['atbat', '1打席'], ['inning', '1イニング'],
+];
 const AIM_MODES: Array<[CompareMode, string]> = [['aim_zone', 'コース狙い'], ['same_launch', '同じ投げ出し']];
 
 /**
@@ -101,15 +109,22 @@ const AbNote: React.FC = () => {
 };
 
 /** 打撃設定: the pitch, the course, the swing and the rhythm of batting practice. */
-const BattingSettings: React.FC = () => {
+const BattingSettings: React.FC<{ onOpenChallenge: () => void }> = ({ onOpenChallenge }) => {
   const s = usePitchStore();
   const live = selectAtBatLive(s);
+  const arsenal = s.activeChallenge ?? s.myArsenal;
   return (
     <section className="menu-group" aria-label="打撃設定">
       <h3>打撃設定</h3>
+      <Choice label="勝負ルール" value={s.battingMatchMode} options={MATCH_MODES} onPick={s.setBattingMatchMode} disabled={live} />
       <Choice label="球種" value={s.battingPitchMode} options={PITCH_MODES} onPick={s.setBattingPitchMode} disabled={live} />
       {s.battingPitchMode === 'ab' && <AbNote />}
-      {s.battingPitchMode !== 'random' && (
+      {s.battingPitchMode === 'challenge' && (
+        <p className="menu-note">
+          対戦投手: {arsenal.name}（{arsenal.lefty ? '左投' : '右投'} · {arsenal.pitches.length}球種）。カウントに応じて配球します
+        </p>
+      )}
+      {s.battingPitchMode !== 'random' && s.battingPitchMode !== 'challenge' && (
         <Choice
           label="コース" value={s.battingCourseRandom}
           options={[[false, 'コース固定'], [true, 'コースランダム']]} onPick={s.setBattingCourseRandom}
@@ -126,6 +141,9 @@ const BattingSettings: React.FC = () => {
       <div className="menu-actions">
         <button type="button" className="menu-action" aria-disabled={s.battingCount === 0} onClick={s.resetBattingStats}>
           成績リセット
+        </button>
+        <button type="button" className="menu-action accent" onClick={onOpenChallenge}>
+          マイ投手・挑戦状
         </button>
       </div>
     </section>
@@ -187,6 +205,7 @@ const Drawer: React.FC = () => {
     usePitchStore.getState().setMenuOpen(false);
   };
   const random = usePitchStore((s) => s.battingPitchMode === 'random');
+  const challengeMode = usePitchStore((s) => s.battingPitchMode === 'challenge');
   const box = useRef<HTMLDivElement>(null);
   // read while rendering: once the page is inert the opener has already lost its focus
   const [opener] = useState(() => (typeof document === 'undefined' ? null : document.activeElement));
@@ -197,10 +216,11 @@ const Drawer: React.FC = () => {
     };
   }, [opener]);
   // a sheet opened from here takes the menu's place, so the pitcher never gets a moment to throw in between
-  const openSheet = (which: 'map' | 'profile') => {
+  const openSheet = (which: 'map' | 'profile' | 'challenge') => {
     const st = usePitchStore.getState();
     if (which === 'map') st.setShowMovementMap(true);
-    else st.setShowProfileSheet(true);
+    else if (which === 'profile') st.setShowProfileSheet(true);
+    else st.setShowChallengeSheet(true);
     st.setMenuOpen(false);
   };
   const bat = mode === 'bat';
@@ -238,19 +258,24 @@ const Drawer: React.FC = () => {
           </nav>
         </section>
 
-        {bat ? <BattingSettings /> : <PitchingSettings />}
+        {bat ? <BattingSettings onOpenChallenge={() => openSheet('challenge')} /> : <PitchingSettings />}
 
         <SoundSettings />
 
-        <section className="menu-group" aria-label="球種・握り調整">
-          <h3>球種・握り調整</h3>
-          {!(bat && random) && <PitchStrip className="menu-strip" />}
-          <TunePanel random={bat && random} className="menu-tune" pin={bat} />
-        </section>
+        {!(bat && challengeMode) && (
+          <section className="menu-group" aria-label="球種・握り調整">
+            <h3>球種・握り調整</h3>
+            {!(bat && random) && <PitchStrip className="menu-strip" />}
+            <TunePanel random={bat && random} className="menu-tune" pin={bat} />
+          </section>
+        )}
 
         <section className="menu-group" aria-label="その他">
           <h3>その他</h3>
           <div className="menu-links">
+            <button type="button" className="menu-link" onClick={() => openSheet('challenge')}>
+              <Swords size={17} strokeWidth={1.6} aria-hidden="true" />マイ投手・挑戦状
+            </button>
             <button
               type="button" className="menu-link" onClick={() => {
                 close();

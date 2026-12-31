@@ -1,0 +1,187 @@
+import React, { useMemo, useState } from 'react';
+import { Check, Copy, RotateCcw, Swords } from 'lucide-react';
+import { uiTick } from '../audio/uiTick';
+import { DUEL_FORMAT_JA, summarizeDuel } from '../sim/duel';
+import { toRelease } from '../sim/pitchModel';
+import { usePitchStore } from '../store/usePitchStore';
+
+/** Overlay shown when landing on a `?challenge=...` URL before the first pitch is thrown. */
+export const IncomingChallengeCard: React.FC = () => {
+  const incoming = usePitchStore((s) => s.incomingChallenge);
+  const startChallengeDuel = usePitchStore((s) => s.startChallengeDuel);
+  const dismissIncomingChallenge = usePitchStore((s) => s.dismissIncomingChallenge);
+
+  const maxKmh = useMemo(() => {
+    if (!incoming) return 0;
+    return Math.round(
+      Math.max(
+        ...incoming.pitches.map((p) => toRelease({ ...p.input, lefty: incoming.lefty }, incoming.profile).kmh),
+      ),
+    );
+  }, [incoming]);
+
+  if (!incoming) return null;
+
+  return (
+    <div className="duel-overlay" role="dialog" aria-modal="true" aria-label="挑戦状が届きました">
+      <div className="duel-card incoming">
+        <span className="duel-eyebrow">
+          <Swords size={13} strokeWidth={2} aria-hidden="true" />
+          挑戦状が届きました
+        </span>
+        <h2>{incoming.name}</h2>
+        <p className="duel-sub">
+          {incoming.lefty ? '左投' : '右投'} · 最速 {maxKmh} km/h · 持ち球 {incoming.pitches.length}球種 · {DUEL_FORMAT_JA[incoming.format]}
+        </p>
+        <div className="duel-chips" aria-label="持ち球">
+          {incoming.pitches.map((p, i) => (
+            <span key={`${p.recipeId}-${i}`} className="duel-chip">{p.labelJa}</span>
+          ))}
+        </div>
+        <div className="duel-card-actions">
+          <button
+            type="button"
+            className="duel-btn primary"
+            onClick={() => {
+              uiTick('throw');
+              startChallengeDuel(incoming, true);
+            }}
+          >
+            挑戦を受ける
+          </button>
+          <button
+            type="button"
+            className="duel-btn ghost"
+            onClick={() => {
+              uiTick('menu');
+              dismissIncomingChallenge();
+            }}
+          >
+            通常練習に戻る
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/** Serious match summary card shown once a 1-at-bat or 1-inning match ends. */
+export const DuelResultCard: React.FC = () => {
+  const duel = usePitchStore((s) => s.duelState);
+  const phase = usePitchStore((s) => s.bullpenPhase);
+  const mode = usePitchStore((s) => s.battingPitchMode);
+  const challenge = usePitchStore((s) => s.activeChallenge);
+  const restartDuel = usePitchStore((s) => s.restartDuel);
+  const setShowChallengeSheet = usePitchStore((s) => s.setShowChallengeSheet);
+  const exitChallengeToFree = usePitchStore((s) => s.exitChallengeToFree);
+  const [copied, setCopied] = useState(false);
+
+  const summary = useMemo(() => (duel ? summarizeDuel(duel) : null), [duel]);
+
+  if (!duel || !duel.over || phase === 'play' || !summary) return null;
+
+  const challengeName = mode === 'challenge' && challenge ? challenge.name : undefined;
+
+  const handleCopy = async () => {
+    uiTick('toggle');
+    const text = summary.shareTextJa(challengeName);
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        setCopied(true);
+        setTimeout(() => setCopied(false), 2000);
+      }
+    } catch {
+      // ignore clipboard unavailability
+    }
+  };
+
+  return (
+    <div className="duel-overlay" role="dialog" aria-modal="true" aria-label="真剣勝負の結果">
+      <div className="duel-card result">
+        <span className="duel-eyebrow">
+          {challengeName ? `挑戦状: ${challengeName} · ` : ''}
+          {duel.format === 'atbat' ? '1打席決着' : '1イニング終了'}
+        </span>
+        <h2>{duel.format === 'atbat' ? (duel.lastEventJa ?? '打席終了') : `${duel.runs} 得点`}</h2>
+        {duel.format === 'inning' && duel.lastEventJa && (
+          <p className="duel-sub">{duel.lastEventJa}</p>
+        )}
+
+        <dl className="duel-stats">
+          <div>
+            <dt>得点</dt>
+            <dd>{duel.runs}</dd>
+          </div>
+          <div>
+            <dt>安打 / HR</dt>
+            <dd>{duel.hits}<small> ({duel.hrs}HR)</small></dd>
+          </div>
+          <div>
+            <dt>三振 / 四球</dt>
+            <dd>{duel.strikeouts}<small> / {duel.walks}</small></dd>
+          </div>
+          <div>
+            <dt>空振り率</dt>
+            <dd>{summary.whiffRatePct}<small>%</small></dd>
+          </div>
+          <div>
+            <dt>タイミング誤差</dt>
+            <dd>{summary.avgTimingErrMs !== null ? `${summary.avgTimingErrMs}` : '—'}<small>{summary.avgTimingErrMs !== null ? 'ms' : ''}</small></dd>
+          </div>
+          <div>
+            <dt>球数 / 最速</dt>
+            <dd>{duel.pitches}<small>球{summary.maxKmh !== null ? ` · ${summary.maxKmh}km/h` : ''}</small></dd>
+          </div>
+        </dl>
+
+        {summary.toughestPitchJa && (
+          <p className="duel-toughest">
+            最も手強かった球: <strong>{summary.toughestPitchJa}</strong>
+          </p>
+        )}
+
+        <div className="duel-card-actions">
+          <button
+            type="button"
+            className="duel-btn primary"
+            onClick={() => {
+              uiTick('throw');
+              restartDuel();
+            }}
+          >
+            <RotateCcw size={15} strokeWidth={2} aria-hidden="true" />
+            <span>もう一度挑戦</span>
+          </button>
+          <div className="duel-btn-pair">
+            <button type="button" className="duel-btn secondary" onClick={handleCopy}>
+              {copied ? <Check size={14} strokeWidth={2.2} aria-hidden="true" /> : <Copy size={14} strokeWidth={1.9} aria-hidden="true" />}
+              <span>{copied ? 'コピー済' : '結果をコピー'}</span>
+            </button>
+            <button
+              type="button"
+              className="duel-btn secondary"
+              onClick={() => {
+                uiTick('menu');
+                setShowChallengeSheet(true);
+              }}
+            >
+              <Swords size={14} strokeWidth={1.9} aria-hidden="true" />
+              <span>自分の挑戦状を作る</span>
+            </button>
+          </div>
+          <button
+            type="button"
+            className="duel-btn ghost"
+            onClick={() => {
+              uiTick('menu');
+              exitChallengeToFree();
+            }}
+          >
+            通常練習に戻る
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};

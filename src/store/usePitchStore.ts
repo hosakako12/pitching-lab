@@ -24,7 +24,13 @@ import {
   addToStats, battingFlight, evaluateSwing, evaluateTake, NO_STATS, pickBattingCourse, pickRandomBattingPitch, SWING_LEAD_MS,
   type BattingStats, type SwingResult, type SwingStyle,
 } from '../sim/batting';
+import {
+  ARSENAL_MAX, ARSENAL_MIN, CHALLENGE_NAME_MAX, defaultArsenal, pickChallengePitch, sanitizeChallenge,
+  type ArsenalPitch, type ChallengeArsenal,
+} from '../sim/challenge';
+import { advanceDuel, createDuelState, type DuelFormat, type DuelState } from '../sim/duel';
 import { fieldingPlayOf, playDurationS, playRevealS, PLAY_MAX_S } from '../sim/fielding';
+import { sampleAtY, Y_DECISION } from '../sim/physics';
 import { SeededRng } from '../sim/rng';
 import { bounded, mergeInput, mergeProfile, TARGET_LIMITS } from '../sim/sanitize';
 
@@ -41,9 +47,10 @@ export const RESULT_HOLD_MS = 1300;
 
 /** Which side of the bullpen the player is on: the mound, or the batter's box. */
 export type BullpenRole = 'pitch' | 'bat';
-/** Batting practice: the pitch set up in the deck every time, a mix the pitcher chooses and keeps to
- * himself, or a blind test between the pitch on hand and the one it is compared with. */
-export type BattingPitchMode = 'fixed' | 'random' | 'ab';
+/** Batting practice: fixed pitch, full random mix, blind A/B test, or a crafted 2-4 pitch challenge arsenal. */
+export type BattingPitchMode = 'fixed' | 'random' | 'ab' | 'challenge';
+/** Batting match rules: free practice, single at-bat serious duel, or 1-inning (3 outs) serious match. */
+export type BattingMatchMode = 'free' | DuelFormat;
 /** A/B対決: A is the pitch compared with (pinned, or the recipe), B the one on hand. */
 export type AbSide = 'A' | 'B';
 export const AB_NAMES: Record<AbSide, string> = { A: '基準', B: '作った球' };
@@ -181,6 +188,7 @@ interface PitchStoreState {
   commentaryEnabled: boolean;
   showMovementMap: boolean;
   showProfileSheet: boolean;
+  showChallengeSheet: boolean;
 
   currentResult: PitchSimulationResult;
   /** この球を基準に: what every view compares the pitch on hand with. Null = the recipe it was built from */
@@ -248,6 +256,20 @@ interface PitchStoreState {
   battingAutoPitch: boolean;
   /** bullpenClock() when the pitcher throws by himself, 0 when he is not about to */
   battingAutoAt: number;
+  /** Serious match rule (free practice / 1打席勝負 / 1イニング勝負), orthogonal to battingPitchMode */
+  battingMatchMode: BattingMatchMode;
+  /** Active serious match state (non-null whenever battingMatchMode !== 'free') */
+  duelState: DuelState | null;
+  /** Previous resolved pitch in the current duel for Y_DECISION tunneling telemetry */
+  duelPrevPitch: PitchSimulationResult | null;
+  /** Last pitch index thrown by the challenge AI to improve sequencing variety */
+  challengePrevIndex: number | null;
+  /** User's crafted 2-4 pitch arsenal for self-testing & URL challenge sharing */
+  myArsenal: ChallengeArsenal;
+  /** Currently active challenge pitcher being faced (from URL or self-test) */
+  activeChallenge: ChallengeArsenal | null;
+  /** Pending challenge received via ?challenge=... URL, waiting for user acceptance */
+  incomingChallenge: ChallengeArsenal | null;
 
   /** ☰ the menu drawer over 投げる / 打つ */
   menuOpen: boolean;
@@ -282,6 +304,7 @@ interface PitchStoreState {
   setCommentaryEnabled: (enabled: boolean) => void;
   setShowMovementMap: (show: boolean) => void;
   setShowProfileSheet: (show: boolean) => void;
+  setShowChallengeSheet: (show: boolean) => void;
   setDragging: (dragging: boolean) => void;
   /** The drag was taken away from the finger (a scroll, a call): the setup it started from comes back */
   cancelDrag: () => void;
@@ -331,6 +354,16 @@ interface PitchStoreState {
   resetBattingStats: () => void;
   /** 自動投球 ON / OFF. Off, the batter asks for every pitch with 次の球 (or the space bar). */
   setBattingAutoPitch: (on: boolean) => void;
+  setBattingMatchMode: (mode: BattingMatchMode) => void;
+  restartDuel: () => void;
+  addCurrentPitchToArsenal: () => void;
+  removeArsenalPitch: (index: number) => void;
+  updateArsenalMeta: (patch: Partial<Pick<ChallengeArsenal, 'name' | 'format'>>) => void;
+  resetMyArsenal: () => void;
+  startChallengeDuel: (arsenal: ChallengeArsenal, fromIncoming?: boolean) => void;
+  receiveIncomingChallenge: (arsenal: ChallengeArsenal) => void;
+  dismissIncomingChallenge: () => void;
+  exitChallengeToFree: () => void;
   setMenuOpen: (open: boolean) => void;
   setTuneOpen: (open: boolean) => void;
   setPageHidden: (hidden: boolean) => void;
@@ -364,9 +397,31 @@ function computeResult(
   });
 }
 
+const ARSENAL_STORAGE_KEY = 'pitching-lab:arsenal:v1';
+
+function loadMyArsenal(): ChallengeArsenal {
+  try {
+    if (typeof localStorage === 'undefined') return defaultArsenal();
+    const raw = localStorage.getItem(ARSENAL_STORAGE_KEY);
+    if (!raw) return defaultArsenal();
+    return sanitizeChallenge(JSON.parse(raw)) ?? defaultArsenal();
+  } catch {
+    return defaultArsenal();
+  }
+}
+
+function saveMyArsenal(arsenal: ChallengeArsenal) {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(ARSENAL_STORAGE_KEY, JSON.stringify(arsenal));
+  } catch {
+    // ignore storage quota / private-browsing failures
+  }
+}
+
 /** Whether a pitch started now goes where the batter is not told. */
 const hidesCourse = (s: Pick<PitchStoreState, 'battingPitchMode' | 'battingCourseRandom'>): boolean =>
-  s.battingPitchMode === 'random' || s.battingCourseRandom;
+  s.battingPitchMode === 'random' || s.battingPitchMode === 'challenge' || s.battingCourseRandom;
 
 /** Launch rule of the view on screen. At bat, the pitcher always hits his spot. */
 const launchMode = (s: Pick<PitchStoreState, 'cameraView' | 'compareMode' | 'bullpenAimMode' | 'bullpenRole'>): CompareMode =>
@@ -415,6 +470,7 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
   commentaryEnabled: true,
   showMovementMap: false,
   showProfileSheet: false,
+  showChallengeSheet: false,
 
   currentResult: initialResult,
   pinnedInput: null,
@@ -452,6 +508,13 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
   battingResultAt: 0,
   battingAutoPitch: true,
   battingAutoAt: 0,
+  battingMatchMode: 'free',
+  duelState: null,
+  duelPrevPitch: null,
+  challengePrevIndex: null,
+  myArsenal: loadMyArsenal(),
+  activeChallenge: null,
+  incomingChallenge: null,
   menuOpen: false,
   tuneOpen: false,
   pageHidden: false,
@@ -694,6 +757,7 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
   setCommentaryEnabled: (commentaryEnabled) => set({ commentaryEnabled }),
   setShowMovementMap: (showMovementMap) => pausing(() => set({ showMovementMap })),
   setShowProfileSheet: (showProfileSheet) => pausing(() => set({ showProfileSheet })),
+  setShowChallengeSheet: (showChallengeSheet) => pausing(() => set({ showChallengeSheet })),
   setDragging: (isDragging) => {
     const s = get();
     if (isDragging === s.isDragging) return;
@@ -853,6 +917,7 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
 
   battingReaim: () => {
     const s = get();
+    if (s.duelState?.over || s.incomingChallenge !== null) return false;
     // the ball that was hit is still in play: the play is watched out, and told, before anything else
     if (s.bullpenRole === 'bat' && s.bullpenPhase === 'play') return false;
     if (s.bullpenRole !== 'bat' || s.bullpenPhase !== 'result') return true;
@@ -870,6 +935,7 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
   startBattingPitch: (seed = Math.floor(Math.random() * 2 ** 32)) => {
     const s = get();
     if (s.cameraView !== 'bullpen' || s.bullpenRole !== 'bat') return;
+    if (s.duelState?.over || s.incomingChallenge !== null) return;
     if (s.bullpenPhase === 'delivery' || s.bullpenPhase === 'flight' || s.bullpenPhase === 'play') return;
     const now = bullpenClock();
     const setup = { ...lockOf(s), aimMode: 'aim_zone' as const, scatter: false, seed };
@@ -877,7 +943,22 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
     // the same seed always throws the same side; its own draw leaves the course untouched
     const ab: AbSide | null = pair && (new SeededRng(seed ^ AB_SALT).next() < 0.5 ? 'A' : 'B');
     let lock: BullpenLock;
-    if (s.battingPitchMode === 'random') {
+    let nextChallengeIndex = s.challengePrevIndex;
+    if (s.battingPitchMode === 'challenge') {
+      const arsenal = s.activeChallenge ?? s.myArsenal;
+      const duelForPick = s.duelState ?? createDuelState(arsenal.format);
+      const picked = pickChallengePitch(arsenal, duelForPick, s.challengePrevIndex, new SeededRng(seed));
+      nextChallengeIndex = picked.index;
+      lock = {
+        ...setup,
+        input: picked.input,
+        profile: arsenal.profile,
+        targetX: picked.targetX,
+        targetZ: picked.targetZ,
+        disableSsw: false,
+        baseRecipeId: picked.pitch.recipeId,
+      };
+    } else if (s.battingPitchMode === 'random') {
       const { recipeId, input, targetX, targetZ } = pickRandomBattingPitch(seed, s.input);
       lock = { ...setup, input, targetX, targetZ, disableSsw: false, baseRecipeId: recipeId };
     } else if (s.battingCourseRandom) {
@@ -896,6 +977,7 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
       battingSecret: hidesCourse(s),
       ...NO_PITCH,
       battingAb: ab,
+      challengePrevIndex: nextChallengeIndex,
       ...(abKey === s.abKey ? {} : { abKey, abStats: NO_AB_STATS }),
       // straight from the result: the cursor is still where the last pitch was met
       ...(s.bullpenPhase === 'result' ? { battingCursor: TARGET_HOME } : {}),
@@ -950,6 +1032,7 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
   triggerPracticeSwing: (liftedAt) => {
     const s = get();
     if (s.cameraView !== 'bullpen' || s.bullpenRole !== 'bat') return;
+    if (s.duelState?.over || s.incomingChallenge !== null) return;
     if (s.bullpenPhase === 'flight' || s.bullpenPhase === 'play') return;
     const now = bullpenClock();
     if (s.bullpenPhase === 'result' && now - s.battingResultAt < BATTING_GUARD_MS) return;
@@ -959,6 +1042,7 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
 
   battingAction: () => {
     const s = get();
+    if (s.duelState?.over || s.incomingChallenge !== null) return;
     if (s.bullpenPhase === 'flight') s.triggerBattingSwing();
     // the ball that was hit is watched out
     else if (s.bullpenPhase === 'play') return;
@@ -967,12 +1051,15 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
 
   resetBattingStats: () => {
     // the pitch under way still counts, as the first of the new session
-    const { bullpenPhase: phase } = get();
+    const { bullpenPhase: phase, battingMatchMode } = get();
     set({
       battingStats: NO_STATS,
       abStats: NO_AB_STATS,
       battingCount: phase === 'flight' || phase === 'play' ? 1 : 0,
       ...(phase === 'aim' ? { battingLast: null } : {}),
+      ...(battingMatchMode !== 'free'
+        ? { duelState: createDuelState(battingMatchMode), duelPrevPitch: null, challengePrevIndex: null }
+        : {}),
     });
   },
 
@@ -981,6 +1068,188 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
     set({ battingAutoPitch });
     syncAutoPitch(BATTING_RESUME_MS);
   },
+
+  setBattingMatchMode: (battingMatchMode) => {
+    const s = get();
+    cancelBullpenTimer();
+    cancelAutoPitch();
+    set({
+      battingMatchMode,
+      duelState: battingMatchMode === 'free' ? null : createDuelState(battingMatchMode),
+      duelPrevPitch: null,
+      challengePrevIndex: null,
+      bullpenPhase: 'aim',
+      bullpenLock: null,
+      battingCursor: TARGET_HOME,
+      ...NO_PITCH,
+    });
+    if (s.cameraView === 'bullpen' && s.bullpenRole === 'bat') syncAutoPitch(BATTING_FIRST_MS);
+  },
+
+  restartDuel: () => {
+    const s = get();
+    const format: DuelFormat = s.battingMatchMode === 'free' ? (s.activeChallenge?.format ?? 'inning') : s.battingMatchMode;
+    cancelBullpenTimer();
+    cancelAutoPitch();
+    set({
+      battingMatchMode: format,
+      duelState: createDuelState(format),
+      duelPrevPitch: null,
+      challengePrevIndex: null,
+      bullpenPhase: 'aim',
+      bullpenLock: null,
+      battingCursor: TARGET_HOME,
+      ...NO_PITCH,
+    });
+    syncAutoPitch(BATTING_FIRST_MS);
+  },
+
+  addCurrentPitchToArsenal: () => {
+    const s = get();
+    if (s.myArsenal.pitches.length >= ARSENAL_MAX) return;
+    const { lefty: _, ...inputNoLefty } = s.input;
+    const nextPitch: ArsenalPitch = {
+      recipeId: s.baseRecipeId,
+      labelJa: s.currentResult.pitchLabelJa,
+      input: inputNoLefty,
+    };
+    const nextArsenal: ChallengeArsenal = {
+      ...s.myArsenal,
+      lefty: s.input.lefty,
+      profile: { ...s.profile },
+      pitches: [...s.myArsenal.pitches, nextPitch],
+    };
+    saveMyArsenal(nextArsenal);
+    set({ myArsenal: nextArsenal });
+  },
+
+  removeArsenalPitch: (index) => {
+    const s = get();
+    if (s.myArsenal.pitches.length <= ARSENAL_MIN) return;
+    if (index < 0 || index >= s.myArsenal.pitches.length) return;
+    const nextPitches = s.myArsenal.pitches.filter((_, i) => i !== index);
+    const nextArsenal: ChallengeArsenal = { ...s.myArsenal, pitches: nextPitches };
+    saveMyArsenal(nextArsenal);
+    set({ myArsenal: nextArsenal });
+  },
+
+  updateArsenalMeta: (patch) => {
+    const s = get();
+    const nextName = patch.name !== undefined ? patch.name.slice(0, CHALLENGE_NAME_MAX) : s.myArsenal.name;
+    const nextFormat = patch.format ?? s.myArsenal.format;
+    const nextArsenal: ChallengeArsenal = {
+      ...s.myArsenal,
+      name: nextName,
+      format: nextFormat,
+      lefty: s.input.lefty,
+      profile: { ...s.profile },
+    };
+    saveMyArsenal(nextArsenal);
+    set({ myArsenal: nextArsenal });
+  },
+
+  resetMyArsenal: () => {
+    const s = get();
+    const nextArsenal = defaultArsenal(s.profile, s.input.lefty);
+    saveMyArsenal(nextArsenal);
+    set({ myArsenal: nextArsenal });
+  },
+
+  startChallengeDuel: (arsenal, _fromIncoming = false) => {
+    const s = get();
+    const inBullpen = s.cameraView === 'bullpen';
+    cancelBullpenTimer();
+    cancelAutoPitch();
+    const [targetX, targetZ] = inBullpen ? [s.targetX, s.targetZ] : s.parkedTarget;
+    const parkedTarget: [number, number] = inBullpen ? s.parkedTarget : [s.targetX, s.targetZ];
+    const next = {
+      cameraView: 'bullpen' as const,
+      bullpenRole: 'bat' as const,
+      targetX,
+      targetZ,
+      parkedTarget,
+      isDragging: false,
+      moveReadout: false,
+      bullpenPhase: 'aim' as const,
+      bullpenLock: null,
+      battingCursor: TARGET_HOME,
+      ...NO_PITCH,
+      battingPitchMode: 'challenge' as const,
+      battingMatchMode: arsenal.format,
+      duelState: createDuelState(arsenal.format),
+      duelPrevPitch: null,
+      challengePrevIndex: null,
+      activeChallenge: arsenal,
+      incomingChallenge: null,
+      showChallengeSheet: false,
+      menuOpen: false,
+    };
+    const nextRes = recompute({ ...s, ...next });
+    set({ ...next, currentResult: nextRes, ...(s.releasePlaying ? {} : retime(s, nextRes)) });
+    syncAutoPitch(BATTING_FIRST_MS);
+  },
+
+  receiveIncomingChallenge: (arsenal) => {
+    const s = get();
+    const inBullpen = s.cameraView === 'bullpen';
+    cancelBullpenTimer();
+    cancelAutoPitch();
+    const [targetX, targetZ] = inBullpen ? [s.targetX, s.targetZ] : s.parkedTarget;
+    const parkedTarget: [number, number] = inBullpen ? s.parkedTarget : [s.targetX, s.targetZ];
+    const next = {
+      cameraView: 'bullpen' as const,
+      bullpenRole: 'bat' as const,
+      targetX,
+      targetZ,
+      parkedTarget,
+      isDragging: false,
+      moveReadout: false,
+      bullpenPhase: 'aim' as const,
+      bullpenLock: null,
+      battingCursor: TARGET_HOME,
+      ...NO_PITCH,
+      activeChallenge: arsenal,
+      incomingChallenge: arsenal,
+      showChallengeSheet: false,
+      menuOpen: false,
+    };
+    const nextRes = recompute({ ...s, ...next });
+    set({ ...next, currentResult: nextRes, ...(s.releasePlaying ? {} : retime(s, nextRes)) });
+  },
+
+  dismissIncomingChallenge: () => {
+    const s = get();
+    set({
+      incomingChallenge: null,
+      activeChallenge: null,
+      battingPitchMode: s.battingPitchMode === 'challenge' ? 'fixed' : s.battingPitchMode,
+      battingMatchMode: 'free',
+      duelState: null,
+      duelPrevPitch: null,
+      challengePrevIndex: null,
+    });
+    syncAutoPitch(BATTING_FIRST_MS);
+  },
+
+  exitChallengeToFree: () => {
+    const s = get();
+    cancelBullpenTimer();
+    cancelAutoPitch();
+    set({
+      battingMatchMode: 'free',
+      duelState: null,
+      duelPrevPitch: null,
+      challengePrevIndex: null,
+      activeChallenge: null,
+      incomingChallenge: null,
+      battingPitchMode: s.battingPitchMode === 'challenge' ? 'fixed' : s.battingPitchMode,
+      bullpenPhase: 'aim',
+      bullpenLock: null,
+      battingCursor: TARGET_HOME,
+      ...NO_PITCH,
+    });
+    syncAutoPitch(BATTING_FIRST_MS);
+  },
   // a control that disappears under the finger never gets its pointerup
   setMenuOpen: (menuOpen) => pausing(() => set({ menuOpen, isDragging: false, moveReadout: false })),
   setTuneOpen: (tuneOpen) => set({ tuneOpen, isDragging: false, moveReadout: false }),
@@ -988,11 +1257,13 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
 }));
 
 /** Something is over the view, or the page is out of sight: the pitcher must not throw by himself meanwhile. */
-const autoPaused = (s: PitchStoreState): boolean => s.menuOpen || s.showMovementMap || s.showProfileSheet || s.pageHidden;
+const autoPaused = (s: PitchStoreState): boolean =>
+  s.menuOpen || s.showMovementMap || s.showProfileSheet || s.showChallengeSheet || s.incomingChallenge !== null || s.pageHidden;
 
 /** Whether the pitcher may throw by himself now. */
 const autoReady = (s: PitchStoreState): boolean =>
-  s.cameraView === 'bullpen' && s.bullpenRole === 'bat' && s.battingAutoPitch && s.bullpenPhase === 'aim' && !autoPaused(s);
+  s.cameraView === 'bullpen' && s.bullpenRole === 'bat' && s.battingAutoPitch && s.bullpenPhase === 'aim'
+  && !s.duelState?.over && !autoPaused(s);
 
 /** Stops the pitch the pitcher was about to throw by himself. */
 function cancelAutoPitch() {
@@ -1056,6 +1327,37 @@ function tellBatting() {
   if (!pitch) return;
   const swing = s.battingSwing;
   const result = swing ? swing.result : evaluateTake(pitch.result);
+
+  let nextDuel: DuelState | null = s.duelState;
+  let duelPatch: Partial<PitchStoreState> = {};
+  if (s.duelState && !s.duelState.over) {
+    let tunnelDecisionCm: number | null = null;
+    if (s.duelPrevPitch) {
+      const a = sampleAtY(pitch.result.trajectory, Y_DECISION).p;
+      const b = sampleAtY(s.duelPrevPitch.trajectory, Y_DECISION).p;
+      tunnelDecisionCm = Math.hypot(a[0] - b[0], a[2] - b[2]) * 100;
+    }
+    const sswCm = Math.hypot(pitch.result.hbSswCm, pitch.result.ivbSswCm);
+    const missCm = result.missX !== null && result.missZ !== null
+      ? Math.hypot(result.missX, result.missZ) * 100
+      : null;
+    nextDuel = advanceDuel(s.duelState, result.outcome, {
+      pitchLabelJa: pitch.result.pitchLabelJa,
+      recipeId: pitch.baseRecipeId,
+      kmh: pitch.result.release.kmh,
+      rpm: pitch.result.release.rpm,
+      hbCm: pitch.result.hbCm,
+      ivbCm: pitch.result.ivbCm,
+      sswCm,
+      tunnelDecisionCm,
+      swung: swing !== null,
+      timingDeltaMs: result.timingDeltaMs,
+      missCm,
+      outcome: result.outcome,
+    });
+    duelPatch = { duelState: nextDuel, duelPrevPitch: pitch.result };
+  }
+
   usePitchStore.setState({
     bullpenPhase: 'result',
     battingResultAt: bullpenClock(),
@@ -1063,7 +1365,9 @@ function tellBatting() {
     battingLast: { n: s.battingCount, pitch, swing, result, ab: s.battingAb },
     battingStats: addToStats(s.battingStats, result.outcome),
     ...(s.battingAb ? { abStats: { ...s.abStats, [s.battingAb]: addToStats(s.abStats[s.battingAb], result.outcome) } } : {}),
+    ...duelPatch,
   });
+  if (nextDuel?.over) cancelAutoPitch();
   // whatever of the play is still to be seen after it was told is seen out too
   const tail = Math.max(0, battedShowMs(result) - battedRevealMs(result));
   schedule(BATTING_HOLD_MS + tail, () => {
