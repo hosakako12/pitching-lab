@@ -151,18 +151,18 @@ describe('evaluateSwing', () => {
   });
 
   it('tops the ball when the cursor is over it', () => {
-    for (const dz of [-0.04, -0.06, -0.09, -0.12]) {
+    for (const dz of [-0.035, -0.05, -0.065, -0.09]) {
       const r = swing(0, dz, 10);
       expect(r.contact!.launchDeg).toBeLessThan(5);
       expect(r.contact!.launchDeg).toBeGreaterThanOrEqual(-18);
     }
-    expect(swing(0, -0.07, 20).outcome).toBe('groundout');
+    expect(swing(0, -0.05, 20).outcome).toBe('groundout');
   });
 
   it('lets a grounder through the infield only when nobody can get to it', () => {
     let through = 0;
     let fielded = 0;
-    for (let dz = -0.14; dz <= -0.02; dz += 0.01) {
+    for (let dz = -MEET_RADIUS_M; dz <= -0.02; dz += 0.005) {
       for (let ms = -66; ms <= 66; ms += 6) {
         const r = swing(0, dz, ms);
         const c = r.contact;
@@ -198,7 +198,7 @@ describe('evaluateSwing', () => {
       expect(launchDeg).toBeGreaterThan(15);
       expect(launchDeg).toBeLessThanOrEqual(35);
     }
-    for (const dz of [0.08, 0.1, 0.112]) {
+    for (const dz of [0.052, 0.058, 0.065]) {
       const r = swing(0, dz, 0);
       expect(r.contact!.launchDeg).toBeGreaterThan(45);
       expect(r.contact!.launchDeg).toBeLessThanOrEqual(68);
@@ -276,8 +276,8 @@ describe('evaluateSwing', () => {
       }
       return hits / n;
     };
-    const sweet = rate(0, 0.03, TIMING.just);
-    const poor = rate(0.06, 0.11, TIMING.near);
+    const sweet = rate(0, 0.022, TIMING.just);
+    const poor = rate(0.042, 0.066, TIMING.near);
     expect(sweet).toBeGreaterThan(0.55);
     expect(poor).toBeLessThan(0.35);
   });
@@ -285,7 +285,7 @@ describe('evaluateSwing', () => {
   it('shares out the hits: most of solid contact, few of poor, and about a fifth of the ground balls', () => {
     let ground = 0;
     let through = 0;
-    for (let dz = -0.14; dz <= -0.02; dz += 0.01) {
+    for (let dz = -MEET_RADIUS_M; dz <= -0.02; dz += 0.004) {
       for (let ms = -66; ms <= 66; ms += 6) {
         const { contact: c, outcome } = swing(0, dz, ms);
         if (!c || outcome === 'foul' || c.ball.carryM >= 38 || c.launchDeg >= 20) continue;

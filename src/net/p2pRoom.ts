@@ -58,6 +58,7 @@ export interface PvpPitchMsg {
   seed: number;
   baseRecipeId: string;
   creatorPerks: PerkId[];
+  breakScale?: number;
 }
 
 export interface PvpOutcomeMsg {
@@ -285,6 +286,10 @@ export function sanitizePitchMsg(raw: unknown): PvpPitchMsg | null {
   const scatter = typeof raw.scatter === 'boolean' ? raw.scatter : false;
   const seed = typeof raw.seed === 'number' && Number.isFinite(raw.seed) ? (Math.floor(raw.seed) >>> 0) : 1;
   const creatorPerks = sanitizePerks(raw.creatorPerks, VALID_PITCHER_PERKS);
+  const breakScale =
+    typeof raw.breakScale === 'number' && Number.isFinite(raw.breakScale)
+      ? clamp(raw.breakScale, 0.4, 1.4)
+      : undefined;
 
   return {
     seq,
@@ -297,6 +302,7 @@ export function sanitizePitchMsg(raw: unknown): PvpPitchMsg | null {
     seed,
     baseRecipeId,
     creatorPerks,
+    ...(breakScale !== undefined ? { breakScale } : {}),
   };
 }
 

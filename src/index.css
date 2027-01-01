@@ -1519,10 +1519,192 @@ input[type='range']::-moz-range-thumb { width: 20px; height: 20px; border: 0; bo
   font-variant-numeric: tabular-nums;
 }
 
-/* Career Sheet Modal */
+/* Career Sheet Modal & Multi-Player Roster */
+.roster-bar {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.roster-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.roster-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--t2);
+  font-variant-numeric: tabular-nums;
+}
+.roster-add-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--t1);
+}
+.roster-add-btn.on {
+  background: rgba(255, 255, 255, 0.18);
+}
+.roster-chips {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding-bottom: 2px;
+}
+.roster-chips::-webkit-scrollbar { display: none; }
+.roster-chips.compact { margin-bottom: 8px; }
+.roster-chip {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 10px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.05);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.11);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--t2);
+  font-variant-numeric: tabular-nums;
+  transition: background 0.16s, color 0.16s;
+}
+.roster-chip.on {
+  background: rgba(255, 255, 255, 0.16);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.34);
+  color: var(--t1);
+}
+.roster-hand {
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.1);
+  font-size: 9.5px;
+  font-weight: 700;
+  color: var(--t1);
+}
+.roster-chip-name { max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.roster-chip-lv { font-size: 10.5px; color: var(--t3); }
+.roster-chip.on .roster-chip-lv { color: #fde68a; }
+
+.roster-create-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.05);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12);
+}
+.roster-create-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.roster-hand-seg { flex: 1; }
+.roster-name-input {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 9px;
+  background: rgba(10, 12, 14, 0.55);
+  color: var(--t1);
+  font: inherit;
+  font-size: 13px;
+}
+.roster-name-input.compact { padding: 5px 8px; font-size: 12.5px; }
+.roster-submit-btn {
+  flex: none;
+  padding: 8px 16px;
+  border-radius: 9px;
+  background: var(--t1);
+  color: #0a0a0b;
+  font-size: 12.5px;
+  font-weight: 700;
+}
+.roster-submit-btn:disabled { opacity: 0.4; pointer-events: none; }
+
+.career-player-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+.career-player-name-wrap { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.career-player-name { font-size: 15px; font-weight: 700; color: var(--t1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.career-player-hand {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.08);
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--t2);
+}
+.roster-icon-btn {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  color: var(--t2);
+}
+.roster-icon-btn:hover { background: rgba(255, 255, 255, 0.08); color: var(--t1); }
+.roster-icon-btn.danger:hover { color: #fb7185; }
+.roster-rename-form { display: flex; align-items: center; gap: 6px; width: 100%; }
+.roster-mini-btn {
+  flex: none;
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.08);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--t2);
+}
+.roster-mini-btn.on { background: var(--t1); color: #0a0a0b; }
+.roster-mini-btn:disabled { opacity: 0.4; pointer-events: none; }
+.roster-del-confirm {
+  margin-bottom: 10px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(239, 68, 68, 0.14);
+  box-shadow: inset 0 0 0 1px rgba(239, 68, 68, 0.35);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+}
+.roster-del-confirm > div { display: flex; align-items: center; gap: 8px; }
+.career-max-pill {
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: rgba(251, 113, 133, 0.24);
+  box-shadow: inset 0 0 0 1px rgba(251, 113, 133, 0.5);
+  font-size: 10px;
+  font-weight: 800;
+  color: #fda4af;
+  letter-spacing: 0.04em;
+}
+.career-sp-cap { font-size: 10.5px; color: var(--t3); font-weight: 500; }
+
 .career-hero {
   margin-top: 10px;
-  padding: 14px 14px 12px;
+  padding: 12px 14px 12px;
   border-radius: 14px;
   background: linear-gradient(150deg, rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0.03));
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.11);
@@ -1625,11 +1807,11 @@ input[type='range']::-moz-range-thumb { width: 20px; height: 20px; border: 0; bo
 .career-stats { display: flex; flex-direction: column; gap: 9px; }
 .career-stat-row {
   display: grid;
-  grid-template-columns: 52px 26px 1fr 48px;
+  grid-template-columns: 76px 24px 1fr 46px;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
 }
-.career-stat-name { font-size: 13px; font-weight: 600; color: var(--t1); }
+.career-stat-name { font-size: 12px; font-weight: 600; color: var(--t1); white-space: nowrap; }
 .career-grade {
   display: grid;
   place-items: center;

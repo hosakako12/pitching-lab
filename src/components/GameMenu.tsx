@@ -3,6 +3,7 @@ import { Award, Home, Menu, Radio, ScatterChart, SlidersHorizontal, Swords, X } 
 import { uiTick } from '../audio/uiTick';
 import { SWING_STYLES } from '../sim/batting';
 import { findRecipe } from '../sim/bullpen';
+import { CAREER_MAX_LEVEL } from '../sim/career';
 import type { CompareMode } from '../sim/pitchModel';
 import {
   selectAbPair, selectAtBatLive, selectPinName, usePitchStore,
@@ -104,8 +105,8 @@ const AbNote: React.FC = () => {
   return (
     <p className="menu-note">
       {pair
-        ? <>A = {pin ?? `${recipe}の標準`}　B = いま調整中の球。どちらかを混ぜて投げます</>
-        : 'ピン留めか握りを調整するとA/B対戦できます'}
+        ? <>A: {pin ?? `${recipe}標準`} / B: 調整中の球</>
+        : 'ピン留めか握り変更でA/B対戦'}
     </p>
   );
 };
@@ -123,7 +124,7 @@ const BattingSettings: React.FC<{ onOpenChallenge: () => void }> = ({ onOpenChal
       {s.battingPitchMode === 'ab' && <AbNote />}
       {s.battingPitchMode === 'challenge' && (
         <p className="menu-note">
-          対戦投手: {arsenal.name}（{arsenal.lefty ? '左投' : '右投'} · {arsenal.pitches.length}球種）。カウントに応じて配球します
+          対戦投手: {arsenal.name}（{arsenal.lefty ? '左投' : '右投'} · {arsenal.pitches.length}球種）
         </p>
       )}
       {s.battingPitchMode !== 'random' && s.battingPitchMode !== 'challenge' && (
@@ -137,7 +138,7 @@ const BattingSettings: React.FC<{ onOpenChallenge: () => void }> = ({ onOpenChal
         options={[['power', SWING_STYLES.power.labelJa], ['meet', SWING_STYLES.meet.labelJa]]} onPick={s.setBattingStyle}
       />
       <Choice
-        label="自動投球（打ったあと自動で次の球）" value={s.battingAutoPitch}
+        label="自動投球" value={s.battingAutoPitch}
         options={[[true, 'ON'], [false, 'OFF']]} onPick={s.setBattingAutoPitch}
       />
       <div className="menu-actions">
@@ -293,7 +294,7 @@ const Drawer: React.FC = () => {
               <Award size={17} strokeWidth={1.6} aria-hidden="true" />
               <span>マイ選手・育成</span>
               <span className="menu-badge">
-                Lv.{careerLevel}
+                {careerLevel >= CAREER_MAX_LEVEL ? 'Lv.MAX' : `Lv.${careerLevel}`}
                 {careerSp > 0 && <i className="sp-dot" aria-label={`未振り分け特訓ポイント${careerSp}`} />}
               </span>
             </button>

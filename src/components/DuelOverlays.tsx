@@ -36,7 +36,7 @@ export const IncomingChallengeCard: React.FC = () => {
       <div ref={cardRef} className="duel-card incoming">
         <span className="duel-eyebrow">
           <Swords size={13} strokeWidth={2} aria-hidden="true" />
-          挑戦状が届きました
+          挑戦状
         </span>
         <h2>{incoming.name}</h2>
         {incoming.creatorLevel !== undefined && (
@@ -80,7 +80,7 @@ export const IncomingChallengeCard: React.FC = () => {
               startChallengeDuel(incoming, true);
             }}
           >
-            挑戦を受ける
+            勝負する
           </button>
           <button
             type="button"
@@ -90,7 +90,7 @@ export const IncomingChallengeCard: React.FC = () => {
               dismissIncomingChallenge();
             }}
           >
-            通常練習に戻る
+            フリー打撃へ
           </button>
         </div>
       </div>
@@ -207,7 +207,7 @@ export const DuelResultCard: React.FC = () => {
 
         {summary.toughestPitchJa && (
           <p className="duel-toughest">
-            最も手強かった球: <strong>{summary.toughestPitchJa}</strong>
+            手強かった球: <strong>{summary.toughestPitchJa}</strong>
           </p>
         )}
 
@@ -296,7 +296,7 @@ export const DuelResultCard: React.FC = () => {
                 }}
               >
                 <RotateCcw size={15} strokeWidth={2} aria-hidden="true" />
-                <span>もう一度挑戦</span>
+                <span>もう一度</span>
               </button>
               <button
                 type="button"
@@ -307,12 +307,12 @@ export const DuelResultCard: React.FC = () => {
                 }}
               >
                 <Sparkles size={14} strokeWidth={2} aria-hidden="true" />
-                <span>マイ選手を育成{career.sp > 0 ? `（特訓P ${career.sp}）` : `（Lv.${career.level}）`}</span>
+                <span>選手育成{career.sp > 0 ? `（SP ${career.sp}）` : `（Lv.${career.level}）`}</span>
               </button>
               <div className="duel-btn-pair">
                 <button type="button" className="duel-btn secondary" onClick={handleCopy}>
                   {copied ? <Check size={14} strokeWidth={2.2} aria-hidden="true" /> : <Copy size={14} strokeWidth={1.9} aria-hidden="true" />}
-                  <span>{copied ? 'コピー済' : '結果をコピー'}</span>
+                  <span>{copied ? 'コピー済' : '結果コピー'}</span>
                 </button>
                 <button
                   type="button"
@@ -323,7 +323,7 @@ export const DuelResultCard: React.FC = () => {
                   }}
                 >
                   <Swords size={14} strokeWidth={1.9} aria-hidden="true" />
-                  <span>自分の挑戦状を作る</span>
+                  <span>挑戦状を作る</span>
                 </button>
               </div>
               <button
@@ -334,7 +334,7 @@ export const DuelResultCard: React.FC = () => {
                   exitChallengeToFree();
                 }}
               >
-                通常練習に戻る
+                フリー打撃へ
               </button>
             </>
           )}

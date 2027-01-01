@@ -2,7 +2,6 @@ import { create } from 'zustand';
 import { quantizeMs } from '../render/flightTrack';
 import { T_MIN } from '../render/releaseClip';
 import {
-  DEFAULT_PROFILE,
   matchingVariant,
   PITCH_RECIPES,
   simulateBreakingPitch,
@@ -25,15 +24,20 @@ import {
   type BattingStats, type SwingResult, type SwingStyle,
 } from '../sim/batting';
 import {
-  careerBatterModifiers, careerPitcherModifiers, careerRankOf, createCareerState, mergeCareerGrants, PITCHER_PERK_IDS, pitcherModifiersFrom,
+  careerBatterModifiers, careerBreakScale, careerPitcherModifiers, careerRankOf, createCareerState, mergeCareerGrants, PITCHER_PERK_IDS, pitcherModifiersFrom,
   recordBattingPlay, recordBullpenThrow, recordDuelFinished, resetCareerStats as resetCareerStatsPure,
-  sanitizeCareerState, spendCareerPoint as spendCareerPointPure,
+  sanitizeCareerState, spendCareerPoint as spendCareerPointPure, todayDateKey,
   type CareerGrant, type CareerState, type CareerStatKey, type PerkId,
 } from '../sim/career';
 import {
   ARSENAL_MAX, ARSENAL_MIN, CHALLENGE_NAME_MAX, defaultArsenal, pickChallengePitch, sanitizeChallenge,
   type ArsenalPitch, type ChallengeArsenal,
 } from '../sim/challenge';
+import {
+  activePlayerOf, createInitialRoster, createRosterPlayer, deleteRosterPlayer, renameRosterPlayer,
+  sanitizeRoster, selectRosterPlayer, syncActivePlayer,
+  type PlayerRoster,
+} from '../sim/roster';
 import { advanceDuel, createDuelState, type DuelFormat, type DuelState } from '../sim/duel';
 import { fieldingPlayOf, playDurationS, playRevealS, PLAY_MAX_S } from '../sim/fielding';
 import { sampleAtY, Y_DECISION } from '../sim/physics';
@@ -204,6 +208,7 @@ interface BullpenLock {
   disableSsw: boolean;
   scatter: boolean;
   scatterScale?: number;
+  breakScale?: number;
   seed: number;
   baseRecipeId: string;
 }
@@ -284,6 +289,7 @@ interface PitchStoreState {
   showCareerSheet: boolean;
   showPvpModal: boolean;
   pvp: PvpState;
+  roster: PlayerRoster;
   career: CareerState;
   careerToast: CareerToast | null;
   lastDuelGrant: CareerGrant | null;
@@ -416,6 +422,10 @@ interface PitchStoreState {
   resetCareerStats: () => void;
   resetCareerAll: () => void;
   clearCareerToast: () => void;
+  selectPlayer: (id: string) => void;
+  createPlayer: (opts: { name: string; lefty: boolean; alpha?: number }) => void;
+  renameActivePlayer: (name: string) => void;
+  deletePlayer: (id: string) => void;
   setDragging: (dragging: boolean) => void;
   /** The drag was taken away from the finger (a scroll, a call): the setup it started from comes back */
   cancelDrag: () => void;
@@ -510,45 +520,62 @@ function computeResult(
 
 const ARSENAL_STORAGE_KEY = 'pitching-lab:arsenal:v1';
 const CAREER_STORAGE_KEY = 'pitching-lab:career:v1';
+const ROSTER_STORAGE_KEY = 'pitching-lab:roster:v1';
 
-function loadMyArsenal(): ChallengeArsenal {
+function loadLegacyArsenal(): ChallengeArsenal | undefined {
   try {
-    if (typeof localStorage === 'undefined') return defaultArsenal();
+    if (typeof localStorage === 'undefined') return undefined;
     const raw = localStorage.getItem(ARSENAL_STORAGE_KEY);
-    if (!raw) return defaultArsenal();
-    return sanitizeChallenge(JSON.parse(raw)) ?? defaultArsenal();
+    if (!raw) return undefined;
+    return sanitizeChallenge(JSON.parse(raw)) ?? undefined;
   } catch {
-    return defaultArsenal();
+    return undefined;
   }
 }
 
-function saveMyArsenal(arsenal: ChallengeArsenal) {
+function loadLegacyCareer(): CareerState | undefined {
   try {
-    if (typeof localStorage === 'undefined') return;
-    localStorage.setItem(ARSENAL_STORAGE_KEY, JSON.stringify(arsenal));
-  } catch {
-    // ignore storage quota / private-browsing failures
-  }
-}
-
-function loadCareer(): CareerState {
-  try {
-    if (typeof localStorage === 'undefined') return createCareerState();
+    if (typeof localStorage === 'undefined') return undefined;
     const raw = localStorage.getItem(CAREER_STORAGE_KEY);
-    if (!raw) return createCareerState();
+    if (!raw) return undefined;
     return sanitizeCareerState(JSON.parse(raw));
   } catch {
-    return createCareerState();
+    return undefined;
   }
 }
 
-function saveCareer(career: CareerState) {
+function loadRoster(): PlayerRoster {
+  const today = todayDateKey();
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const raw = localStorage.getItem(ROSTER_STORAGE_KEY);
+      if (raw) return sanitizeRoster(JSON.parse(raw), today);
+    }
+  } catch {
+    // fall through to migration / default
+  }
+  return createInitialRoster(today, loadLegacyCareer(), loadLegacyArsenal());
+}
+
+function saveRoster(roster: PlayerRoster) {
   try {
     if (typeof localStorage === 'undefined') return;
-    localStorage.setItem(CAREER_STORAGE_KEY, JSON.stringify(career));
+    localStorage.setItem(ROSTER_STORAGE_KEY, JSON.stringify(roster));
+    const active = activePlayerOf(roster);
+    localStorage.setItem(CAREER_STORAGE_KEY, JSON.stringify(active.career));
+    localStorage.setItem(ARSENAL_STORAGE_KEY, JSON.stringify(active.arsenal));
   } catch {
     // ignore storage quota / private-browsing failures
   }
+}
+
+function persistActive(
+  roster: PlayerRoster,
+  patch: Parameters<typeof syncActivePlayer>[1],
+): PlayerRoster {
+  const next = syncActivePlayer(roster, patch);
+  saveRoster(next);
+  return next;
 }
 
 /** Whether a pitch started now goes where the batter is not told. */
@@ -576,9 +603,17 @@ function retime(
   return { releaseTimeMs: caught ? next.flightTimeMs : quantizeMs(s.releaseTimeMs, next.flightTimeMs) };
 }
 
+const initialRoster = loadRoster();
+const initialPlayer = activePlayerOf(initialRoster);
+const initialInputFromRoster: PitcherInput = {
+  ...initialInput,
+  alpha: initialPlayer.alpha,
+  lefty: initialPlayer.lefty,
+};
+
 const initialResult = computeResult(
-  initialInput,
-  DEFAULT_PROFILE,
+  initialInputFromRoster,
+  initialPlayer.profile,
   'same_launch',
   0,
   0.78,
@@ -586,8 +621,8 @@ const initialResult = computeResult(
 );
 
 export const usePitchStore = create<PitchStoreState>((set, get) => ({
-  input: initialInput,
-  profile: DEFAULT_PROFILE,
+  input: initialInputFromRoster,
+  profile: initialPlayer.profile,
   compareMode: 'same_launch',
   targetX: 0,
   targetZ: 0.78,
@@ -606,7 +641,8 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
   showCareerSheet: false,
   showPvpModal: false,
   pvp: INITIAL_PVP,
-  career: loadCareer(),
+  roster: initialRoster,
+  career: initialPlayer.career,
   careerToast: null,
   lastDuelGrant: null,
 
@@ -650,7 +686,7 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
   duelState: null,
   duelPrevPitch: null,
   challengePrevIndex: null,
-  myArsenal: loadMyArsenal(),
+  myArsenal: initialPlayer.arsenal,
   activeChallenge: null,
   incomingChallenge: null,
   menuOpen: false,
@@ -671,10 +707,16 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
       s.disableSswPreview,
     );
 
+    const rosterPatch =
+      nextInput.alpha !== s.input.alpha || nextInput.lefty !== s.input.lefty
+        ? { roster: persistActive(s.roster, { alpha: nextInput.alpha, lefty: nextInput.lefty }) }
+        : {};
+
     set({
       input: nextInput,
       currentResult: nextRes,
       baseRecipeId,
+      ...rosterPatch,
       ...(s.isDragging ? { dragTrail: [...s.dragTrail, [nextRes.hbCm, nextRes.ivbCm] as [number, number]].slice(-TRAIL_MAX) } : {}),
       // in the bullpen a new setup waits for the throw button
       ...(triggerThrow && s.cameraView !== 'bullpen'
@@ -779,9 +821,12 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
       s.targetZ,
       s.disableSswPreview,
     );
+    const nextRoster = persistActive(s.roster, { lefty: nextLefty });
     set({
       input: nextInput,
       currentResult: nextRes,
+      roster: nextRoster,
+      myArsenal: activePlayerOf(nextRoster).arsenal,
       throwId: s.throwId + 1,
       ...retime(s, nextRes),
     });
@@ -837,7 +882,14 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
       s.targetZ,
       s.disableSswPreview,
     );
-    set({ profile: nextProfile, currentResult: nextRes, ...(s.releasePlaying ? {} : retime(s, nextRes)) });
+    const nextRoster = persistActive(s.roster, { profile: nextProfile });
+    set({
+      profile: nextProfile,
+      roster: nextRoster,
+      myArsenal: activePlayerOf(nextRoster).arsenal,
+      currentResult: nextRes,
+      ...(s.releasePlaying ? {} : retime(s, nextRes)),
+    });
   },
 
   setCameraView: (cameraView) => {
@@ -1167,6 +1219,7 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
       disableSsw: false,
       scatter: msg.scatter,
       scatterScale: mods?.scatterScale ?? 1,
+      breakScale: msg.breakScale ?? 1,
       seed: msg.seed,
       baseRecipeId: msg.baseRecipeId,
     };
@@ -1195,25 +1248,139 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
     const s = get();
     const next = spendCareerPointPure(s.career, stat);
     if (next === s.career) return;
-    saveCareer(next);
-    set({ career: next });
+    const nextRoster = persistActive(s.roster, { career: next });
+    set({ career: next, roster: nextRoster });
   },
   resetCareerStats: () => {
     const s = get();
     const next = resetCareerStatsPure(s.career);
     if (next === s.career) return;
-    saveCareer(next);
-    set({ career: next });
+    const nextRoster = persistActive(s.roster, { career: next });
+    set({ career: next, roster: nextRoster });
   },
   resetCareerAll: () => {
+    const s = get();
     cancelCareerToastTimer();
     const next = createCareerState();
-    saveCareer(next);
-    set({ career: next, careerToast: null, lastDuelGrant: null });
+    const nextRoster = persistActive(s.roster, { career: next });
+    set({ career: next, roster: nextRoster, careerToast: null, lastDuelGrant: null });
   },
   clearCareerToast: () => {
     cancelCareerToastTimer();
     set({ careerToast: null });
+  },
+  selectPlayer: (id) => {
+    const s = get();
+    const synced = syncActivePlayer(s.roster, {
+      career: s.career,
+      arsenal: s.myArsenal,
+      lefty: s.input.lefty,
+      alpha: s.input.alpha,
+      profile: s.profile,
+    });
+    const nextRoster = selectRosterPlayer(synced, id);
+    if (nextRoster === synced) return;
+    saveRoster(nextRoster);
+    const p = activePlayerOf(nextRoster);
+    const nextInput: PitcherInput = { ...s.input, lefty: p.lefty, alpha: p.alpha };
+    const nextRes = computeResult(
+      nextInput,
+      p.profile,
+      launchMode(s),
+      s.targetX,
+      s.targetZ,
+      s.disableSswPreview,
+    );
+    cancelCareerToastTimer();
+    set({
+      roster: nextRoster,
+      career: p.career,
+      myArsenal: p.arsenal,
+      profile: p.profile,
+      input: nextInput,
+      currentResult: nextRes,
+      careerToast: null,
+      lastDuelGrant: null,
+      ...(s.releasePlaying ? {} : retime(s, nextRes)),
+    });
+  },
+  createPlayer: (opts) => {
+    const s = get();
+    const synced = syncActivePlayer(s.roster, {
+      career: s.career,
+      arsenal: s.myArsenal,
+      lefty: s.input.lefty,
+      alpha: s.input.alpha,
+      profile: s.profile,
+    });
+    const nextRoster = createRosterPlayer(synced, opts);
+    if (nextRoster === synced) return;
+    saveRoster(nextRoster);
+    const p = activePlayerOf(nextRoster);
+    const nextInput: PitcherInput = { ...s.input, lefty: p.lefty, alpha: p.alpha };
+    const nextRes = computeResult(
+      nextInput,
+      p.profile,
+      launchMode(s),
+      s.targetX,
+      s.targetZ,
+      s.disableSswPreview,
+    );
+    cancelCareerToastTimer();
+    set({
+      roster: nextRoster,
+      career: p.career,
+      myArsenal: p.arsenal,
+      profile: p.profile,
+      input: nextInput,
+      currentResult: nextRes,
+      careerToast: null,
+      lastDuelGrant: null,
+      ...(s.releasePlaying ? {} : retime(s, nextRes)),
+    });
+  },
+  renameActivePlayer: (name) => {
+    const s = get();
+    const nextRoster = renameRosterPlayer(s.roster, s.roster.activeId, name);
+    if (nextRoster === s.roster) return;
+    saveRoster(nextRoster);
+    const p = activePlayerOf(nextRoster);
+    set({ roster: nextRoster, myArsenal: p.arsenal });
+  },
+  deletePlayer: (id) => {
+    const s = get();
+    const synced = syncActivePlayer(s.roster, {
+      career: s.career,
+      arsenal: s.myArsenal,
+      lefty: s.input.lefty,
+      alpha: s.input.alpha,
+      profile: s.profile,
+    });
+    const nextRoster = deleteRosterPlayer(synced, id);
+    if (nextRoster === synced) return;
+    saveRoster(nextRoster);
+    const p = activePlayerOf(nextRoster);
+    const nextInput: PitcherInput = { ...s.input, lefty: p.lefty, alpha: p.alpha };
+    const nextRes = computeResult(
+      nextInput,
+      p.profile,
+      launchMode(s),
+      s.targetX,
+      s.targetZ,
+      s.disableSswPreview,
+    );
+    cancelCareerToastTimer();
+    set({
+      roster: nextRoster,
+      career: p.career,
+      myArsenal: p.arsenal,
+      profile: p.profile,
+      input: nextInput,
+      currentResult: nextRes,
+      careerToast: null,
+      lastDuelGrant: null,
+      ...(s.releasePlaying ? {} : retime(s, nextRes)),
+    });
   },
   setDragging: (isDragging) => {
     const s = get();
@@ -1299,12 +1466,18 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
       mods.vmaxBonusKmh === 0 && mods.rpmBonus === 0
         ? lock.profile
         : { vmax: lock.profile.vmax + mods.vmaxBonusKmh, rpm0: lock.profile.rpm0 + mods.rpmBonus };
-    const thrown = throwBullpenPitch({ ...lock, profile, scatterScale: mods.scatterScale, prev: s.bullpenThrows[0] });
+    const thrown = throwBullpenPitch({
+      ...lock,
+      profile,
+      scatterScale: mods.scatterScale,
+      breakScale: mods.breakScale,
+      prev: s.bullpenThrows[0],
+    });
     const prog = recordBullpenThrow(s.career, {
       recipeId: lock.baseRecipeId,
       isStrike: thrown.callJa === 'ストライク',
     });
-    saveCareer(prog.state);
+    const nextRoster = persistActive(s.roster, { career: prog.state });
     const launchAt = s.bullpenWindupAt + WINDUP_MS;
     const nextSeq = isPvpPitch ? s.pvp.pitchSeq + 1 : s.pvp.pitchSeq;
     if (isPvpPitch) {
@@ -1317,6 +1490,7 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
       bullpenLaunchAt: launchAt,
       bullpenLock: null,
       career: prog.state,
+      roster: nextRoster,
       ...(isPvpPitch
         ? {
             pvp: {
@@ -1341,6 +1515,7 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
         seed: lock.seed,
         baseRecipeId: lock.baseRecipeId,
         creatorPerks: unlockedPitcherPerks,
+        breakScale: mods.breakScale,
       });
     }
     pushCareerToast(prog.grant);
@@ -1442,7 +1617,7 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
     if (s.duelState?.over || s.incomingChallenge !== null) return;
     if (s.bullpenPhase === 'delivery' || s.bullpenPhase === 'flight' || s.bullpenPhase === 'play') return;
     const now = bullpenClock();
-    const setup = { ...lockOf(s), aimMode: 'aim_zone' as const, scatter: false, seed };
+    const setup = { ...lockOf(s), aimMode: 'aim_zone' as const, scatter: false, breakScale: careerBreakScale(s.career), seed };
     const pair = s.battingPitchMode === 'ab' ? selectAbPair(s) : null;
     // the same seed always throws the same side; its own draw leaves the course untouched
     const ab: AbSide | null = pair && (new SeededRng(seed ^ AB_SALT).next() < 0.5 ? 'A' : 'B');
@@ -1455,11 +1630,15 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
       nextChallengeIndex = picked.index;
       const challengerPerks = arsenal.creatorPerks ?? [];
       const challengerMods =
-        challengerPerks.length > 0
+        challengerPerks.length > 0 || arsenal.creatorLevel !== undefined
           ? pitcherModifiersFrom(
               challengerPerks,
               { velocity: 0, spin: 0, command: 0 },
-              { recipeId: picked.pitch.recipeId, twoStrikes: duelForPick.strikes === 2 },
+              {
+                recipeId: picked.pitch.recipeId,
+                twoStrikes: duelForPick.strikes === 2,
+                ...(arsenal.creatorLevel !== undefined ? { level: arsenal.creatorLevel } : {}),
+              },
             )
           : null;
       const challengeProfile =
@@ -1477,6 +1656,7 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
         targetZ: picked.targetZ,
         disableSsw: false,
         scatterScale: challengerMods?.scatterScale ?? 1,
+        breakScale: challengerMods?.breakScale ?? 1,
         baseRecipeId: picked.pitch.recipeId,
       };
     } else if (s.battingPitchMode === 'random') {
@@ -1645,8 +1825,8 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
       profile: { ...s.profile },
       pitches: [...s.myArsenal.pitches, nextPitch],
     };
-    saveMyArsenal(nextArsenal);
-    set({ myArsenal: nextArsenal });
+    const nextRoster = persistActive(s.roster, { arsenal: nextArsenal });
+    set({ myArsenal: nextArsenal, roster: nextRoster });
   },
 
   removeArsenalPitch: (index) => {
@@ -1655,8 +1835,8 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
     if (index < 0 || index >= s.myArsenal.pitches.length) return;
     const nextPitches = s.myArsenal.pitches.filter((_, i) => i !== index);
     const nextArsenal: ChallengeArsenal = { ...s.myArsenal, pitches: nextPitches };
-    saveMyArsenal(nextArsenal);
-    set({ myArsenal: nextArsenal });
+    const nextRoster = persistActive(s.roster, { arsenal: nextArsenal });
+    set({ myArsenal: nextArsenal, roster: nextRoster });
   },
 
   updateArsenalMeta: (patch) => {
@@ -1670,15 +1850,16 @@ export const usePitchStore = create<PitchStoreState>((set, get) => ({
       lefty: s.input.lefty,
       profile: { ...s.profile },
     };
-    saveMyArsenal(nextArsenal);
-    set({ myArsenal: nextArsenal });
+    const nextRoster = persistActive(s.roster, { arsenal: nextArsenal });
+    set({ myArsenal: nextArsenal, roster: nextRoster });
   },
 
   resetMyArsenal: () => {
     const s = get();
-    const nextArsenal = defaultArsenal(s.profile, s.input.lefty);
-    saveMyArsenal(nextArsenal);
-    set({ myArsenal: nextArsenal });
+    const active = activePlayerOf(s.roster);
+    const nextArsenal: ChallengeArsenal = { ...defaultArsenal(s.profile, s.input.lefty), name: active.name };
+    const nextRoster = persistActive(s.roster, { arsenal: nextArsenal });
+    set({ myArsenal: nextArsenal, roster: nextRoster });
   },
 
   startChallengeDuel: (arsenal, _fromIncoming = false) => {
@@ -1794,7 +1975,7 @@ function sendLocalHello(): void {
   const s = usePitchStore.getState();
   if (s.pvp.status === 'idle') return;
   p2pSession.sendHello({
-    name: s.myArsenal.name.trim() || 'プレイヤー',
+    name: activePlayerOf(s.roster).name || s.myArsenal.name.trim() || 'プレイヤー',
     level: s.career.level,
     rankJa: careerRankOf(s.career.level).nameJa,
     perks: s.career.perks,
@@ -1877,8 +2058,8 @@ function handleIncomingPvpOutcome(msg: PvpOutcomeMsg): void {
     if (nextDuel.over) {
       const afterDuel = recordDuelFinished(s.career, nextDuel);
       nextCareer = afterDuel.state;
-      saveCareer(nextCareer);
-      duelGrantPatch = { lastDuelGrant: afterDuel.grant, career: nextCareer };
+      const nextRoster = persistActive(s.roster, { career: nextCareer });
+      duelGrantPatch = { lastDuelGrant: afterDuel.grant, career: nextCareer, roster: nextRoster };
       pushCareerToast(afterDuel.grant);
     }
   }
@@ -2037,7 +2218,7 @@ function tellBatting() {
     totalGrant = mergeCareerGrants(afterPlay.grant, afterDuel.grant);
     duelGrantPatch = { lastDuelGrant: totalGrant };
   }
-  saveCareer(nextCareer);
+  const nextRoster = persistActive(s.roster, { career: nextCareer });
 
   usePitchStore.setState({
     bullpenPhase: 'result',
@@ -2047,6 +2228,7 @@ function tellBatting() {
     battingStats: addToStats(s.battingStats, result.outcome),
     ...(s.battingAb ? { abStats: { ...s.abStats, [s.battingAb]: addToStats(s.abStats[s.battingAb], result.outcome) } } : {}),
     career: nextCareer,
+    roster: nextRoster,
     ...duelPatch,
     ...duelGrantPatch,
   });
@@ -2118,7 +2300,7 @@ type Derived = Pick<
   PitchStoreState,
   'input' | 'profile' | 'cameraView' | 'compareMode' | 'bullpenAimMode' | 'bullpenRole' | 'targetX' | 'targetZ' | 'disableSswPreview' |
   'baseRecipeId' | 'currentResult' | 'pinnedInput' | 'pinnedRecipeId'
->;
+> & { career?: Pick<CareerState, 'level' | 'stats' | 'perks'> };
 
 /** One remembered answer per question. */
 function memo<T>(): (key: string, make: () => T) => T {
@@ -2198,11 +2380,18 @@ export function selectAbStats(s: PitchStoreState): Record<AbSide, BattingStats> 
 
 const previewMemo = memo<BreakPreview>();
 const ghostMemo = memo<BreakPreview | null>();
+const previewBreakScale = (s: Derived) => (s.career ? careerBreakScale(s.career) : 1);
 const previewKey = (s: Derived, input: PitcherInput) =>
-  JSON.stringify([input, s.profile, s.bullpenAimMode, s.targetX, s.targetZ, s.disableSswPreview]);
+  JSON.stringify([input, s.profile, s.bullpenAimMode, s.targetX, s.targetZ, s.disableSswPreview, previewBreakScale(s)]);
 const previewOf = (s: Derived, input: PitcherInput) =>
   breakPreview({
-    input, profile: s.profile, aimMode: s.bullpenAimMode, targetX: s.targetX, targetZ: s.targetZ, disableSsw: s.disableSswPreview,
+    input,
+    profile: s.profile,
+    aimMode: s.bullpenAimMode,
+    targetX: s.targetX,
+    targetZ: s.targetZ,
+    disableSsw: s.disableSswPreview,
+    breakScale: previewBreakScale(s),
   });
 
 /** The break-preview arrow of the pitch on hand in the bullpen. */

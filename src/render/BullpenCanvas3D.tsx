@@ -412,7 +412,7 @@ class MeetCursor {
     new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.1, depthTest: false, depthWrite: false }),
   );
   private readonly dot = new THREE.Mesh(
-    new THREE.CircleGeometry(0.007, 20),
+    new THREE.CircleGeometry(0.0055, 20),
     new THREE.MeshBasicMaterial({ color: '#ff5a3c', transparent: true, depthTest: false, depthWrite: false }),
   );
   private readonly ghostOuter = new Hairlines(1.8, '#ffffff', false);

@@ -25,7 +25,9 @@ import { ReleaseLabCanvas3D } from './render/ReleaseLabCanvas3D';
 import { FlightTrack } from './render/flightTrack';
 import { phaseLabel, T_MAX, wristAngles } from './render/releaseClip';
 import { TrajectoryCanvas3D } from './render/TrajectoryCanvas3D';
+import { CAREER_MAX_LEVEL } from './sim/career';
 import { readChallengeFromSearch } from './sim/challenge';
+import { activePlayerOf } from './sim/roster';
 import { selectAbPair, selectAtBatLive, selectComparison, usePitchStore, type CameraView, type ReleaseCameraAngle } from './store/usePitchStore';
 
 const RELEASE_VIEWS: Array<[ReleaseCameraAngle, string]> = [['behind', '一直線'], ['fingers', '指先'], ['side', '手首']];
@@ -171,10 +173,10 @@ export default function App() {
                     type="button"
                     className="career-nav-btn"
                     onClick={() => s.setShowCareerSheet(true)}
-                    aria-label={`マイ選手・育成 Lv.${s.career.level}${s.career.sp > 0 ? ` 特訓ポイント${s.career.sp}` : ''}`}
+                    aria-label={`${activePlayerOf(s.roster).name} Lv.${s.career.level}${s.career.sp > 0 ? ` SP${s.career.sp}` : ''}`}
                   >
                     <Award size={15} strokeWidth={1.8} aria-hidden="true" />
-                    <span>Lv.{s.career.level}</span>
+                    <span>{s.career.level >= CAREER_MAX_LEVEL ? 'Lv.MAX' : `Lv.${s.career.level}`}</span>
                     {s.career.sp > 0 && <i className="sp-dot" aria-hidden="true" />}
                   </button>
                   <button type="button" className="icon" onClick={() => s.setShowChallengeSheet(true)} aria-label="マイ投手・挑戦状">

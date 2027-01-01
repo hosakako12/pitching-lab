@@ -600,8 +600,9 @@ function solveAimDirection(params: {
   sswDirLocal: V3;
   targetX: number;
   targetZ: number;
+  lift?: number;
 }): V3 {
-  const { p0, speedMs, omegaMag, axisLocal, Cs, sswDirLocal, targetX, targetZ } = params;
+  const { p0, speedMs, omegaMag, axisLocal, Cs, sswDirLocal, targetX, targetZ, lift = LIFT } = params;
   const distY = p0[1] - Y_PLATE;
   const approxT = distY / Math.max(10, speedMs);
 
@@ -618,7 +619,7 @@ function solveAimDirection(params: {
       p0,
       v0,
       omegaWorld,
-      { K: DRAG_K, Cs, n: sswWorld, spinOn: true, lift: LIFT },
+      { K: DRAG_K, Cs, n: sswWorld, spinOn: true, lift },
       0.004,
     );
     const atPlate = sampleAtY(path, Y_PLATE);
@@ -746,6 +747,8 @@ export function simulateBreakingPitch(params: {
   referencePitch?: PitchSimulationResult;
   /** Human error on top of the intended launch direction (+yaw = catcher's right, +pitch = up) */
   launchError?: { yawDeg: number; pitchDeg: number };
+  /** Career movement scale (default 1 = pure lab physics; <1 reduces Magnus + SSW break proportionally for rookies) */
+  breakScale?: number;
 }): PitchSimulationResult {
   const {
     input,
@@ -756,17 +759,21 @@ export function simulateBreakingPitch(params: {
     disableSsw = false,
     referencePitch,
     launchError,
+    breakScale = 1,
   } = params;
+
+  const bs = Number.isFinite(breakScale) ? clamp(breakScale, 0.25, 1.5) : 1;
+  const activeLift = bs === 1 ? LIFT : LIFT * bs;
 
   const release = toRelease(input, profile);
   const speedMs = release.kmh / 3.6;
   const omegaMag = (release.rpm * 2 * Math.PI) / 60;
-  const activeCs = disableSsw ? 0 : SSW_COEFF * release.ssw;
+  const activeCs = disableSsw ? 0 : SSW_COEFF * release.ssw * bs;
 
   let baseDir: V3;
   if (compareMode === 'aim_zone') {
     // Always solve aim with full SSW enabled so holding "縫い目OFF" reveals the exact SSW delta!
-    const fullCs = SSW_COEFF * release.ssw;
+    const fullCs = SSW_COEFF * release.ssw * bs;
     baseDir = solveAimDirection({
       p0: release.posWorld,
       speedMs,
@@ -776,6 +783,7 @@ export function simulateBreakingPitch(params: {
       sswDirLocal: release.sswDirLocal,
       targetX,
       targetZ,
+      lift: activeLift,
     });
   } else {
     // 'same_launch': Calibrate launch angle using a 4-seam from the SAME arm angle & handedness!
@@ -792,7 +800,7 @@ export function simulateBreakingPitch(params: {
       },
       profile,
     );
-    const key = [input.alpha, input.lefty, profile.vmax, profile.rpm0, targetX, targetZ].join();
+    const key = [input.alpha, input.lefty, profile.vmax, profile.rpm0, targetX, targetZ, bs].join();
     if (refAim?.key !== key) {
       refAim = {
         key,
@@ -805,6 +813,7 @@ export function simulateBreakingPitch(params: {
           sswDirLocal: ref4Seam.sswDirLocal,
           targetX,
           targetZ,
+          lift: activeLift,
         }),
       };
     }
@@ -828,7 +837,7 @@ export function simulateBreakingPitch(params: {
     release.posWorld,
     v0,
     omegaWorld,
-    { K: DRAG_K, Cs: activeCs, n: sswWorld, spinOn: true, lift: LIFT },
+    { K: DRAG_K, Cs: activeCs, n: sswWorld, spinOn: true, lift: activeLift },
     0.0025,
   );
 
@@ -839,7 +848,7 @@ export function simulateBreakingPitch(params: {
           release.posWorld,
           v0,
           omegaWorld,
-          { K: DRAG_K, Cs: 0, n: [0, 0, 1], spinOn: true, lift: LIFT },
+          { K: DRAG_K, Cs: 0, n: [0, 0, 1], spinOn: true, lift: activeLift },
           0.0025,
         )
       : trajectory;
@@ -886,7 +895,7 @@ export function simulateBreakingPitch(params: {
     const omegaActive = omegaMag * crossLen;
     const S = (0.0369 * omegaActive) / Math.max(1, speedMs);
     const CL = (1.04 * S) / (0.583 + 2.333 * S);
-    const magA = LIFT * DRAG_K * CL * speedMs * speedMs;
+    const magA = activeLift * DRAG_K * CL * speedMs * speedMs;
     magnusAccelLocal = v3Scale(localCross, magA / crossLen);
   }
   const sswA = DRAG_K * activeCs * speedMs * speedMs;

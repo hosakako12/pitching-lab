@@ -2,10 +2,13 @@ import { describe, expect, it } from 'vitest';
 import { evaluateSwing } from './batting';
 import { throwBullpenPitch } from './bullpen';
 import {
+  breakScaleFrom,
   CAREER_MAX_LEVEL,
+  CAREER_MAX_TOTAL_SP,
   CAREER_STAT_KEYS,
   CAREER_STAT_MAX,
   careerBatterModifiers,
+  careerBreakScale,
   careerPitcherModifiers,
   careerRankOf,
   createCareerState,
@@ -20,6 +23,7 @@ import {
   SP_PER_LEVEL,
   spendCareerPoint,
   statGradeOf,
+  totalSpOf,
   xpForNextLevel,
 } from './career';
 import { createDuelState } from './duel';
@@ -36,7 +40,8 @@ describe('career progression engine', () => {
     }
   });
 
-  it('maps levels to the 6 career ranks across all boundaries', () => {
+  it('maps levels to the 6 career ranks across all boundaries (Lv.1..20)', () => {
+    expect(CAREER_MAX_LEVEL).toBe(20);
     expect(careerRankOf(1).nameJa).toBe('草野球');
     expect(careerRankOf(2).nameJa).toBe('草野球');
     expect(careerRankOf(3).nameJa).toBe('甲子園');
@@ -44,11 +49,11 @@ describe('career progression engine', () => {
     expect(careerRankOf(6).nameJa).toBe('大学代表');
     expect(careerRankOf(9).nameJa).toBe('大学代表');
     expect(careerRankOf(10).nameJa).toBe('ドラフト1位');
-    expect(careerRankOf(14).nameJa).toBe('ドラフト1位');
-    expect(careerRankOf(15).nameJa).toBe('プロ一軍');
-    expect(careerRankOf(22).nameJa).toBe('プロ一軍');
-    expect(careerRankOf(23).nameJa).toBe('球界のレジェンド');
-    expect(careerRankOf(50).nameJa).toBe('球界のレジェンド');
+    expect(careerRankOf(13).nameJa).toBe('ドラフト1位');
+    expect(careerRankOf(14).nameJa).toBe('プロ一軍');
+    expect(careerRankOf(17).nameJa).toBe('プロ一軍');
+    expect(careerRankOf(18).nameJa).toBe('球界のレジェンド');
+    expect(careerRankOf(20).nameJa).toBe('球界のレジェンド');
   });
 
   it('maps stat grades E..S and pitch mastery ranks D..極 accurately', () => {
@@ -70,18 +75,26 @@ describe('career progression engine', () => {
     expect(masteryRankOf(50)).toBe('極');
   });
 
-  it('produces exact identity modifiers at default state (0 stats, 0 perks)', () => {
+  it('produces reduced rookie breakScale at Lv.1 and grows smoothly to pro ace at Lv.20 + spin + キレ◎', () => {
     const s = createCareerState('2026-04-01');
+    expect(careerBreakScale(s)).toBeCloseTo(0.58, 6);
+    expect(careerBreakScale(s)).toBeLessThan(0.65);
     expect(careerPitcherModifiers(s, { recipeId: 'fourSeam', twoStrikes: true })).toEqual({
       vmaxBonusKmh: 0,
       rpmBonus: 0,
       scatterScale: 1,
+      breakScale: 0.58,
     });
     expect(careerPitcherModifiers(s, { recipeId: 'sweeper', twoStrikes: true })).toEqual({
       vmaxBonusKmh: 0,
       rpmBonus: 0,
       scatterScale: 1,
+      breakScale: 0.58,
     });
+    expect(breakScaleFrom(CAREER_MAX_LEVEL, 0, [])).toBeCloseTo(0.82, 6);
+    expect(breakScaleFrom(CAREER_MAX_LEVEL, CAREER_STAT_MAX, [])).toBeGreaterThanOrEqual(1.0);
+    expect(breakScaleFrom(CAREER_MAX_LEVEL, CAREER_STAT_MAX, ['kire'])).toBeCloseTo(1.12, 6);
+
     expect(careerBatterModifiers(s, { runnersOn: true })).toEqual({
       meetScale: 1,
       exitScale: 1,
@@ -117,6 +130,41 @@ describe('career progression engine', () => {
       seed: 42,
     });
     expect(throwDefault).toEqual(throwBase);
+
+    // Verify Lv.1 breakScale produces visibly smaller curveball break than maxed ace breakScale
+    const curveInput = { ...PITCH_RECIPES.find((r) => r.id === 'curveball')!.input, lefty: false };
+    const rookieCurve = throwBullpenPitch({ input: curveInput, targetX: 0, targetZ: 0.78, breakScale: careerBreakScale(s) });
+    const aceCurve = throwBullpenPitch({
+      input: curveInput,
+      targetX: 0,
+      targetZ: 0.78,
+      breakScale: breakScaleFrom(CAREER_MAX_LEVEL, CAREER_STAT_MAX, ['kire']),
+    });
+    expect(Math.abs(rookieCurve.result.ivbCm)).toBeLessThan(Math.abs(aceCurve.result.ivbCm) * 0.65);
+  });
+
+  it('enforces hard Lv.20 MAX cap and finite SP budget (38 SP < 50 max stat sum)', () => {
+    expect(CAREER_MAX_TOTAL_SP).toBe(38);
+    expect(CAREER_MAX_TOTAL_SP).toBeLessThan(CAREER_STAT_KEYS.length * CAREER_STAT_MAX);
+
+    let s = createCareerState('2026-04-01');
+    const hugeDuel = { ...createDuelState('inning'), hits: 10, runs: 10, hrs: 5, over: true };
+    for (let day = 1; day <= 60; day++) {
+      const date = `2026-04-${String(day).padStart(2, '0')}`;
+      s = recordDuelFinished(s, hugeDuel, date).state;
+    }
+    expect(s.level).toBe(CAREER_MAX_LEVEL);
+    expect(s.xp).toBe(0);
+    expect(totalSpOf(s)).toBe(CAREER_MAX_TOTAL_SP);
+
+    // Further plays past Lv.20 MAX grant 0 XP, 0 SP, and keep level at 20
+    const extra = recordBullpenThrow(s, { recipeId: 'fourSeam', isStrike: true, today: '2026-09-01' });
+    expect(extra.state.level).toBe(CAREER_MAX_LEVEL);
+    expect(extra.state.xp).toBe(0);
+    expect(extra.grant.xpGained).toBe(0);
+    expect(extra.grant.spGained).toBe(0);
+    expect(extra.grant.leveledUp).toBe(false);
+    expect(totalSpOf(extra.state)).toBe(CAREER_MAX_TOTAL_SP);
   });
 
   it('handles multi-level-up SP grants, stat allocation up to 10, and full respec', () => {

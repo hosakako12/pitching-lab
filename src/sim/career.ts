@@ -13,8 +13,10 @@ export const CAREER_STAT_KEYS: readonly CareerStatKey[] = [
 ];
 
 export const CAREER_STAT_MAX = 10;
-export const CAREER_MAX_LEVEL = 50;
+export const CAREER_MAX_LEVEL = 20;
 export const SP_PER_LEVEL = 2;
+/** Finite build budget across Lv.1 -> Lv.20 so players must specialize rather than maxing all 5 stats (5 x 10 = 50). */
+export const CAREER_MAX_TOTAL_SP = (CAREER_MAX_LEVEL - 1) * SP_PER_LEVEL;
 
 export type PerkId =
   | 'nobi'
@@ -75,7 +77,7 @@ export const PERKS: Readonly<Record<PerkId, PerkSpec>> = {
     nameJa: 'キレ◎',
     tier: 'gold',
     descJa: '変化球を10球投げる',
-    effectJa: '変化球回転 +80 rpm',
+    effectJa: '変化球回転 +80 rpm・変化量 +6%',
     counterKey: 'breakingPitches',
     target: 10,
   },
@@ -196,6 +198,8 @@ export interface PitcherCareerModifiers {
   vmaxBonusKmh: number;
   rpmBonus: number;
   scatterScale: number;
+  /** Movement multiplier: 0.58 at Lv.1 rookie -> ~0.82 at Lv.20 base -> 1.06..1.12 at maxed spin + キレ◎. */
+  breakScale: number;
 }
 
 export interface BatterCareerModifiers {
@@ -240,12 +244,33 @@ export function createDailyMissions(): DailyMission[] {
 }
 
 export function careerRankOf(level: number): CareerRank {
-  if (level >= 23) return { id: 'legend', nameJa: '球界のレジェンド', color: '#fb7185' };
-  if (level >= 15) return { id: 'pro', nameJa: 'プロ一軍', color: '#f59e0b' };
+  if (level >= 18) return { id: 'legend', nameJa: '球界のレジェンド', color: '#fb7185' };
+  if (level >= 14) return { id: 'pro', nameJa: 'プロ一軍', color: '#f59e0b' };
   if (level >= 10) return { id: 'draft1', nameJa: 'ドラフト1位', color: '#a78bfa' };
   if (level >= 6) return { id: 'college', nameJa: '大学代表', color: '#34d399' };
   if (level >= 3) return { id: 'koshien', nameJa: '甲子園', color: '#38bdf8' };
   return { id: 'sandlot', nameJa: '草野球', color: '#94a3b8' };
+}
+
+/** Total SP currently held (unspent + allocated across all 5 stats). */
+export function totalSpOf(state: Pick<CareerState, 'sp' | 'stats'>): number {
+  let spent = 0;
+  for (const k of CAREER_STAT_KEYS) spent += state.stats[k];
+  return state.sp + spent;
+}
+
+/** Pitch movement scale from level (1..20), spin stat (0..10), and キレ◎ perk. */
+export function breakScaleFrom(level: number, spinStat: number, perks: readonly PerkId[] = []): number {
+  const lv = clamp(level, 1, CAREER_MAX_LEVEL);
+  const spin = clamp(spinStat, 0, CAREER_STAT_MAX);
+  const levelTerm = ((lv - 1) / (CAREER_MAX_LEVEL - 1)) * 0.24;
+  const spinTerm = (spin / CAREER_STAT_MAX) * 0.24;
+  const kireBonus = perks.includes('kire') ? 0.06 : 0;
+  return 0.58 + levelTerm + spinTerm + kireBonus;
+}
+
+export function careerBreakScale(state: Pick<CareerState, 'level' | 'stats' | 'perks'>): number {
+  return breakScaleFrom(state.level, state.stats.spin, state.perks);
 }
 
 export function xpForNextLevel(level: number): number {
@@ -322,13 +347,16 @@ export function sanitizeCareerState(raw: unknown, today: string = todayDateKey()
   const nextReq = xpForNextLevel(level);
   const xp = level >= CAREER_MAX_LEVEL ? 0 : nonNegInt(obj.xp, nextReq - 1);
   const totalXp = nonNegInt(obj.totalXp, 100_000_000);
-  const sp = nonNegInt(obj.sp, 500);
 
   const rawStats = obj.stats && typeof obj.stats === 'object' ? (obj.stats as Record<string, unknown>) : {};
   const stats = emptyStats();
+  let spentSp = 0;
   for (const k of CAREER_STAT_KEYS) {
-    stats[k] = nonNegInt(rawStats[k], CAREER_STAT_MAX);
+    const remainingBudget = Math.max(0, CAREER_MAX_TOTAL_SP - spentSp);
+    stats[k] = nonNegInt(rawStats[k], Math.min(CAREER_STAT_MAX, remainingBudget));
+    spentSp += stats[k];
   }
+  const sp = nonNegInt(obj.sp, Math.max(0, CAREER_MAX_TOTAL_SP - spentSp));
 
   const rawCounters = obj.counters && typeof obj.counters === 'object' ? (obj.counters as Record<string, unknown>) : {};
   const counters = emptyCounters();
@@ -392,10 +420,10 @@ export function sanitizeCareerState(raw: unknown, today: string = todayDateKey()
 export function pitcherModifiersFrom(
   perks: readonly PerkId[],
   stats: Pick<Record<CareerStatKey, number>, 'velocity' | 'spin' | 'command'>,
-  opts: { recipeId?: string; twoStrikes?: boolean } = {},
+  opts: { recipeId?: string; twoStrikes?: boolean; level?: number } = {},
 ): PitcherCareerModifiers {
   const has = (id: PerkId) => perks.includes(id);
-  const { recipeId, twoStrikes = false } = opts;
+  const { recipeId, twoStrikes = false, level } = opts;
   const vmaxBonusKmh = stats.velocity * 1.2 + (twoStrikes && has('strikeout') ? 2 : 0);
   const rpmBonus =
     stats.spin * 40 +
@@ -408,14 +436,15 @@ export function pitcherModifiersFrom(
       (has('command_ace') ? 0.15 : 0) -
       (twoStrikes && has('strikeout') ? 0.12 : 0),
   );
-  return { vmaxBonusKmh, rpmBonus, scatterScale };
+  const breakScale = level !== undefined ? breakScaleFrom(level, stats.spin, perks) : 1;
+  return { vmaxBonusKmh, rpmBonus, scatterScale, breakScale };
 }
 
 export function careerPitcherModifiers(
   state: CareerState,
   opts: { recipeId?: string; twoStrikes?: boolean } = {},
 ): PitcherCareerModifiers {
-  return pitcherModifiersFrom(state.perks, state.stats, opts);
+  return pitcherModifiersFrom(state.perks, state.stats, { ...opts, level: state.level });
 }
 
 export function careerBatterModifiers(
@@ -498,20 +527,25 @@ function applyProgress(
     return { ...m, progress };
   });
 
-  const xpGained = Math.max(0, Math.round(opts.baseXp + bonusXp));
+  const atMaxLevel = s.level >= CAREER_MAX_LEVEL;
+  const rawXpGained = Math.max(0, Math.round(opts.baseXp + bonusXp));
+  const xpGained = atMaxLevel ? 0 : rawXpGained;
   const prevLevel = s.level;
   let level = s.level;
-  let xp = s.xp + xpGained;
-  let spGained = bonusSp;
+  let xp = atMaxLevel ? 0 : s.xp + xpGained;
+  let rawSpGained = atMaxLevel ? 0 : bonusSp;
 
   while (level < CAREER_MAX_LEVEL) {
     const req = xpForNextLevel(level);
     if (xp < req) break;
     xp -= req;
     level += 1;
-    spGained += SP_PER_LEVEL;
+    rawSpGained += SP_PER_LEVEL;
   }
   if (level >= CAREER_MAX_LEVEL) xp = 0;
+
+  const spHeadroom = Math.max(0, CAREER_MAX_TOTAL_SP - totalSpOf(s));
+  const spGained = Math.min(rawSpGained, spHeadroom);
 
   const newPerks: PerkId[] = [];
   const perks = [...s.perks];

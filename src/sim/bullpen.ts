@@ -123,6 +123,7 @@ export interface BullpenThrow {
   /** Who threw it, and whether the seam effect was off: what its path is drawn from afterwards */
   profile?: PitcherBaseProfile;
   disableSsw?: boolean;
+  breakScale?: number;
 }
 
 export function throwBullpenPitch(params: {
@@ -136,12 +137,14 @@ export function throwBullpenPitch(params: {
   scatter?: boolean;
   /** Multiplier on human command scatter (default 1; lower = tighter control) */
   scatterScale?: number;
+  /** Career movement multiplier (default 1) */
+  breakScale?: number;
   seed?: number;
   prev?: BullpenThrow | null;
   /** Recipe the setup was built from */
   baseRecipeId?: string | null;
 }): BullpenThrow {
-  const { input, profile, aimMode = 'aim_zone', disableSsw, scatter = false, scatterScale = 1, seed = 1, prev = null } = params;
+  const { input, profile, aimMode = 'aim_zone', disableSsw, scatter = false, scatterScale = 1, breakScale, seed = 1, prev = null } = params;
   const baseRecipeId = params.baseRecipeId ?? null;
   const targetX = clamp(params.targetX, ...TARGET_BOUNDS.x);
   const targetZ = clamp(params.targetZ, ...TARGET_BOUNDS.z);
@@ -158,6 +161,7 @@ export function throwBullpenPitch(params: {
     targetZ,
     disableSsw,
     launchError: scaledErr,
+    breakScale,
   });
 
   const bounced = result.plateZ < BALL_RADIUS_M;
@@ -182,6 +186,7 @@ export function throwBullpenPitch(params: {
     gripJa: baseRecipeId === null ? null : gripNoteJa(input, baseRecipeId),
     profile,
     disableSsw,
+    ...(breakScale !== undefined ? { breakScale } : {}),
   };
 }
 
@@ -277,12 +282,12 @@ interface FastballRef {
 }
 /** Reference standard four-seam of 同じ投げ出し (same slot and hand), so a standard four-seam has zero break. */
 const refCache = new Map<string, FastballRef>();
-function fourSeamRef(input: PitcherInput, profile: PitcherBaseProfile | undefined, disableSsw = false): FastballRef {
-  const key = [input.alpha, input.lefty, profile?.vmax, profile?.rpm0, disableSsw].join();
+function fourSeamRef(input: PitcherInput, profile: PitcherBaseProfile | undefined, disableSsw = false, breakScale = 1): FastballRef {
+  const key = [input.alpha, input.lefty, profile?.vmax, profile?.rpm0, disableSsw, breakScale].join();
   let ref = refCache.get(key);
   if (!ref) {
     const ff: PitcherInput = { ...PITCH_RECIPES[0].input, alpha: input.alpha, lefty: input.lefty };
-    const r = simulateBreakingPitch({ input: ff, profile, compareMode: 'same_launch', targetX: 0, targetZ: 0.78, disableSsw });
+    const r = simulateBreakingPitch({ input: ff, profile, compareMode: 'same_launch', targetX: 0, targetZ: 0.78, disableSsw, breakScale });
     ref = { plateX: r.plateX, plateZ: r.plateZ, ivbM: r.ivbCm / 100, targetZ: 0.78 };
     if (refCache.size > 64) refCache.clear();
     refCache.set(key, ref);
@@ -301,8 +306,9 @@ function perceivedZoneBreak(
   tz: number,
   profile: PitcherBaseProfile | undefined,
   disableSsw: boolean | undefined,
+  breakScale = 1,
 ): P2 {
-  const ff = fourSeamRef(r.input, profile, disableSsw);
+  const ff = fourSeamRef(r.input, profile, disableSsw, breakScale);
   // Horizontal movement relative to standard four-seam (purely aerodynamic)
   const dxFull = (r.plateX - tx) - ff.plateX;
   // Vertical movement splits into aerodynamic lift diff vs four-seam + pure gravity diff from slower speed
@@ -395,11 +401,12 @@ export function breakPreview(params: {
   targetX: number;
   targetZ: number;
   disableSsw?: boolean;
+  breakScale?: number;
 }): BreakPreview {
-  const { input, profile, aimMode, disableSsw } = params;
+  const { input, profile, aimMode, disableSsw, breakScale = 1 } = params;
   const tx = clamp(params.targetX, ...TARGET_BOUNDS.x);
   const tz = clamp(params.targetZ, ...TARGET_BOUNDS.z);
-  const r = simulateBreakingPitch({ input, profile, compareMode: 'same_launch', targetX: tx, targetZ: tz, disableSsw });
+  const r = simulateBreakingPitch({ input, profile, compareMode: 'same_launch', targetX: tx, targetZ: tz, disableSsw, breakScale });
   let dx: number;
   let dz: number;
   let from: P2;
@@ -415,7 +422,7 @@ export function breakPreview(params: {
     from = [tx, tz];
     to = k < 1 ? [tx + d[0] * k, tz + d[1] * k] : [landing[0], landing[1]];
   } else {
-    [dx, dz] = perceivedZoneBreak(r, tx, tz, profile, disableSsw);
+    [dx, dz] = perceivedZoneBreak(r, tx, tz, profile, disableSsw, breakScale);
     landing = [tx, tz];
     k = fit([tx, tz], [-dx, -dz]);
     from = [tx - dx * k, tz - dz * k];
@@ -444,15 +451,15 @@ export const ZONE_BREAK_EXP = 1.85;
 
 /** Builds the live strike-zone break curve (初動 → 終わり) for a thrown pitch. */
 export function zoneBreakPath(
-  pitch: Pick<BullpenThrow, 'result' | 'arrivalX' | 'arrivalZ' | 'profile' | 'disableSsw'>,
+  pitch: Pick<BullpenThrow, 'result' | 'arrivalX' | 'arrivalZ' | 'profile' | 'disableSsw' | 'breakScale'>,
 ): ZoneBreakPath {
-  const { profile, disableSsw } = pitch;
+  const { profile, disableSsw, breakScale = 1 } = pitch;
   const end: P2 = [pitch.arrivalX, pitch.arrivalZ];
   const tx = clamp(end[0], ...TARGET_BOUNDS.x);
   const tz = clamp(end[1], ...TARGET_BOUNDS.z);
   const { input } = pitch.result;
-  const r = simulateBreakingPitch({ input, profile, compareMode: 'same_launch', targetX: tx, targetZ: tz, disableSsw });
-  const [dx, dz] = perceivedZoneBreak(r, tx, tz, profile, disableSsw);
+  const r = simulateBreakingPitch({ input, profile, compareMode: 'same_launch', targetX: tx, targetZ: tz, disableSsw, breakScale });
+  const [dx, dz] = perceivedZoneBreak(r, tx, tz, profile, disableSsw, breakScale);
   const k = fit(end, [-dx, -dz]);
   const start: P2 = [end[0] - dx * k, end[1] - dz * k];
   const bend = previewBend(start, end, input.lefty);

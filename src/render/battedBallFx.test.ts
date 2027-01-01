@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { evaluateSwing } from '../sim/batting';
 import { createPlayBall, fieldingPlayOf, playBallAt } from '../sim/fielding';
 import {
-  BattedBallFx, battedSpin, battedStyleOf, detectBounces, fenceHitTime, hrWallCrossTime, impactPulse, throwSpin, THROW_SPIN,
+  BATTED_TRAIL_CONFIG, BattedBallFx, battedSpin, battedStyleOf, detectBounces, fenceHitTime, hrWallCrossTime, impactPulse, throwSpin, THROW_SPIN,
 } from './battedBallFx';
 
 describe('ProSpi A batted-ball VFX system', () => {
@@ -16,19 +16,28 @@ describe('ProSpi A batted-ball VFX system', () => {
       style,
     });
 
-  it('selects distinct visual tiers for HR, hard hits, fair hits, and fouls', () => {
+  it('uses authentic ProSpi A crisp white short wake with zero persistent golden parabola', () => {
+    expect(BATTED_TRAIL_CONFIG.arcFloor).toBe(0);
+    expect(BATTED_TRAIL_CONFIG.coreTailSpan).toBeLessThanOrEqual(0.06);
+    expect(BATTED_TRAIL_CONFIG.auraTailSpan).toBeLessThanOrEqual(0.09);
+
     const hr = swing(0, 0);
     expect(hr.outcome).toBe('hr');
-    expect(battedStyleOf(hr).tier).toBe('hr');
-    expect(battedStyleOf(hr).coreIntensity).toBeGreaterThan(2);
-    expect(battedStyleOf(hr).sparkCount).toBeGreaterThanOrEqual(24);
+    const hrStyle = battedStyleOf(hr);
+    expect(hrStyle.tier).toBe('hr');
+    expect(hrStyle.coreIntensity).toBeGreaterThan(1.2);
+    expect(hrStyle.coreColor).toBe('#ffffff');
+    // Verify clean white / cool-white palette (no golden/orange parabola hues)
+    const auraColor = new THREE.Color(hrStyle.auraColor);
+    expect(auraColor.b).toBeGreaterThanOrEqual(auraColor.r);
 
     const foul = swing(-85, 0);
     expect(foul.outcome).toBe('foul');
-    expect(battedStyleOf(foul).tier).toBe('foul');
-    expect(battedStyleOf(foul).coreIntensity).toBeLessThan(battedStyleOf(hr).coreIntensity);
+    const foulStyle = battedStyleOf(foul);
+    expect(foulStyle.tier).toBe('foul');
+    expect(foulStyle.coreIntensity).toBeLessThan(hrStyle.coreIntensity);
 
-    const grounder = swing(10, 0.08);
+    const grounder = swing(10, 0.05);
     expect(battedStyleOf(grounder).tier).toBe('fair');
   });
 
@@ -40,7 +49,7 @@ describe('ProSpi A batted-ball VFX system', () => {
     expect(crossT).toBeGreaterThan(1.5);
     expect(crossT).toBeLessThan(hrPlay.ball.durationS);
 
-    const grounder = swing(12, 0.085);
+    const grounder = swing(12, 0.052);
     const gPlay = fieldingPlayOf(grounder)!;
     const bounces = detectBounces(gPlay);
     expect(bounces.length).toBeGreaterThanOrEqual(1);
@@ -52,7 +61,7 @@ describe('ProSpi A batted-ball VFX system', () => {
   it('hears the wall only for a ball that stays in the park and gets there before a glove', () => {
     const hrPlay = fieldingPlayOf(swing(0, 0))!;
     expect(fenceHitTime(hrPlay)).toBe(Infinity);
-    const gPlay = fieldingPlayOf(swing(12, 0.085))!;
+    const gPlay = fieldingPlayOf(swing(12, 0.052))!;
     expect(fenceHitTime(gPlay)).toBe(Infinity);
     // a ball that is in the park when it reaches the wall: the thump comes as it gets there
     const path: Array<[number, number, number]> = Array.from({ length: 61 }, (_, i) => [0, i * 2.2, 1]);
@@ -66,7 +75,7 @@ describe('ProSpi A batted-ball VFX system', () => {
 
   it('computes backspin for fly/HR balls and topspin for grounders', () => {
     const hr = swing(0, 0);
-    const g = swing(10, 0.085);
+    const g = swing(10, 0.052);
     const axHr = new THREE.Vector3();
     const axG = new THREE.Vector3();
     const wHr = battedSpin(hr.contact!, axHr);
@@ -81,7 +90,7 @@ describe('ProSpi A batted-ball VFX system', () => {
 
   it('shows a throw as a ball and its shadow on the ground, with no trail left behind it', () => {
     const fx = new BattedBallFx();
-    const r = swing(12, 0.085);
+    const r = swing(12, 0.052);
     const play = fieldingPlayOf(r)!;
     expect(play.receiver).not.toBeNull();
     const pb = createPlayBall();
@@ -103,8 +112,8 @@ describe('ProSpi A batted-ball VFX system', () => {
       });
       return out;
     };
-    // off the bat: the trail, the halo and the shadow
-    expect(drawn(play.pickupT * 0.6).length).toBeGreaterThan(2);
+    // off the bat: the short white wake, the halo and the shadow
+    expect(drawn(play.pickupT * 0.4).length).toBeGreaterThan(2);
     // gone a quarter of a second after the pickup, long before the throw
     expect(drawn(play.pickupT + 0.25)).toHaveLength(0);
     const T = play.throwEndT - play.throwStartT;
@@ -122,7 +131,7 @@ describe('ProSpi A batted-ball VFX system', () => {
   });
 
   it('turns a thrown ball over backwards, about a level axis square to its flight', () => {
-    const play = fieldingPlayOf(swing(12, 0.085))!;
+    const play = fieldingPlayOf(swing(12, 0.052))!;
     const axis = new THREE.Vector3();
     expect(throwSpin(play, axis)).toBe(THROW_SPIN);
     expect((THROW_SPIN * 60) / (2 * Math.PI)).toBeCloseTo(1800, 6);

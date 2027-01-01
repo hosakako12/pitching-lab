@@ -14,8 +14,8 @@ import type { V3 } from './types';
 // ---------------------------------------------------------------------------------------------------------------------
 
 /** Outer ring of the meet cursor, and the sweet spot inside it (m). */
-export const MEET_RADIUS_M = 0.115;
-export const CORE_RADIUS_M = 0.042;
+export const MEET_RADIUS_M = 0.068;
+export const CORE_RADIUS_M = 0.028;
 /** Farthest the centre of the ball can be from the cursor and still be touched. */
 export const REACH_M = MEET_RADIUS_M + BALL_RADIUS_M;
 
@@ -26,7 +26,7 @@ export const REACH_M = MEET_RADIUS_M + BALL_RADIUS_M;
 export type SwingStyle = 'power' | 'meet';
 export const SWING_STYLES: Readonly<Record<SwingStyle, { labelJa: string; ring: number; core: number; exit: number }>> = {
   power: { labelJa: '強振', ring: 1, core: 1, exit: 1 },
-  meet: { labelJa: 'ミート', ring: 1.25, core: 1.2, exit: 0.9 },
+  meet: { labelJa: 'ミート', ring: 1.28, core: 1.22, exit: 0.9 },
 };
 const reachOf = (style: SwingStyle) => MEET_RADIUS_M * SWING_STYLES[style].ring + BALL_RADIUS_M;
 
@@ -417,7 +417,7 @@ export interface SwingResult {
 
 /** Height of the ball over the cursor (m) -> launch angle (deg): under the ball lifts it, over the ball tops it. */
 const LAUNCH: ReadonlyArray<readonly [number, number]> = [
-  [-REACH_M, -18], [-0.06, -8], [-0.03, 4], [-0.014, 15], [0, 25], [0.022, 31], [0.042, 37], [0.07, 47], [REACH_M, 68],
+  [-REACH_M, -18], [-MEET_RADIUS_M, -14], [-0.038, -8], [-0.02, 4], [-0.01, 15], [0, 25], [0.018, 31], [0.038, 37], [0.052, 48], [REACH_M, 68],
 ];
 /** Timing error (ms) -> degrees off centre. */
 const SPRAY: ReadonlyArray<readonly [number, number]> = [[0, 0], [TIMING.just, 11], [TIMING.near, 35], [FOUL_MS, 41], [TIMING.far, 70]];

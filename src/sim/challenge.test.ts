@@ -171,7 +171,7 @@ describe('challenge arsenal & URL codec', () => {
       creatorLevel: 999,
       creatorPerks: ['nobi', 'power_hitter', 'nobi', 'strikeout'],
     });
-    expect(dirty?.creatorLevel).toBe(50);
+    expect(dirty?.creatorLevel).toBe(20);
     expect(dirty?.creatorPerks).toEqual(['nobi', 'strikeout']);
 
     // Backward compatibility: legacy 7-element packed array without creator metadata decodes cleanly

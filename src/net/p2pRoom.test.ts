@@ -188,7 +188,7 @@ describe('p2pRoom strict sanitization of untrusted remote payloads', () => {
     });
     expect(clean).not.toBeNull();
     expect(clean!.name).toHaveLength(24);
-    expect(clean!.level).toBe(50);
+    expect(clean!.level).toBe(20);
     expect(clean!.perks).toEqual(['nobi', 'power_hitter']);
   });
 

@@ -4,17 +4,24 @@ import { wallCrossS, type FieldingPlay } from '../sim/fielding';
 import { BALL_RADIUS_M, Y_PLATE } from '../sim/physics';
 
 /**
- * ProSpi A-level batted-ball visual effects:
- *  - Tiered dual-layer HDR comet trail (incandescent inner core + aerodynamic outer aura)
- *  - Contact impact flash, expanding shockwave ring, and directional spark streaks
+ * Authentic ProSpi A-style batted-ball visual effects:
+ *  - Crisp, brief white motion-blur wake directly behind the flying baseball (no persistent sky parabola)
+ *  - Clean white contact flash, subtle shockwave ring, and tight silver-white sparks at impact
  *  - Height-reactive ground shadow projected directly beneath the ball, batted or thrown
- *  - Ground bounce dust / turf puffs (plus wall-crossing celebration glint on home runs)
- *  - Screen-adaptive ball visibility halo and physically consistent batted-ball spin
+ *  - Ground bounce dirt / turf puffs and restrained cool-white wall glint on home runs
+ *  - Screen-adaptive crisp white ball visibility halo and physically consistent batted-ball spin
  *
  * Pre-allocated buffers only — zero per-frame heap allocations during animation.
  */
 
 export type BattedTier = 'hr' | 'hard' | 'fair' | 'foul';
+
+/** Shared ribbon parameters: zero persistent trajectory arc (`arcFloor: 0`) and short motion-blur wake only. */
+export const BATTED_TRAIL_CONFIG = {
+  coreTailSpan: 0.045,
+  auraTailSpan: 0.075,
+  arcFloor: 0,
+} as const;
 
 export interface BattedStyle {
   tier: BattedTier;
@@ -22,7 +29,6 @@ export interface BattedStyle {
   auraColor: string;
   haloColor: string;
   sparkColor: string;
-  /** HDR multipliers (values > 1.15 feed UnrealBloomPass cleanly) */
   coreIntensity: number;
   auraIntensity: number;
   haloIntensity: number;
@@ -36,63 +42,63 @@ export interface BattedStyle {
 const STYLES: Readonly<Record<BattedTier, BattedStyle>> = {
   hr: {
     tier: 'hr',
-    coreColor: '#fff9e6',
-    auraColor: '#ff7a18',
-    haloColor: '#ffd466',
-    sparkColor: '#ffcf5c',
-    coreIntensity: 2.35,
-    auraIntensity: 1.55,
-    haloIntensity: 2.25,
-    corePx: 2.1,
-    auraPx: 5.8,
-    sparkCount: 28,
-    ringScale: 0.72,
-    impactKick: 1.0,
+    coreColor: '#ffffff',
+    auraColor: '#dbeafe',
+    haloColor: '#ffffff',
+    sparkColor: '#f1f5f9',
+    coreIntensity: 1.35,
+    auraIntensity: 0.55,
+    haloIntensity: 1.15,
+    corePx: 1.15,
+    auraPx: 2.2,
+    sparkCount: 16,
+    ringScale: 0.52,
+    impactKick: 0.85,
   },
   hard: {
     tier: 'hard',
-    coreColor: '#fffdf2',
-    auraColor: '#ffb32e',
-    haloColor: '#ffe082',
-    sparkColor: '#ffd86b',
-    coreIntensity: 1.95,
-    auraIntensity: 1.25,
-    haloIntensity: 1.75,
-    corePx: 1.8,
-    auraPx: 4.5,
-    sparkCount: 20,
-    ringScale: 0.56,
-    impactKick: 0.7,
+    coreColor: '#ffffff',
+    auraColor: '#e2ecf8',
+    haloColor: '#f8fbff',
+    sparkColor: '#e8f0f8',
+    coreIntensity: 1.15,
+    auraIntensity: 0.42,
+    haloIntensity: 0.95,
+    corePx: 1.0,
+    auraPx: 1.9,
+    sparkCount: 12,
+    ringScale: 0.42,
+    impactKick: 0.6,
   },
   fair: {
     tier: 'fair',
     coreColor: '#ffffff',
-    auraColor: '#b7dcff',
-    haloColor: '#f4f8ff',
-    sparkColor: '#fff0c2',
-    coreIntensity: 1.45,
-    auraIntensity: 0.78,
-    haloIntensity: 1.25,
-    corePx: 1.4,
-    auraPx: 3.3,
-    sparkCount: 12,
-    ringScale: 0.4,
-    impactKick: 0.35,
+    auraColor: '#d4e0ee',
+    haloColor: '#f1f6fc',
+    sparkColor: '#e2e8f0',
+    coreIntensity: 0.9,
+    auraIntensity: 0.28,
+    haloIntensity: 0.75,
+    corePx: 0.85,
+    auraPx: 1.5,
+    sparkCount: 8,
+    ringScale: 0.32,
+    impactKick: 0.3,
   },
   foul: {
     tier: 'foul',
-    coreColor: '#e4edf7',
-    auraColor: '#8aa4c2',
-    haloColor: '#dce6f2',
-    sparkColor: '#e6eef8',
-    coreIntensity: 1.05,
-    auraIntensity: 0.52,
-    haloIntensity: 0.9,
-    corePx: 1.1,
-    auraPx: 2.5,
-    sparkCount: 8,
-    ringScale: 0.32,
-    impactKick: 0.2,
+    coreColor: '#e6edf5',
+    auraColor: '#cbd5e1',
+    haloColor: '#e2e8f0',
+    sparkColor: '#dbe4ee',
+    coreIntensity: 0.65,
+    auraIntensity: 0.18,
+    haloIntensity: 0.55,
+    corePx: 0.75,
+    auraPx: 1.2,
+    sparkCount: 6,
+    ringScale: 0.26,
+    impactKick: 0.15,
   },
 };
 
@@ -228,14 +234,13 @@ export function throwSpin(play: Pick<FieldingPlay, 'throwFrom' | 'throwTo' | 'th
 // ---------------------------------------------------------------------------------------------------------------------
 
 const TRAIL_N = 120;
-/** Seconds of the play for the trail to go once the ball is in a glove. */
-const TRAIL_GONE_S = 0.2;
+/** Seconds of the play for the wake to go once the ball is in a glove. */
+const TRAIL_GONE_S = 0.14;
 /** Least radius of the shadow under a thrown ball (CSS px). */
 const THROW_SHADOW_PX = 7;
 
 /**
- * Camera-facing HDR comet ribbon: keeps a crisp faint Statcast arc along the full path while glowing brightly
- * in a tapered comet tail right behind the moving head (`uHead`), and smoothly tapering down to the tip.
+ * Camera-facing short white motion-blur wake directly behind the flying baseball (`arcFloor = 0` leaves no sky arc).
  */
 class CometRibbon {
   readonly mesh: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>;
@@ -295,12 +300,15 @@ class CometRibbon {
         uniform float uA, uHead, uTail, uFloor, uEdgePow;
         void main(){
           if (v.x > uHead || uHead <= 0.0005) discard;
-          float e = pow(max(0., 1. - v.y * v.y), uEdgePow);
           float behind = uHead - v.x;
-          float comet = exp(-behind / max(uTail, 0.02));
-          float startFade = smoothstep(0., 0.04, v.x);
+          float cutoff = smoothstep(uTail * 4.2, uTail * 1.4, behind);
+          if (uFloor <= 0.0001 && cutoff <= 0.001) discard;
+          float e = pow(max(0., 1. - v.y * v.y), uEdgePow);
+          float comet = exp(-behind / max(uTail, 0.015)) * (uFloor <= 0.0001 ? cutoff : 1.);
+          float startFade = smoothstep(0., 0.03, v.x);
           float along = mix(uFloor * startFade, 1., comet);
           float a = e * along * uA;
+          if (a < 0.003) discard;
           gl_FragColor = vec4(uC * a, a);
         }`,
     });
@@ -334,7 +342,7 @@ class CometRibbon {
   }
 }
 
-const MAX_SPARKS = 28;
+const MAX_SPARKS = 16;
 const MAX_DUSTS = 3;
 
 interface SparkSeed {
@@ -351,8 +359,8 @@ interface SparkSeed {
  */
 export class BattedBallFx {
   readonly group = new THREE.Group();
-  private readonly aura = new CometRibbon(4.2, 0.34, 0.16, 1.35);
-  private readonly core = new CometRibbon(4.4, 0.22, 0.08, 2.2);
+  private readonly aura = new CometRibbon(4.2, BATTED_TRAIL_CONFIG.auraTailSpan, BATTED_TRAIL_CONFIG.arcFloor, 1.5);
+  private readonly core = new CometRibbon(4.4, BATTED_TRAIL_CONFIG.coreTailSpan, BATTED_TRAIL_CONFIG.arcFloor, 2.2);
   private readonly halo: THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial>;
   private readonly haloMat: THREE.ShaderMaterial;
   private readonly shadow: THREE.Mesh<THREE.CircleGeometry, THREE.ShaderMaterial>;
@@ -423,7 +431,7 @@ export class BattedBallFx {
     this.shadow.visible = false;
     this.group.add(this.shadow);
 
-    // 4. Bat-ball impact shockwave ring
+    // 4. Bat-ball impact shockwave ring (crisp white)
     this.impactRing = new THREE.Mesh(
       new THREE.PlaneGeometry(2, 2),
       new THREE.ShaderMaterial({
@@ -432,7 +440,7 @@ export class BattedBallFx {
         depthTest: false,
         side: THREE.DoubleSide,
         blending: THREE.AdditiveBlending,
-        uniforms: { uC: { value: new THREE.Color('#ffd466') }, uA: { value: 0 }, uProg: { value: 0 } },
+        uniforms: { uC: { value: new THREE.Color('#ffffff') }, uA: { value: 0 }, uProg: { value: 0 } },
         vertexShader: 'varying vec2 q; void main(){ q = uv * 2. - 1.; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }',
         fragmentShader: /* glsl */ `
           varying vec2 q; uniform vec3 uC; uniform float uA, uProg;
@@ -451,13 +459,13 @@ export class BattedBallFx {
     this.impactRing.visible = false;
     this.group.add(this.impactRing);
 
-    // 5. Starburst contact core flash
+    // 5. Starburst contact core flash (clean white)
     this.flashMat = new THREE.ShaderMaterial({
       transparent: true,
       depthWrite: false,
       depthTest: false,
       blending: THREE.AdditiveBlending,
-      uniforms: { uC: { value: new THREE.Color('#fff5cc') }, uA: { value: 0 } },
+      uniforms: { uC: { value: new THREE.Color('#ffffff') }, uA: { value: 0 } },
       vertexShader: 'varying vec2 q; void main(){ q = uv * 2. - 1.; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }',
       fragmentShader: /* glsl */ `
         varying vec2 q; uniform vec3 uC; uniform float uA;
@@ -476,15 +484,15 @@ export class BattedBallFx {
     this.impactFlash.visible = false;
     this.group.add(this.impactFlash);
 
-    // 6. Directional bat-ball impact sparks (single InstancedMesh draw call with tapered needle shader)
-    const sparkGeo = new THREE.PlaneGeometry(0.022, 0.15);
+    // 6. Directional bat-ball impact sparks (tight silver-white streaks)
+    const sparkGeo = new THREE.PlaneGeometry(0.016, 0.11);
     const sparkMat = new THREE.ShaderMaterial({
       transparent: true,
       depthWrite: false,
       depthTest: false,
       blending: THREE.AdditiveBlending,
       side: THREE.DoubleSide,
-      uniforms: { uC: { value: new THREE.Color('#ffd466') }, uA: { value: 1 } },
+      uniforms: { uC: { value: new THREE.Color('#f1f5f9') }, uA: { value: 1 } },
       vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.); }',
       fragmentShader: /* glsl */ `
         varying vec2 vUv; uniform vec3 uC; uniform float uA;
@@ -540,9 +548,9 @@ export class BattedBallFx {
       this.group.add(m);
     }
 
-    // 8. Home-run fence celebration glow
+    // 8. Restrained cool-white fence glint when clearing the wall on a home run
     this.hrGlow = new THREE.Mesh(
-      new THREE.PlaneGeometry(18, 9),
+      new THREE.PlaneGeometry(7, 3.5),
       new THREE.ShaderMaterial({
         transparent: true,
         depthWrite: false,
@@ -555,8 +563,8 @@ export class BattedBallFx {
           void main(){
             float r2 = dot(q, q);
             if (r2 > 1.) discard;
-            float g = pow(1. - r2, 2.2) * uA;
-            gl_FragColor = vec4(vec3(1.5, 1.05, 0.32) * g, g);
+            float g = pow(1. - r2, 3.0) * uA;
+            gl_FragColor = vec4(vec3(0.95, 0.98, 1.05) * g, g);
           }`,
       }),
     );
@@ -601,12 +609,12 @@ export class BattedBallFx {
     if (tmpRight.lengthSq() < 0.01) tmpRight.set(1, 0, 0);
     tmpUp.crossVectors(tmpRight, tmpFwd).normalize();
 
-    const baseSpd = 4.2 + (contact ? (contact.exitKmh - 85) * 0.065 : 2);
+    const baseSpd = 3.4 + (contact ? (contact.exitKmh - 85) * 0.045 : 1.5);
     for (let i = 0; i < MAX_SPARKS; i++) {
       const a = (i / MAX_SPARKS) * Math.PI * 2 + (i % 3) * 0.21;
-      const spread = 0.42 + 0.58 * ((i * 37) % 11) / 10;
-      const fwdShare = 0.45 + 0.45 * ((i * 53) % 7) / 6;
-      const spd = baseSpd * (0.55 + 0.75 * ((i * 29) % 9) / 8);
+      const spread = 0.32 + 0.45 * ((i * 37) % 11) / 10;
+      const fwdShare = 0.5 + 0.4 * ((i * 53) % 7) / 6;
+      const spd = baseSpd * (0.55 + 0.65 * ((i * 29) % 9) / 8);
       const sx = tmpFwd.x * fwdShare + (tmpRight.x * Math.cos(a) + tmpUp.x * Math.sin(a)) * spread;
       const sy = tmpFwd.y * fwdShare + (tmpRight.y * Math.cos(a) + tmpUp.y * Math.sin(a)) * spread;
       const sz = tmpFwd.z * fwdShare + (tmpRight.z * Math.cos(a) + tmpUp.z * Math.sin(a)) * spread;
@@ -615,8 +623,8 @@ export class BattedBallFx {
       seed.vx = (sx / len) * spd;
       seed.vy = (sy / len) * spd;
       seed.vz = (sz / len) * spd;
-      seed.life = 0.22 + 0.2 * ((i * 17) % 7) / 6;
-      seed.size = 0.7 + 0.7 * ((i * 13) % 5) / 4;
+      seed.life = 0.14 + 0.12 * ((i * 17) % 7) / 6;
+      seed.size = 0.6 + 0.5 * ((i * 13) % 5) / 4;
     }
 
     // Position bounce dust meshes at detected bounce coordinates
@@ -671,12 +679,13 @@ export class BattedBallFx {
     const { play, t, since, ballPos, caught, inThrow, camera, px, calm } = opts;
     const st = this.style;
 
-    // --- 1. Dual-layer HDR comet ribbon
+    // --- 1. Brief white motion-blur wake directly behind the flying baseball (vanishes cleanly on catch or roll)
     const head = Math.min(1, t / this.spanS);
-    // the ball is in a glove: its path has nothing more to tell, least of all under the throw
+    // the ball is in a glove: its wake vanishes at once
     const afterPickup = play.pickupT < Infinity ? 1 - THREE.MathUtils.smoothstep(t, play.pickupT, play.pickupT + TRAIL_GONE_S) : 1;
-    const fadeOut = play.outcome === 'foul' ? 1 - 0.55 * THREE.MathUtils.smoothstep(t, 2.2, 4.2) : 1;
-    const trailGain = afterPickup * fadeOut;
+    const afterRoll = play.ball.overWall ? 1 : 1 - THREE.MathUtils.smoothstep(t, play.ball.hangS + 0.35, play.ball.hangS + 1.15);
+    const fadeOut = play.outcome === 'foul' ? 1 - 0.75 * THREE.MathUtils.smoothstep(t, 1.4, 2.8) : 1;
+    const trailGain = afterPickup * afterRoll * fadeOut;
 
     const showTrail = head > 0.002 && trailGain > 0.01;
     this.aura.mesh.visible = showTrail;
@@ -686,26 +695,25 @@ export class BattedBallFx {
       au.uHead.value = head;
       au.uA.value = st.auraIntensity * trailGain;
       au.uPx.value = st.auraPx * px;
-      au.uMinW.value = st.tier === 'hr' ? 0.042 : st.tier === 'hard' ? 0.03 : 0.02;
+      au.uMinW.value = st.tier === 'hr' ? 0.022 : st.tier === 'hard' ? 0.018 : 0.014;
 
       const cu = this.core.mesh.material.uniforms;
       cu.uHead.value = head;
       cu.uA.value = st.coreIntensity * trailGain;
       cu.uPx.value = st.corePx * px;
-      cu.uMinW.value = st.tier === 'hr' ? 0.018 : 0.012;
+      cu.uMinW.value = st.tier === 'hr' ? 0.012 : 0.009;
     }
 
-    // --- 2. Ball visibility halo (bright comet head while in flight, vanishes cleanly when caught)
+    // --- 2. Subtle crisp white ball visibility halo (keeps ball legible against night sky, never a fireball)
     const liveBall = !caught && !inThrow && t >= 0;
     this.halo.visible = liveBall;
     if (liveBall) {
       this.halo.position.copy(ballPos);
       this.halo.quaternion.copy(camera.quaternion);
       const dist = camera.position.distanceTo(ballPos);
-      const radiusM = Math.max(BALL_RADIUS_M * 4.2, (st.tier === 'hr' ? 14 : st.tier === 'hard' ? 11.5 : 9) * px * dist);
+      const radiusM = Math.max(BALL_RADIUS_M * 3.1, (st.tier === 'hr' ? 8.5 : st.tier === 'hard' ? 7.5 : 6.5) * px * dist);
       this.halo.scale.setScalar(radiusM);
-      // fade gently after rolling stops
-      const late = play.ball.overWall ? 1 : 1 - 0.45 * THREE.MathUtils.smoothstep(t, play.ball.hangS + 1.2, play.ball.durationS + 0.5);
+      const late = play.ball.overWall ? 1 : 1 - 0.55 * THREE.MathUtils.smoothstep(t, play.ball.hangS + 0.9, play.ball.durationS + 0.3);
       this.haloMat.uniforms.uA.value = st.haloIntensity * late;
     }
 
@@ -725,8 +733,8 @@ export class BattedBallFx {
       this.shadow.material.uniforms.uA.value = alpha;
     }
 
-    // --- 4. Impact flash, shockwave ring & directional sparks (wall-clock `since` for crisp impact punch)
-    const ringDur = 0.24;
+    // --- 4. Brief crisp white bat-crack flash, shockwave ring & tight sparks
+    const ringDur = 0.16;
     const showRing = !calm && since >= 0 && since < ringDur;
     this.impactRing.visible = showRing;
     if (showRing) {
@@ -734,29 +742,29 @@ export class BattedBallFx {
       const ease = 1 - (1 - p) ** 2;
       this.impactRing.position.copy(this.contactOrigin);
       this.impactRing.quaternion.copy(camera.quaternion);
-      this.impactRing.scale.setScalar(st.ringScale * (0.3 + 0.9 * ease));
+      this.impactRing.scale.setScalar(st.ringScale * (0.28 + 0.82 * ease));
       this.impactRing.material.uniforms.uProg.value = ease;
-      this.impactRing.material.uniforms.uA.value = (1 - p) * (1 - p) * st.haloIntensity * 1.15;
+      this.impactRing.material.uniforms.uA.value = (1 - p) * (1 - p) * st.haloIntensity * 0.95;
     }
 
-    const flashDur = st.tier === 'hr' ? 0.16 : 0.11;
+    const flashDur = st.tier === 'hr' ? 0.11 : 0.09;
     const showFlash = !calm && since >= 0 && since < flashDur;
     this.impactFlash.visible = showFlash;
     if (showFlash) {
       const p = since / flashDur;
       this.impactFlash.position.copy(this.contactOrigin);
       this.impactFlash.quaternion.copy(camera.quaternion);
-      const scale = st.ringScale * (0.55 + 0.75 * p);
+      const scale = st.ringScale * (0.48 + 0.65 * p);
       this.impactFlash.scale.setScalar(scale);
-      this.flashMat.uniforms.uA.value = (1 - p) ** 1.6 * st.coreIntensity * 1.2;
+      this.flashMat.uniforms.uA.value = (1 - p) ** 1.6 * st.coreIntensity;
     }
 
-    const showSparks = !calm && since >= 0 && since < 0.44;
+    const showSparks = !calm && since >= 0 && since < 0.26;
     this.sparks.visible = showSparks;
     if (showSparks) {
       const count = st.sparkCount;
       this.sparks.count = count;
-      this.sparks.material.uniforms.uA.value = Math.max(0, 1 - since / 0.42);
+      this.sparks.material.uniforms.uA.value = Math.max(0, 1 - since / 0.26);
       for (let i = 0; i < count; i++) {
         const s = this.sparkSeeds[i];
         const u = since / s.life;
@@ -807,15 +815,15 @@ export class BattedBallFx {
       mesh.material.uniforms.uA.value = (1 - p) * (1 - p) * (0.48 + 0.34 * b.strength);
     }
 
-    // --- 6. Home-run fence celebration glow when clearing the wall
+    // --- 6. Subtle cool-white stadium glint when clearing the wall on a home run
     const hrAge = t - this.hrCrossT;
-    const showHr = !calm && this.hrCrossT < Infinity && hrAge >= -0.05 && hrAge < 0.75;
+    const showHr = !calm && this.hrCrossT < Infinity && hrAge >= -0.04 && hrAge < 0.42;
     this.hrGlow.visible = showHr;
     if (showHr) {
-      const p = THREE.MathUtils.clamp((hrAge + 0.05) / 0.8, 0, 1);
+      const p = THREE.MathUtils.clamp((hrAge + 0.04) / 0.46, 0, 1);
       this.hrGlow.quaternion.copy(camera.quaternion);
-      this.hrGlow.scale.setScalar(0.6 + 1.1 * p);
-      this.hrGlow.material.uniforms.uA.value = Math.sin(p * Math.PI) * 0.9;
+      this.hrGlow.scale.setScalar(0.6 + 0.65 * p);
+      this.hrGlow.material.uniforms.uA.value = Math.sin(p * Math.PI) * 0.38;
     }
   }
 

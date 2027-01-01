@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SWING_LEAD_MS } from '../sim/batting';
 import { WINDUP_MS } from '../sim/bullpen';
-import { createCareerState } from '../sim/career';
+import { CAREER_MAX_LEVEL, CAREER_STAT_MAX } from '../sim/career';
 import { defaultArsenal, type ChallengeArsenal } from '../sim/challenge';
+import { activePlayerOf, createInitialRoster } from '../sim/roster';
 import {
   BATTING_FIRST_MS,
   battedRevealMs,
@@ -21,7 +22,12 @@ describe('career progression store integration', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-04-01T12:00:00Z'));
     if (typeof localStorage !== 'undefined') localStorage.clear();
-    usePitchStore.setState({ ...initial, career: createCareerState('2026-04-01'), careerToast: null, lastDuelGrant: null }, true);
+    const freshRoster = createInitialRoster('2026-04-01');
+    const freshPlayer = activePlayerOf(freshRoster);
+    usePitchStore.setState(
+      { ...initial, roster: freshRoster, career: freshPlayer.career, myArsenal: freshPlayer.arsenal, careerToast: null, lastDuelGrant: null },
+      true,
+    );
   });
 
   afterEach(() => {
@@ -29,7 +35,12 @@ describe('career progression store integration', () => {
     cancelAutoPitchTimer();
     cancelCareerToastTimer();
     if (typeof localStorage !== 'undefined') localStorage.clear();
-    usePitchStore.setState({ ...initial, career: createCareerState('2026-04-01'), careerToast: null, lastDuelGrant: null }, true);
+    const freshRoster = createInitialRoster('2026-04-01');
+    const freshPlayer = activePlayerOf(freshRoster);
+    usePitchStore.setState(
+      { ...initial, roster: freshRoster, career: freshPlayer.career, myArsenal: freshPlayer.arsenal, careerToast: null, lastDuelGrant: null },
+      true,
+    );
     vi.useRealTimers();
   });
 
@@ -168,5 +179,59 @@ describe('career progression store integration', () => {
     expect(get().career.level).toBe(1);
     expect(get().career.sp).toBe(0);
     expect(get().career.totalXp).toBe(0);
+  });
+
+  it('throws noticeably smaller breaking-ball movement at Lv.1 than at Lv.20 maxed spin + キレ◎', () => {
+    get().enterBullpen('pitch');
+    get().applyRecipe('sweeper');
+    get().setTarget(0, 0.78);
+
+    get().throwBullpen();
+    vi.advanceTimersByTime(WINDUP_MS);
+    const lv1Break = Math.abs(get().bullpenThrows[0].result.hbCm);
+
+    usePitchStore.setState((s) => ({
+      career: {
+        ...s.career,
+        level: CAREER_MAX_LEVEL,
+        stats: { ...s.career.stats, spin: CAREER_STAT_MAX },
+        perks: ['kire'],
+      },
+    }));
+    get().bullpenReady();
+    get().throwBullpen();
+    vi.advanceTimersByTime(WINDUP_MS);
+    const maxBreak = Math.abs(get().bullpenThrows[0].result.hbCm);
+
+    expect(lv1Break).toBeLessThan(maxBreak * 0.65);
+  });
+
+  it('creates, switches, renames, and deletes independent players in the multi-player roster', () => {
+    const firstId = get().roster.activeId;
+    usePitchStore.setState((s) => ({ career: { ...s.career, level: 8, sp: 4 } }));
+    get().renameActivePlayer('剛腕1号');
+    expect(activePlayerOf(get().roster).name).toBe('剛腕1号');
+
+    // Create a new lefty player -> starts fresh at Lv.1 and switches active state
+    get().createPlayer({ name: '変則左腕', lefty: true, alpha: 5 });
+    const secondId = get().roster.activeId;
+    expect(secondId).not.toBe(firstId);
+    expect(get().roster.players).toHaveLength(2);
+    expect(get().career.level).toBe(1);
+    expect(get().input.lefty).toBe(true);
+    expect(get().input.alpha).toBe(5);
+
+    // Switch back to first player -> restores Lv.8, righty, and 剛腕1号
+    get().selectPlayer(firstId);
+    expect(get().career.level).toBe(8);
+    expect(get().input.lefty).toBe(false);
+    expect(activePlayerOf(get().roster).name).toBe('剛腕1号');
+
+    // Delete second player -> back to 1 player
+    get().deletePlayer(secondId);
+    expect(get().roster.players).toHaveLength(1);
+    // Cannot delete last player
+    get().deletePlayer(firstId);
+    expect(get().roster.players).toHaveLength(1);
   });
 });

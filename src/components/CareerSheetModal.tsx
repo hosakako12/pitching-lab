@@ -1,27 +1,31 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Award, Check, Plus, RotateCcw, Sparkles, Trash2 } from 'lucide-react';
+import { Award, Check, Pencil, Plus, RotateCcw, Sparkles, Trash2, UserPlus, X } from 'lucide-react';
 import { uiTick } from '../audio/uiTick';
 import {
   CAREER_MAX_LEVEL,
+  CAREER_MAX_TOTAL_SP,
   CAREER_STAT_KEYS,
   CAREER_STAT_MAX,
+  careerBreakScale,
   careerRankOf,
   masteryRankOf,
   PERK_LIST,
   PERKS,
   statGradeOf,
+  totalSpOf,
   xpForNextLevel,
   type CareerStatKey,
   type PerkSpec,
 } from '../sim/career';
 import { PITCH_RECIPES } from '../sim/pitchModel';
+import { activePlayerOf, PLAYER_NAME_MAX, ROSTER_MAX } from '../sim/roster';
 import { usePitchStore } from '../store/usePitchStore';
 import { Sheet } from './Sheet';
 import { countUpText, popElement, pulseUpgrade, type MotionHandle } from './uiMotion';
 
-const STAT_META: Readonly<Record<CareerStatKey, { labelJa: string; side: 'pitcher' | 'batter'; effect: (v: number) => string }>> = {
+const STAT_META: Readonly<Record<CareerStatKey, { labelJa: string; side: 'pitcher' | 'batter'; effect: (v: number, breakPct: number) => string }>> = {
   velocity: { labelJa: '球速', side: 'pitcher', effect: (v) => `+${(v * 1.2).toFixed(1)} km/h` },
-  spin: { labelJa: 'スピン', side: 'pitcher', effect: (v) => `+${v * 40} rpm` },
+  spin: { labelJa: '変化・スピン', side: 'pitcher', effect: (v, breakPct) => `変化量 ${breakPct}% · +${v * 40} rpm` },
   command: { labelJa: '制球', side: 'pitcher', effect: (v) => `ブレ -${(v * 4.5).toFixed(1)}%` },
   power: { labelJa: 'パワー', side: 'batter', effect: (v) => `初速 +${(v * 1.2).toFixed(1)}%` },
   meet: { labelJa: 'ミート', side: 'batter', effect: (v) => `カーソル +${v * 2}%` },
@@ -43,7 +47,7 @@ const PerkCard: React.FC<{ spec: PerkSpec; unlocked: boolean; count: number }> =
         <span className={`perk-pill ${spec.tier}${unlocked ? ' on' : ''}`}>{spec.nameJa}</span>
         {unlocked ? (
           <span className="perk-done">
-            <Check size={11} strokeWidth={2.4} aria-hidden="true" /> 習得済
+            <Check size={11} strokeWidth={2.4} aria-hidden="true" /> 習得
           </span>
         ) : (
           <span className="perk-prog">{shown} / {spec.target}</span>
@@ -65,11 +69,25 @@ const PerkCard: React.FC<{ spec: PerkSpec; unlocked: boolean; count: number }> =
 export const CareerSheetModal: React.FC = () => {
   const show = usePitchStore((s) => s.showCareerSheet);
   const setShow = usePitchStore((s) => s.setShowCareerSheet);
+  const roster = usePitchStore((s) => s.roster);
   const career = usePitchStore((s) => s.career);
+  const lefty = usePitchStore((s) => s.input.lefty);
   const spendCareerPoint = usePitchStore((s) => s.spendCareerPoint);
   const resetCareerStats = usePitchStore((s) => s.resetCareerStats);
   const resetCareerAll = usePitchStore((s) => s.resetCareerAll);
+  const selectPlayer = usePitchStore((s) => s.selectPlayer);
+  const createPlayer = usePitchStore((s) => s.createPlayer);
+  const renameActivePlayer = usePitchStore((s) => s.renameActivePlayer);
+  const deletePlayer = usePitchStore((s) => s.deletePlayer);
+
   const [confirmReset, setConfirmReset] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [newName, setNewName] = useState('');
+  const [newLefty, setNewLefty] = useState(false);
+  const [renaming, setRenaming] = useState(false);
+  const [renameDraft, setRenameDraft] = useState('');
+  const [confirmDelete, setConfirmDelete] = useState(false);
+
   const statRowRefs = useRef<Partial<Record<CareerStatKey, HTMLDivElement | null>>>({});
   const activePulses = useRef<MotionHandle[]>([]);
   const totalXpRef = useRef<HTMLSpanElement>(null);
@@ -90,24 +108,216 @@ export const CareerSheetModal: React.FC = () => {
 
   if (!show) return null;
 
+  const activePlayer = activePlayerOf(roster);
   const rank = careerRankOf(career.level);
   const isMax = career.level >= CAREER_MAX_LEVEL;
   const nextReq = xpForNextLevel(career.level);
   const xpPct = isMax ? 100 : Math.min(100, Math.round((career.xp / nextReq) * 100));
   const totalAllocated = CAREER_STAT_KEYS.reduce((sum, k) => sum + career.stats[k], 0);
+  const totalEarnedSp = totalSpOf(career);
+  const breakPct = Math.round(careerBreakScale(career) * 100);
+  const canCreate = roster.players.length < ROSTER_MAX;
+  const canDelete = roster.players.length > 1;
 
   const masteryEntries = Object.entries(career.pitchMastery)
     .filter(([, count]) => count > 0)
     .sort((a, b) => b[1] - a[1]);
 
-  const handleClose = () => {
+  const clearInlineModes = () => {
     setConfirmReset(false);
+    setCreating(false);
+    setRenaming(false);
+    setConfirmDelete(false);
+  };
+
+  const handleClose = () => {
+    clearInlineModes();
     setShow(false);
+  };
+
+  const handleCreateSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = newName.trim();
+    if (!trimmed) return;
+    uiTick('toggle');
+    createPlayer({ name: trimmed, lefty: newLefty });
+    setNewName('');
+    setNewLefty(false);
+    setCreating(false);
+  };
+
+  const handleRenameSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = renameDraft.trim();
+    if (!trimmed) return;
+    uiTick('toggle');
+    renameActivePlayer(trimmed);
+    setRenaming(false);
   };
 
   return (
     <Sheet title="マイ選手・育成" onClose={handleClose}>
+      <section className="roster-bar" aria-label="登録選手">
+        <div className="roster-head">
+          <span className="roster-title">登録選手（{roster.players.length} / {ROSTER_MAX}人）</span>
+          {canCreate && (
+            <button
+              type="button"
+              className={`roster-add-btn${creating ? ' on' : ''}`}
+              onClick={() => {
+                uiTick('toggle');
+                setCreating((v) => !v);
+                setRenaming(false);
+                setConfirmDelete(false);
+              }}
+            >
+              {creating ? <X size={12} strokeWidth={2.2} aria-hidden="true" /> : <UserPlus size={12} strokeWidth={2} aria-hidden="true" />}
+              <span>{creating ? '閉じる' : '新規作成'}</span>
+            </button>
+          )}
+        </div>
+
+        <div className="roster-chips" role="tablist" aria-label="選手切替">
+          {roster.players.map((p) => {
+            const isActive = p.id === roster.activeId;
+            const pMax = p.career.level >= CAREER_MAX_LEVEL;
+            return (
+              <button
+                key={p.id}
+                type="button"
+                role="tab"
+                aria-selected={isActive}
+                className={`roster-chip${isActive ? ' on' : ''}`}
+                onClick={() => {
+                  if (!isActive) {
+                    uiTick('toggle');
+                    clearInlineModes();
+                    selectPlayer(p.id);
+                  }
+                }}
+              >
+                <span className="roster-hand">{p.lefty ? '左' : '右'}</span>
+                <span className="roster-chip-name">{p.name}</span>
+                <small className="roster-chip-lv">{pMax ? 'MAX' : `Lv.${p.career.level}`}</small>
+              </button>
+            );
+          })}
+        </div>
+
+        {creating && (
+          <form className="roster-create-form" onSubmit={handleCreateSubmit}>
+            <input
+              type="text"
+              className="roster-name-input"
+              value={newName}
+              maxLength={PLAYER_NAME_MAX}
+              placeholder="選手名を入力"
+              aria-label="新しい選手名"
+              autoFocus
+              onChange={(e) => setNewName(e.target.value)}
+            />
+            <div className="roster-create-row">
+              <div className="segment roster-hand-seg" role="group" aria-label="利き腕">
+                <button
+                  type="button"
+                  className={!newLefty ? 'on' : ''}
+                  aria-pressed={!newLefty}
+                  onClick={() => setNewLefty(false)}
+                >
+                  右投
+                </button>
+                <button
+                  type="button"
+                  className={newLefty ? 'on' : ''}
+                  aria-pressed={newLefty}
+                  onClick={() => setNewLefty(true)}
+                >
+                  左投
+                </button>
+              </div>
+              <button type="submit" className="roster-submit-btn" disabled={!newName.trim()}>
+                登録
+              </button>
+            </div>
+          </form>
+        )}
+      </section>
+
       <div className="career-hero">
+        <div className="career-player-row">
+          {renaming ? (
+            <form className="roster-rename-form" onSubmit={handleRenameSubmit}>
+              <input
+                type="text"
+                className="roster-name-input compact"
+                value={renameDraft}
+                maxLength={PLAYER_NAME_MAX}
+                aria-label="選手名を変更"
+                autoFocus
+                onChange={(e) => setRenameDraft(e.target.value)}
+              />
+              <button type="submit" className="roster-mini-btn on" disabled={!renameDraft.trim()}>
+                保存
+              </button>
+              <button type="button" className="roster-mini-btn" onClick={() => setRenaming(false)}>
+                戻る
+              </button>
+            </form>
+          ) : (
+            <>
+              <div className="career-player-name-wrap">
+                <strong className="career-player-name">{activePlayer.name}</strong>
+                <span className="career-player-hand">{lefty ? '左投' : '右投'}</span>
+                <button
+                  type="button"
+                  className="roster-icon-btn"
+                  aria-label="名前を変更"
+                  onClick={() => {
+                    uiTick('toggle');
+                    setRenameDraft(activePlayer.name);
+                    setRenaming(true);
+                    setConfirmDelete(false);
+                  }}
+                >
+                  <Pencil size={12} strokeWidth={2} aria-hidden="true" />
+                </button>
+              </div>
+              {canDelete && !confirmDelete && (
+                <button
+                  type="button"
+                  className="roster-icon-btn danger"
+                  aria-label="この選手を削除"
+                  onClick={() => setConfirmDelete(true)}
+                >
+                  <Trash2 size={13} strokeWidth={1.9} aria-hidden="true" />
+                </button>
+              )}
+            </>
+          )}
+        </div>
+
+        {confirmDelete && canDelete && (
+          <div className="roster-del-confirm">
+            <span>「{activePlayer.name}」を削除しますか？</span>
+            <div>
+              <button
+                type="button"
+                className="career-reset-yes"
+                onClick={() => {
+                  uiTick('toggle');
+                  deletePlayer(activePlayer.id);
+                  setConfirmDelete(false);
+                }}
+              >
+                削除
+              </button>
+              <button type="button" className="quiet" onClick={() => setConfirmDelete(false)}>
+                戻る
+              </button>
+            </div>
+          </div>
+        )}
+
         <div className="career-hero-top">
           <div className="career-rank-wrap">
             <span
@@ -122,10 +332,12 @@ export const CareerSheetModal: React.FC = () => {
               {rank.nameJa}
             </span>
             <strong className="career-lv">Lv.{career.level}</strong>
+            {isMax && <span className="career-max-pill">MAX</span>}
           </div>
           <span className={`career-sp-badge${career.sp > 0 ? ' active' : ''}`}>
             <Sparkles size={12} strokeWidth={2.1} aria-hidden="true" />
-            特訓P: <b>{career.sp}</b>
+            SP残: <b>{career.sp}</b>
+            <small className="career-sp-cap">/ 上限{CAREER_MAX_TOTAL_SP}</small>
           </span>
         </div>
 
@@ -134,13 +346,17 @@ export const CareerSheetModal: React.FC = () => {
         </div>
         <div className="career-xp-meta">
           <span ref={totalXpRef}>累計 {career.totalXp} XP</span>
-          <span>{isMax ? 'MAX LEVEL' : `次まであと ${Math.max(0, nextReq - career.xp)} XP`}</span>
+          <span>
+            {isMax
+              ? `Lv.${CAREER_MAX_LEVEL} MAX · SP ${totalEarnedSp}/${CAREER_MAX_TOTAL_SP}`
+              : `あと ${Math.max(0, nextReq - career.xp)} XP`}
+          </span>
         </div>
       </div>
 
       <section className="career-sec" aria-label="能力育成">
         <div className="career-sec-head">
-          <h3>能力育成</h3>
+          <h3>能力育成（配分 {totalAllocated} / {CAREER_MAX_TOTAL_SP}）</h3>
           {totalAllocated > 0 && (
             <button
               type="button"
@@ -150,7 +366,7 @@ export const CareerSheetModal: React.FC = () => {
                 resetCareerStats();
               }}
             >
-              <RotateCcw size={12} strokeWidth={1.8} aria-hidden="true" /> ポイント振り直し
+              <RotateCcw size={12} strokeWidth={1.8} aria-hidden="true" /> 振り直し
             </button>
           )}
         </div>
@@ -177,7 +393,7 @@ export const CareerSheetModal: React.FC = () => {
                       <i key={idx} className={idx < val ? `on g-${grade}` : ''} />
                     ))}
                   </div>
-                  <small className="career-stat-eff">{meta.effect(val)}</small>
+                  <small className="career-stat-eff">{meta.effect(val, breakPct)}</small>
                 </div>
                 <button
                   type="button"
@@ -204,7 +420,7 @@ export const CareerSheetModal: React.FC = () => {
         <div className="career-sec-head">
           <h3>特殊能力（{career.perks.length} / {PERK_LIST.length}）</h3>
         </div>
-        <p className="career-sub-label">投手特能（挑戦状にも刻印）</p>
+        <p className="career-sub-label">投手特能（挑戦状にも反映）</p>
         <div className="perk-grid">
           {PITCHER_PERKS.map((spec) => (
             <PerkCard
@@ -228,9 +444,9 @@ export const CareerSheetModal: React.FC = () => {
         </div>
       </section>
 
-      <section className="career-sec" aria-label="本日の特訓ミッション">
+      <section className="career-sec" aria-label="本日のミッション">
         <div className="career-sec-head">
-          <h3>本日の特訓ミッション</h3>
+          <h3>本日のミッション</h3>
           <small className="career-date">{career.dailyDate}</small>
         </div>
         <div className="mission-list">
@@ -242,7 +458,7 @@ export const CareerSheetModal: React.FC = () => {
                   <span className="mission-title">{m.titleJa}</span>
                   {m.claimed ? (
                     <span className="mission-check">
-                      <Check size={12} strokeWidth={2.5} aria-hidden="true" /> 達成!
+                      <Check size={12} strokeWidth={2.5} aria-hidden="true" /> 達成
                     </span>
                   ) : (
                     <span className="mission-reward">+{m.rewardXp} XP · +{m.rewardSp} SP</span>
@@ -280,7 +496,7 @@ export const CareerSheetModal: React.FC = () => {
             })}
           </div>
         ) : (
-          <p className="career-empty">ブルペンで投げ込むと球種ごとの熟練度が上がります。</p>
+          <p className="career-empty">ブルペンで投げると球種熟練度が上がります。</p>
         )}
       </section>
 
@@ -291,11 +507,11 @@ export const CareerSheetModal: React.FC = () => {
             className="quiet danger"
             onClick={() => setConfirmReset(true)}
           >
-            <Trash2 size={12} strokeWidth={1.8} aria-hidden="true" /> 育成データを初期化
+            <Trash2 size={12} strokeWidth={1.8} aria-hidden="true" /> この選手を初期化
           </button>
         ) : (
           <div className="career-reset-confirm">
-            <span>レベル・特能をすべて初期化しますか？</span>
+            <span>「{activePlayer.name}」のレベルと特能を初期化しますか？</span>
             <div>
               <button
                 type="button"
@@ -309,7 +525,7 @@ export const CareerSheetModal: React.FC = () => {
                 初期化する
               </button>
               <button type="button" className="quiet" onClick={() => setConfirmReset(false)}>
-                キャンセル
+                戻る
               </button>
             </div>
           </div>
@@ -358,7 +574,7 @@ export const CareerToast: React.FC = () => {
       )}
       {toast.missions.length > 0 && (
         <div className="career-toast-sub mission">
-          ミッション達成: {toast.missions[0]}
+          達成: {toast.missions[0]}
         </div>
       )}
     </div>

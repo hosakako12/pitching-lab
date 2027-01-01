@@ -92,10 +92,6 @@ export const LivePvpModal: React.FC = () => {
     <Sheet title="リアタイ通信対戦（P2P）" onClose={() => setShow(false)}>
       {pvp.status === 'idle' ? (
         <>
-          <p className="sheet-note">
-            サーバー不要のWebRTC直結通信で、友達とリアルタイムに「投手 vs 打者」の1on1真剣勝負ができます。
-          </p>
-
           <div className="field" role="group" aria-label="担当ポジション">
             <span>ポジション</span>
             <div className="segment">
@@ -139,13 +135,12 @@ export const LivePvpModal: React.FC = () => {
           <div className="pvp-create-box">
             <button type="button" className="pvp-btn primary" onClick={handleCreateRoom}>
               <Radio size={15} strokeWidth={2} aria-hidden="true" />
-              <span>ルームを作成して招待</span>
+              <span>ルームを作成</span>
             </button>
-            <small className="pvp-hint">ルーム作成と同時に招待URLをクリップボードへコピーします</small>
           </div>
 
           <div className="pvp-divider" aria-hidden="true">
-            <span>またはルームコードで参加</span>
+            <span>ルームコードで参加</span>
           </div>
 
           <div className="pvp-join-row">
@@ -210,7 +205,7 @@ export const LivePvpModal: React.FC = () => {
 
             {fallbackUrl && (
               <div className="pvp-fallback-url">
-                <small>このURLを友達に共有してください:</small>
+                <small>招待URL</small>
                 <input
                   type="text"
                   readOnly
@@ -243,7 +238,7 @@ export const LivePvpModal: React.FC = () => {
                   )}
                 </div>
               ) : (
-                <span className="pvp-peer-wait">相手: 接続待ち…（招待URLを送ってください）</span>
+                <span className="pvp-peer-wait">相手の参加待ち…</span>
               )}
             </div>
             {pvp.status === 'connected' && pvp.peerPerks.length > 0 && (

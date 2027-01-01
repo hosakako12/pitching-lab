@@ -9,8 +9,8 @@ import {
 const PLAYS: Partial<Record<HitOutcome, FieldingPlay[]>> = {};
 const SWINGS: SwingResult[] = [];
 for (const batterLefty of [false, true]) {
-  for (let dz = -0.147; dz <= 0.147; dz += 0.0105) {
-    for (const dx of [0, 0.07]) {
+  for (let dz = -0.098; dz <= 0.098; dz += 0.007) {
+    for (const dx of [0, 0.04]) {
       for (let ms = -90; ms <= 90; ms += 7.5) {
         const r = evaluateSwing({ cursor: [-dx, 0.78 - dz], ballAtSwing: [0, 0.78], timingDeltaMs: ms, batterLefty });
         if (!r.contact) continue;
